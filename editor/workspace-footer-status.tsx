@@ -82,9 +82,9 @@ export function WorkspaceFooterStatus({ phase, connected, loading, localState, v
         connection: { state: 'good', label: 'Project file opened' },
         sync: { state: archive.state === 'failed' ? 'bad' : archive.state === 'saved' ? 'good' : 'pending', label: archiveLabel },
       }} />}
-      {(connected || loading) && <ServiceIndicator name="Cloud workspace" kind="workspace" icon={<DesktopCloud />} status={{ connection: { state: connectionState, label: connectionLabel }, sync: { state: syncState, label: syncLabel } }} />}
-      {repository && <ServiceIndicator name="GitHub" kind="github" icon={<GitBranch aria-hidden="true" />} status={git} />}
-      {!!view?.documents.length && <ServiceIndicator name="Figma" kind="figma" icon={<FigmaIcon />} status={figma} />}
+      <ServiceIndicator name="Cloud workspace" kind="workspace" icon={<DesktopCloud />} status={{ connection: { state: connectionState, label: connectionLabel }, sync: { state: syncState, label: syncLabel } }} />
+      <ServiceIndicator name="GitHub" kind="github" icon={<GitBranch aria-hidden="true" />} status={git} />
+      <ServiceIndicator name="Figma" kind="figma" icon={<FigmaIcon />} status={figma} />
     </div>
   </>;
 }

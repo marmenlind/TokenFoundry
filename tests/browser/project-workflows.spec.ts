@@ -54,7 +54,9 @@ test('multi-file download survives a fresh browser and keeps pending edits and p
   await expect(fresh.getByRole('button', { name: 'Value for gap', exact: true })).toHaveText('12');
   await expect(fresh.getByRole('button', { name: 'Value for button', exact: true })).toContainText('{gap}');
   await expect(fresh.locator('.workspace-save-state')).toHaveText('Browser copy only');
-  await expect(fresh.locator('[data-service=workspace], [data-service=github], [data-service=figma]')).toHaveCount(0);
+  await expect(fresh.locator('[data-service=workspace] .workspace-status-light')).toHaveAttribute('data-status', 'bad');
+  await expect(fresh.locator('[data-service=figma] .workspace-status-light')).toHaveAttribute('data-status', 'bad');
+  expect(new URL(fresh.url()).searchParams.has('workspace')).toBe(false);
   const again = fresh.waitForEvent('download');
   await command(fresh, 'Download project (.foundry)');
   expect(readProject(openProjectArchive(await readFile(await (await again).path())))?.projectId).toBe(id);

@@ -16,6 +16,15 @@ await test('GitHub stays unsaved when a draft has only been saved to workspace s
   assert.equal(githubStatus(gitInput).sync.state, 'good');
 });
 
+await test('unconfigured services remain disconnected independently of a saved browser or cloud draft', async () => {
+  assert.equal(githubStatus({ ...gitInput, enabled: false, repository: undefined }).connection.state, 'bad');
+  assert.equal(githubStatus({ ...gitInput, repository: undefined }).connection.state, 'bad');
+  assert.equal(figmaStatus(undefined, 'local', true, 1000).connection.state, 'bad');
+  const files = [{ path: 'tokens.json', text: '{}' }];
+  const view = workspaceView(await createWorkspace('a'.repeat(64), { name: 'Unpaired', files, baseline: files }));
+  assert.equal(figmaStatus(view, 'saved', true, 1000).connection.state, 'bad');
+});
+
 await test('cached repository data cannot make an expired or inaccessible GitHub session look connected', () => {
   assert.equal(githubStatus({ ...gitInput, session: { state: 'signed-out' } }).connection.state, 'bad');
   assert.equal(githubStatus({ ...gitInput, online: false }).sync.state, 'pending');

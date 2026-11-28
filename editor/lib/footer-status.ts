@@ -12,13 +12,13 @@ export function githubStatus({ enabled, online, session, error, repository, dirt
   repository: RepositoryPin | undefined; dirty: boolean; stale: boolean; interrupted: boolean;
   operation: RepositoryOperation | undefined;
 }): ServiceStatus {
-  if (!enabled) return { connection: light('pending', 'Not available in this editor'), sync: light('pending', 'No repository selected') };
+  if (!enabled) return { connection: light('bad', 'Not available in this editor'), sync: light('pending', 'No repository selected') };
   const unavailable = !online ? 'Offline' : error ? 'Connection unavailable' :
     session?.state === 'signed-out' ? 'Sign in to connect' : session?.state === 'forbidden' ? 'Access denied' : undefined;
   if (unavailable) return { connection: light('bad', unavailable), sync: light('pending', repository ? 'Sign in to check for changes' : 'Choose a repository') };
   if (!session || session.state !== 'connected') return { connection: light('pending', 'Checking sign-in…'), sync: light('pending', 'Checking for changes…') };
   if (repository && !session.repositories.includes(repository.repository)) return { connection: light('bad', 'No access to this repository'), sync: light('bad', 'Repository access required') };
-  const connection = light('good', 'Signed in as @' + session.login + (repository ? ' · ' + repository.repository : ''));
+  const connection = repository ? light('good', 'Signed in as @' + session.login + ' · ' + repository.repository) : light('bad', 'No repository connected');
   const sync = !repository ? light('pending', 'Choose a repository') :
     operation?.phase === 'failed' ? light('bad', 'Save failed. Try again.') :
       operation ? light('pending', operation.phase === 'saving' ? 'Saving changes…' : 'Checking for repository changes…') :
@@ -30,13 +30,13 @@ export function githubStatus({ enabled, online, session, error, repository, dirt
 }
 
 export function figmaStatus(view: WorkspaceView | undefined, phase: WorkspaceClientState['phase'], online: boolean, now: number): ServiceStatus {
-  if (!view) return { connection: light('pending', 'Not connected'), sync: light('pending', 'Start a shared workspace to connect') };
+  if (!view) return { connection: light('bad', 'Not connected'), sync: light('pending', 'Start a shared workspace to connect') };
   const connections = view.documents.flatMap(file => file.connections ?? (file.expires ? [{ id: file.id, offered: file.offered, expires: file.expires, baseline: file.baseline, acknowledged: file.acknowledged === true }] : []))
     .filter(connection => connection.expires > now);
   const count = connections.length;
   const paired = `${count} paired ${count === 1 ? 'device' : 'devices'}`;
   if (!online || phase === 'offline') return { connection: light('pending', "Can't check while offline"), sync: light('pending', "Can't check while offline") };
-  const connection = light(count ? 'good' : view.documents.length ? 'bad' : 'pending', count ? paired : 'Not connected');
+  const connection = light(count ? 'good' : 'bad', count ? paired : 'Not connected');
   const current = connections.filter(device => device.acknowledged && device.baseline === view.draft.revision).length;
   const sync = view.incoming.length ? light('pending', 'Changes need review') :
     phase === 'conflict' || phase === 'invalid' ? light('pending', 'Review workspace changes to sync') :
