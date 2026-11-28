@@ -5,10 +5,10 @@ import type { FileContext, PluginWorkspace } from '../ui-types.ts';
 export function ConnectionView({
   fileContext, workspace, connected, savedConnection, connectionText, pairing,
   foundryOrigin, onFoundryOriginChange,
-  busy, nativeBusy, recovery, unitConflictCount, savedConcept, formsReady, formCount,
+  busy, activeAction, nativeBusy, recovery, unitConflictCount, savedConcept, formsReady, formCount,
   hasBundle, library, libraryCompatible, nativeIssue,
   onStartPairing, onCancelPairing, onConnectionCodeChange, onPullRemote, onForgetConnection,
-  onOpenSnapshot, onOpenTokenForms, onDownloadForms, onOpenWorkspace, onBuildLibrary,
+  onOpenSnapshot, onLoadExample, onOpenPublicEditor, onOpenTokenForms, onDownloadForms, onOpenWorkspace, onBuildLibrary,
 }: {
   fileContext: FileContext;
   workspace?: PluginWorkspace | undefined;
@@ -19,6 +19,7 @@ export function ConnectionView({
   foundryOrigin: string;
   onFoundryOriginChange: (origin: string) => void;
   busy: boolean;
+  activeAction?: string | undefined;
   nativeBusy: boolean;
   recovery: boolean;
   unitConflictCount: number;
@@ -35,6 +36,8 @@ export function ConnectionView({
   onPullRemote: () => void;
   onForgetConnection: () => void;
   onOpenSnapshot: () => void;
+  onLoadExample: () => void;
+  onOpenPublicEditor: () => void;
   onOpenTokenForms: () => void;
   onDownloadForms: () => void;
   onOpenWorkspace: () => void;
@@ -75,13 +78,13 @@ export function ConnectionView({
       <h3 className="plugin-section-heading">Manual link and files</h3>
       <div className="plugin-card-group">
         <Disclosure label="Connect with a code">
-          <div className="plugin-stack">
+          <div className="plugin-disclosure-fields">
             <TextField
               label="Foundry connection code"
               disabled={nativeBusy}
               value={connectionText}
               onChange={event => onConnectionCodeChange(event.target.value)}
-              supporting="Paste a pairing or connection code from Foundry → Figma → Manual connection."
+              supporting="Paste a code from Foundry → Figma."
             />
             <TextField
               label="Foundry URL"
@@ -95,6 +98,7 @@ export function ConnectionView({
             />
             <div className="plugin-actions">
               <Button
+                loading={nativeBusy && activeAction === 'connect'}
                 disabled={nativeBusy || recovery || !!unitConflictCount || !connectionText}
                 onClick={onPullRemote}
               >
@@ -109,9 +113,11 @@ export function ConnectionView({
 
         <Disclosure label="Offline Figma snapshots and edits">
           <div className="plugin-stack">
-            <p className="copy-small tone-supporting">Use Figma snapshot and edit files when working without a live connection.</p>
+            <p className="copy-small tone-supporting">Load the built-in example set or export a Figma snapshot from foundry.lindstruct.com.</p>
             <div className="plugin-actions">
+              <Button variant="tonal" loading={busy && activeAction === 'load-example'} disabled={!canOpenSnapshot} onClick={onLoadExample}>Load example tokens</Button>
               <Button variant="outlined" disabled={!canOpenSnapshot} onClick={onOpenSnapshot}>Open Figma snapshot…</Button>
+              <Button variant="text" onClick={onOpenPublicEditor}>Open foundry.lindstruct.com</Button>
               <Button variant="text" disabled={!formsReady} onClick={onOpenTokenForms}>Open token edit copy…</Button>
               {formCount > 0 && <Button variant="text" onClick={onDownloadForms}>Download token edits</Button>}
             </div>
@@ -129,6 +135,7 @@ export function ConnectionView({
           <div className="plugin-actions">
             <Button
               variant="outlined"
+              loading={busy && activeAction === 'build-library'}
               disabled={busy || recovery || !!unitConflictCount || !libraryCompatible || !!nativeIssue}
               onClick={onBuildLibrary}
             >

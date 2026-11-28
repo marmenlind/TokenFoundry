@@ -10,7 +10,7 @@ await test('native pairing keeps capabilities on the device, restores only on re
     clientStorage: { getAsync: (key: string) => Promise.resolve(device.get(key)), setAsync: (key: string, value: unknown) => { device.set(key, value); return Promise.resolve(); }, deleteAsync: (key: string) => { device.delete(key); return Promise.resolve(); } },
     ui: { postMessage: (message: unknown) => { messages.push(message); } } };
   await restoreConnection(api); assert.equal(messages.length, 1); assert.deepEqual(messages.at(-1), { type: 'saved-connection', code: '' }); messages.length = 0;
-  const code = 'https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/' + 'a'.repeat(64) + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
+  const code = 'https://foundry.lindstruct.com/figma/workspaces/' + 'a'.repeat(64) + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
   await rememberConnection(api, code, 'Source', Date.now() + 1000);
   assert.equal(messages.length, 0); assert.equal(device.size, 1);
   assert.equal(JSON.stringify([...document]).includes('c'.repeat(64)), false);
@@ -32,7 +32,7 @@ await test('native collection identity permits resume in the original file and i
     clientStorage: { getAsync: (key: string) => Promise.resolve(device.get(key)), setAsync: (key: string, value: unknown) => { device.set(key, value); return Promise.resolve(); }, deleteAsync: (key: string) => { device.delete(key); return Promise.resolve(); } },
     ui: { postMessage: (message: unknown) => { messages.push(message); } },
   });
-  const code = 'https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/' + 'a'.repeat(64) + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
+  const code = 'https://foundry.lindstruct.com/figma/workspaces/' + 'a'.repeat(64) + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
   await rememberConnection(api(original, 'original-key'), code, 'Workspace');
   const copy = new Map(original); await restoreConnection(api(original, 'original-key'));
   const resumed = messages.at(-1); assert(isRecord(resumed)); assert.equal(resumed['resume'], true);
@@ -62,7 +62,7 @@ await test('empty concept retains one unpublished identity anchor, blocks copies
     clientStorage: { getAsync: (key: string) => Promise.resolve(device.get(key)), setAsync: (key: string, value: unknown) => { device.set(key, value); return Promise.resolve(); }, deleteAsync: (key: string) => { device.delete(key); return Promise.resolve(); } },
     ui: { postMessage: (message: unknown) => { messages.push(message); } },
   };
-  const code = 'https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/' + 'a'.repeat(64) + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
+  const code = 'https://foundry.lindstruct.com/figma/workspaces/' + 'a'.repeat(64) + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
   await rememberConnection(api, code, 'Concept', undefined, true);
   await rememberConnection(api, code, 'Concept', undefined, true);
   assert.equal(collections.length, 1); assert.equal(collections[0]?.hiddenFromPublishing, true);

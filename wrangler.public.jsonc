@@ -1,11 +1,44 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "token-foundry",
+  "main": "worker/index.ts",
   "compatibility_date": "2026-11-12",
   "workers_dev": false,
   "preview_urls": false,
+  "keep_vars": true,
+  "vars": {
+    "EDITOR_ORIGIN": "https://foundry.lindstruct.com",
+    "GITHUB_APP_SLUG": "tokenfoundry-by-lindstruct",
+    "GITHUB_CLIENT_ID": "Iv23liK7aDfnuttqIe3U",
+  },
   "assets": {
     "directory": "./dist",
-    "not_found_handling": "single-page-application"
-  }
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/git/*",
+      "/figma/workspaces/*",
+      "/figma/pairing/*"
+    ]
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "WORKSPACES",
+        "class_name": "SharedWorkspaceStore"
+      },
+      {
+        "name": "WORKSPACE_INDEX",
+        "class_name": "WorkspaceRegistry"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "shared-workspaces-v1",
+      "new_sqlite_classes": [
+        "SharedWorkspaceStore",
+        "WorkspaceRegistry"
+      ]
+    }
+  ]
 }

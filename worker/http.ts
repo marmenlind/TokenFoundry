@@ -21,6 +21,13 @@ export function json(value: unknown, status = 200): Response {
   return Response.json(value, { status, headers: privateHeaders });
 }
 
+export function withCookies(response: Response, cookies: string[]): Response {
+  if (!cookies.length) return response;
+  const headers = new Headers(response.headers);
+  for (const entry of cookies) headers.append('Set-Cookie', entry);
+  return new Response(response.body, { status: response.status, headers });
+}
+
 export function redirect(location: string, cookies: string[] = []): Response {
   const headers = new Headers({ ...privateHeaders, Location: location });
   for (const entry of cookies) headers.append('Set-Cookie', entry);

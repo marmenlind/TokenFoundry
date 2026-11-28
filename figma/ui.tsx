@@ -2,17 +2,20 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AppBar, IconButton, NavigationBar, NavigationItem, Progress, Snackbar } from '@token-catalog/forge-react';
 import { Alert, AlertDescription } from '../editor/components/ui/alert.tsx';
-import { DesktopCloud, GitCompareArrows, Layers, RefreshCw } from '../editor/icons.tsx';
+import { DesktopCloud, GitCompareArrows, RefreshCw, Tokens } from '../editor/icons.tsx';
 import { isBundle, isFigmaValue, isTokenProposal, maximumBytes, sameLocalValue, sameSourceValue } from '../integrations/figma/contract.ts';
 import { parseEasingInput } from '../integrations/figma/easing.ts';
 import type { FigmaBundle, FigmaValue, TokenProposal, VariableRow } from '../integrations/figma/contract.ts';
-import { proposalReview, readBundle } from '../integrations/figma/projection.ts';
+import { figmaBundle, proposalReview, readBundle } from '../integrations/figma/projection.ts';
+import referenceExample from '../examples/reference.tokens.json';
+import systemExample from '../examples/system.tokens.json';
+import componentExample from '../examples/component.tokens.json';
 import { changedValues, importedValue, isAcknowledgement, isLocalValue, isPullConflict, pullValues } from '../integrations/figma/merge.ts';
 import type { LocalValue, PullChoice, PullConflict } from '../integrations/figma/merge.ts';
 import { parseVariableValue } from '../integrations/figma/conflict-review.tsx';
 import { openWorkspace } from '../lib/workspace.ts';
 import { isRecord, isUnknownArray } from '../lib/json.ts';
-import { figmaRelayOrigin, parseConnection, parseInviteCode } from '../integrations/figma/transport.ts';
+import { parseConnection, parseInviteCode } from '../integrations/figma/transport.ts';
 import { isNativeUnitConflict, type NativeUnitConflict } from './native-values.ts';
 import { conflictInputKind } from '../integrations/figma/recovery.ts';
 import type { ConflictDraft } from '../integrations/figma/recovery.ts';
@@ -50,6 +53,10 @@ import './ui.css';
 
 const uiClient = randomToken();
 const send = (message: Record<string, unknown>) => parent.postMessage({ pluginMessage: { ...message, client: uiClient } }, '*');
+const nextFrame = () => new Promise<void>(resolve => { requestAnimationFrame(() => resolve()); });
+const openPublicEditor = () => {
+  window.open('https://foundry.lindstruct.com', '_blank', 'noopener,noreferrer');
+};
 
 function App() {
   const syncOrder = useRef(new SyncOrder());
@@ -86,7 +93,19 @@ function App() {
   const [message, setMessage] = useState('Connect a workspace or open a snapshot to begin.');
   const [alertMessage, setAlertMessage] = useState('');
   const [notice, setNotice] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusyState] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [activeAction, setActiveAction] = useState<string>();
+  const [progressDetail, setProgressDetail] = useState<{ message: string; value?: number }>();
+  function setBusy(next: boolean, action?: string) {
+    setBusyState(next);
+    if (next) {
+      if (action !== undefined) setActiveAction(action);
+    } else {
+      setActiveAction(undefined);
+      setProgressDetail(undefined);
+    }
+  }
   const [recovery, setRecovery] = useState(false);
   const [unitConflicts, setUnitConflicts] = useState<NativeUnitConflict[]>([]);
   const [query, setQuery] = useState('');
@@ -96,7 +115,7 @@ function App() {
   const [editBefore, setEditBefore] = useState<LocalValue>();
   const [editRevision, setEditRevision] = useState('');
   const [editProblem, setEditProblem] = useState('');
-  const [editProblemAction, setEditProblemAction] = useState<'current' | 'foundry'>('current');
+  const [editProblemAction, setEditProblemAction] = useState<'none' | 'current' | 'foundry'>('none');
   const pendingEdit = useRef<string | undefined>(undefined);
   const [value, setValue] = useState('');
   const [kind, setKind] = useState<'value' | 'alias'>('value');
@@ -231,6 +250,8 @@ function App() {
   function retainForm(text: string, nextKind = kind) {
     setValue(text);
     setKind(nextKind);
+    setEditProblem('');
+    setEditProblemAction('none');
     if (!selected || editBefore === undefined || workspace?.role === 'concept') return;
     persistForms([{ row: selected, before: editBefore, revision: editRevision, kind: nextKind, text }, ...forms.current.filter(form => form.row.path !== selected.path)]);
   }
@@ -309,6 +330,7 @@ function App() {
     setValue(form.text);
     setKind(form.kind);
     setEditProblem('');
+    setEditProblemAction('none');
   }
 
   function earlierConflictInput(draft: ConflictDraft): (() => void) | undefined {
@@ -604,7 +626,7 @@ function App() {
     proposalIntent.current = undefined;
     releaseNativeWaiters();
     resumeRequired.current = false;
-    setBusy(true);
+    setBusy(true, 'connect');
     syncing.current = true;
     retryConnection.current = { code, resume };
     try {
@@ -750,6 +772,7 @@ function App() {
     } else if (data['type'] === 'connection-saved') {
       setConnectionProblem('');
     } else if (data['type'] === 'state') {
+      setRefreshing(false);
       const previousNative = nativeSnapshot.current;
       nativeSnapshot.current = {
         ...(isBundle(data['bundle']) ? { bundle: data['bundle'] } : {}),
@@ -913,11 +936,18 @@ function App() {
         setNativeIssue(data['message']);
       }
       setMessage(data['message']);
+      setRefreshing(false);
       setBusy(false);
       syncing.current = false;
       if (data['request'] === 'edit') send({ type: 'inspect' });
     } else if (data['type'] === 'progress' && typeof data['message'] === 'string') {
-      if (data['serial'] === undefined || data['serial'] === nativeOperation.current?.serial) setMessage(data['message']);
+      if (data['serial'] === undefined || data['serial'] === nativeOperation.current?.serial) {
+        setMessage(data['message']);
+        const done = typeof data['done'] === 'number' ? data['done'] : undefined;
+        const total = typeof data['total'] === 'number' ? data['total'] : undefined;
+        const progressValue = done !== undefined && total && total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : undefined;
+        setProgressDetail({ message: data['message'], ...(progressValue !== undefined ? { value: progressValue } : {}) });
+      }
     } else if (data['type'] === 'library-available' && typeof data['name'] === 'string') {
       setLibrary(data['name']);
       setLibraryCompatible(data['compatible'] === true);
@@ -955,7 +985,6 @@ function App() {
         setBusy(false);
         return;
       }
-      setExported(proposal);
       if (!proposal.changes.length) {
         setMessage('No local changes to send.');
         setBusy(false);
@@ -1003,6 +1032,7 @@ function App() {
             syncing.current = false;
           });
       } else {
+        setExported(proposal);
         const url = URL.createObjectURL(new Blob([JSON.stringify(proposal, null, 2)], { type: 'application/json' }));
         const anchor = document.createElement('a');
         anchor.href = url;
@@ -1045,7 +1075,7 @@ function App() {
       }
       syncing.current = true;
       const generation = syncOrder.current.current();
-      void fetch(figmaRelayOrigin + '/figma/pairing/' + pairing.id, {
+      void fetch(cleanFoundryOrigin() + '/figma/pairing/' + pairing.id, {
         headers: { Authorization: 'Bearer ' + pairing.secret },
         credentials: 'omit',
         redirect: 'error',
@@ -1131,6 +1161,7 @@ function App() {
     }
     setSelected(row);
     setEditProblem('');
+    setEditProblemAction('none');
     const current = local.get(row.path);
     setEditBefore(isLocalValue(current) ? current : undefined);
     setEditRevision(bundle?.revision ?? '');
@@ -1145,19 +1176,19 @@ function App() {
 
   function applyTokenEdit() {
     if (!selected) return;
-    setEditProblemAction('current');
+    setEditProblemAction('none');
     try {
-      if (editRevision !== bundle?.revision || !sameSourceValue(selected, bundle.variables.find(row => row.path === selected.path))) {
+      const currentSource = bundle?.variables.find(row => row.path === selected.path);
+      if (!currentSource || !sameSourceValue(selected, currentSource)) {
+        setEditProblemAction('current');
         throw new Error('This token changed in source while open. Review its current value before applying.');
       }
       if (editBefore === undefined || !sameLocalValue(editBefore, nativeSnapshot.current.local.get(selected.path))) {
+        setEditProblemAction('current');
         throw new Error('This value changed in Figma while this form was open. Review its current value before applying.');
       }
-      if (kind === 'value' && selected.type === 'COLOR' && isFigmaValue(editBefore) && typeof editBefore === 'object' && value.toLowerCase() === hex(editBefore).toLowerCase()) {
-        discardForm(selected.path);
-        setNotice('No value change.');
-        setMessage('No value change.');
-        return;
+      if (kind === 'alias' && !bundle?.variables.some(row => row.path === value)) {
+        throw new Error('Choose a reference token.');
       }
       let next: FigmaValue = value;
       if (kind === 'value' && selected.type === 'EASING') next = parseEasingInput(value);
@@ -1171,24 +1202,68 @@ function App() {
         if (!['true', 'false'].includes(value)) throw new Error('Choose true or false.');
         next = value === 'true';
       }
+      if (kind === 'value' && selected.type === 'COLOR' && isFigmaValue(editBefore) && typeof editBefore === 'object' && hex(next).toLowerCase() === hex(editBefore).toLowerCase()) {
+        discardForm(selected.path);
+        setNotice('No value change.');
+        setMessage('No value change.');
+        return;
+      }
       if (sameLocalValue(editBefore, kind === 'alias' ? { alias: value } : next)) {
         discardForm(selected.path);
         setNotice('No value change.');
         setMessage('No value change.');
         return;
       }
-      setBusy(true);
+      const nextRevision = bundle?.revision ?? editRevision;
+      setBusy(true, 'apply-edit');
       setExported(undefined);
       setEditProblem('');
       pendingEdit.current = selected.path;
-      pendingForm.current = { path: selected.path, form: { row: selected, before: editBefore, revision: editRevision, kind, text: value }, result: kind === 'alias' ? { alias: value } : next };
-      mutateNative({ type: 'edit', path: selected.path, expected: editBefore, revision: editRevision, ...(kind === 'alias' ? { alias: value } : { value: next }) });
+      pendingForm.current = { path: selected.path, form: { row: selected, before: editBefore, revision: nextRevision, kind, text: value }, result: kind === 'alias' ? { alias: value } : next };
+      mutateNative({ type: 'edit', path: selected.path, expected: editBefore, revision: nextRevision, ...(kind === 'alias' ? { alias: value } : { value: next }) });
       setMessage('Applying value in Figma…');
     } catch (error) {
       const problem = error instanceof Error ? error.message : String(error);
       setEditProblem(problem);
       setMessage(problem);
     }
+  }
+
+  const canOpenSnapshot = !busy && !recovery && !unitConflicts.length && !savedConcept && workspace?.role !== 'concept';
+
+  function loadExampleSnapshot() {
+    if (savedConcept || workspace?.role === 'concept') {
+      setMessage('Concept files use shared library tokens. Edit tokens in the library file.');
+      return;
+    }
+    if (nativeOperation.current) {
+      setMessage('Finish the current update before loading another snapshot.');
+      return;
+    }
+    const generation = syncOrder.current.begin();
+    proposalIntent.current = undefined;
+    setBusy(true, 'load-example');
+    setMessage('Loading example tokens…');
+    void nextFrame()
+      .then(() => figmaBundle(
+        openWorkspace('Example', [
+          { path: 'reference.tokens.json', text: JSON.stringify(referenceExample, null, 2) + '\n' },
+          { path: 'system.tokens.json', text: JSON.stringify(systemExample, null, 2) + '\n' },
+          { path: 'component.tokens.json', text: JSON.stringify(componentExample, null, 2) + '\n' },
+        ]),
+      ))
+      .then(next => {
+        syncOrder.current.assert(generation);
+        setMessage('Importing example tokens into Figma…');
+        setView('tokens');
+        mutateNative({ type: 'pull', bundle: next });
+        return undefined;
+      })
+      .catch((error: unknown) => {
+        if (!syncOrder.current.active(generation) || error instanceof ObsoleteSync) return;
+        setMessage(error instanceof Error ? error.message : String(error));
+        setBusy(false);
+      });
   }
 
   const hasAttention = Boolean(unitConflicts.length || recovery || nativeIssue || sourceReviewNeeded || serverReview || conflicts.length);
@@ -1214,13 +1289,18 @@ function App() {
         <SyncStatus hasFigma={!!fileContext.id || !!bundle} hasSnapshot={!!bundle} connected={!!workspace && !!connection}
           offline={offline} busy={busy} changed={changed} forms={formPaths.length}
           nativeAttention={nativeAttention} sourceAttention={!!(sourceReviewNeeded || sourceConnection || serverReview || conflicts.length)} />
-        <IconButton size="small" label="Refresh Figma" title="Refresh Figma" disabled={busy} onClick={() => send({ type: 'inspect' })}>
+        <IconButton size="small" label="Refresh Figma" title="Refresh Figma" loading={refreshing} disabled={busy} onClick={() => { setRefreshing(true); send({ type: 'inspect' }); }}>
           <RefreshCw aria-hidden="true" />
         </IconButton>
       </>}
     />
 
-    <div className="plugin-progress-slot">{busy && <Progress className="plugin-progress" label={message || 'Working'} />}</div>
+    <div className="plugin-progress-slot">
+      {busy && <Progress className="plugin-progress" {...(progressDetail?.value !== undefined ? { value: progressDetail.value } : {})} label={progressDetail?.message || message || 'Working'} />}
+      {busy && progressDetail?.message && (
+        <p className="plugin-progress-caption copy-small tone-supporting" aria-hidden="true">{progressDetail.message}</p>
+      )}
+    </div>
 
     <main className="plugin-main">
       {(connectionProblem || alertMessage) && (
@@ -1249,6 +1329,9 @@ function App() {
           editProblem={editProblem}
           editProblemAction={editProblemAction}
           busy={busy}
+          refreshing={refreshing}
+          activeAction={activeAction}
+          canOpenSnapshot={canOpenSnapshot}
           query={query}
           filters={filters}
           page={page}
@@ -1261,7 +1344,7 @@ function App() {
           onSelectRow={choose}
           onBackToList={() => { setSelected(undefined); setEditProblem(''); }}
           onRevertToken={row => revertTokenByPath(row.path)}
-          onRefreshSelection={() => send({ type: 'inspect' })}
+          onRefreshSelection={() => { setRefreshing(true); send({ type: 'inspect' }); }}
           onRetainForm={retainForm}
           onApplyEdit={applyTokenEdit}
           onReviewBaseline={reviewFormBaseline}
@@ -1274,6 +1357,8 @@ function App() {
           }}
           onOpenWorkspace={openFoundryWorkspace}
           onGoToConnect={() => setView('workspace')}
+          onLoadExample={loadExampleSnapshot}
+          onOpenSnapshot={() => upload.current?.click()}
         />
       )}
 
@@ -1283,6 +1368,7 @@ function App() {
           workspace={workspace}
           connected={!!connection}
           busy={busy}
+          activeAction={activeAction}
           offline={offline}
           recovery={recovery}
           nativeIssue={nativeIssue}
@@ -1296,18 +1382,23 @@ function App() {
           pullDrafts={pullDrafts}
           reviewNative={reviewNative}
           unitConflicts={unitConflicts}
+          forms={forms.current}
           formPaths={formPaths}
+          local={local}
           exported={exported}
+          onDismissExported={() => setExported(undefined)}
+          onResumeForm={resumeForm}
+          onDiscardForm={discardForm}
           onOpenWorkspace={openFoundryWorkspace}
           onDownloadChanges={() => { setBusy(true); requestProposal('download'); }}
-          onResumePull={() => { setBusy(true); mutateNative({ type: 'resume-pull' }); }}
+          onResumePull={() => { setBusy(true, 'resume-pull'); mutateNative({ type: 'resume-pull' }); }}
           onResolveNativeUnit={(path, expectedNative, nextValue) => {
             setBusy(true);
             mutateNative({ type: 'resolve-native-unit', path, expectedNative, value: nextValue });
           }}
           onConfirmSourceConnection={() => {
             if (!sourceConnection) return;
-            setBusy(true);
+            setBusy(true, 'confirm-source');
             void acceptRemote(sourceConnection.data, sourceConnection.target, sourceConnection.generation, true)
               .catch((error: unknown) => {
                 if (error instanceof ObsoleteSync) return;
@@ -1324,7 +1415,7 @@ function App() {
             if (!connection) return;
             const target = connection;
             const generation = syncOrder.current.begin();
-            setBusy(true);
+            setBusy(true, 'review-source');
             void request(target, 'GET', undefined, generation)
               .then(data => acceptRemote(data, target, generation, true, true))
               .catch((error: unknown) => {
@@ -1354,7 +1445,7 @@ function App() {
           onApplyServerChoices={choices => {
             if (!connection || !serverReview) return;
             prepareConflictApplication('server', choices);
-            setBusy(true);
+            setBusy(true, 'apply-server-choices');
             syncing.current = true;
             const target = connection;
             const generation = syncOrder.current.current();
@@ -1398,7 +1489,7 @@ function App() {
                 if (checked.validationErrors?.length) throw new Error(checked.validationErrors.join('\n'));
               }
               prepareConflictApplication('pull', choices, pullReview.incoming.revision);
-              setBusy(true);
+              setBusy(true, 'apply-pull-choices');
               mutateNative({ type: 'resolve-pull', id: pullReview.id, choices });
             } catch (cause) {
               setMessage(cause instanceof Error ? cause.message : String(cause));
@@ -1432,6 +1523,7 @@ function App() {
           foundryOrigin={foundryOrigin}
           onFoundryOriginChange={setFoundryOrigin}
           busy={busy}
+          activeAction={activeAction}
           nativeBusy={!!nativeOperation.current}
           recovery={recovery}
           unitConflictCount={unitConflicts.length}
@@ -1467,12 +1559,14 @@ function App() {
             send({ type: 'forget-connection' });
           }}
           onOpenSnapshot={() => upload.current?.click()}
+          onLoadExample={loadExampleSnapshot}
+          onOpenPublicEditor={openPublicEditor}
           onOpenTokenForms={() => formUpload.current?.click()}
           onDownloadForms={downloadForms}
           onOpenWorkspace={openFoundryWorkspace}
           onBuildLibrary={() => {
             setNotice('');
-            setBusy(true);
+            setBusy(true, 'build-library');
             setMessage(`Syncing ${library} foundations…`);
             mutateNative({ type: 'build-library' });
           }}
@@ -1511,10 +1605,13 @@ function App() {
           }
           const generation = syncOrder.current.begin();
           proposalIntent.current = undefined;
-          setBusy(true);
+          setBusy(true, 'open-snapshot');
           setMessage('Reading source snapshot…');
           void file.text()
-            .then(readBundle)
+            .then(async text => {
+              await nextFrame();
+              return readBundle(text);
+            })
             .then(next => {
               syncOrder.current.assert(generation);
               setMessage('Importing snapshot into Figma…');
@@ -1533,7 +1630,7 @@ function App() {
     <NavigationBar label="Plugin views" className="plugin-nav" variant="vertical">
       <NavigationItem
         label="Tokens"
-        icon={<Layers />}
+        icon={<Tokens />}
         aria-current={view === 'tokens' ? 'page' : undefined}
         onClick={() => setView('tokens')}
       />

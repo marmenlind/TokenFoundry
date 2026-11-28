@@ -219,7 +219,7 @@ await test('connection codes never send source data or secrets to an arbitrary o
   assert.equal(parseConnection('http://localhost:5173' + path).secret, 'c'.repeat(64));
   assert.throws(() => parseConnection('http://localhost:5173/figma/sync/' + 'a'.repeat(64) + '#' + 'b'.repeat(64)), /connection code/u);
   assert.throws(() => parseConnection('https://attacker.example' + path), /connection code/u);
-  assert.throws(() => parseConnection('https://sevan.foundry.tokencatalog.dev.evil.test' + path), /connection code/u);
+  assert.throws(() => parseConnection('https://foundry.lindstruct.com.evil.test' + path), /connection code/u);
 });
 
 await test('native float32 storage never creates false edits or rewrites high precision source colors', async () => {

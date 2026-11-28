@@ -18,15 +18,36 @@ export interface WorkspaceStorage {
   put(key: string, value: unknown): Promise<void>;
   delete?(key: string): Promise<boolean>;
   deleteAll?(): Promise<void>;
+  setAlarm?(scheduledTime: number): Promise<void>;
+  deleteAlarm?(): Promise<void>;
 }
 interface State { storage: WorkspaceStorage; blockConcurrencyWhile<T>(callback: () => Promise<T>): Promise<T> }
 export interface WorkspaceNamespace { idFromName(name: string): unknown; get(id: unknown): { fetch(request: Request): Promise<Response> } }
 interface Grant { id: string; document: string; hash: string; expires: number; created?: number }
 interface WorkspaceInvite { id: string; hash: string; role: 'library' | 'concept'; expires: number }
 interface Record { owner: string; workspace: SharedWorkspace; grants: Grant[]; invites?: WorkspaceInvite[] }
+export const anonymousWorkspaceTtlMs = 30 * 24 * 60 * 60 * 1000;
+const maxWorkspacePayloadBytes = 4 * 1024 * 1024;
+const maxWorkspaceRecordBytes = 8 * 1024 * 1024;
+
+function isOwnerSubject(record: Record, subject: string | null, headers: Headers): boolean {
+  if (!subject) return false;
+  if (subject === record.owner) return true;
+  const legacy = headers.get('X-Foundry-Legacy-Subject');
+  return !!legacy && legacy === record.owner;
+}
+
 function authorized(record: Record, subject: string | null, headers: Headers) {
   const pin = record.workspace.repository;
-  return !!subject && (subject === record.owner || !!pin && headers.get('X-Foundry-Repository') === pin.repository && headers.get('X-Foundry-Repository-Root') === pin.root);
+  return isOwnerSubject(record, subject, headers) || !!subject && !!pin && headers.get('X-Foundry-Repository') === pin.repository && headers.get('X-Foundry-Repository-Root') === pin.root;
+}
+
+function claimOwner(record: Record, subject: string | null, headers: Headers): Record {
+  const legacy = headers.get('X-Foundry-Legacy-Subject');
+  if (subject && subject.startsWith('github:') && legacy && legacy === record.owner && subject !== record.owner) {
+    return { ...record, owner: subject };
+  }
+  return record;
 }
 function privateView(record: Record) {
   const view = workspaceView(record.workspace);
@@ -74,7 +95,7 @@ export async function writeWorkspaceRecord(storage: WorkspaceStorage, value: unk
   if (head !== undefined && head !== null && head !== 0 && head !== 1) fail(503, 'The workspace record is damaged.');
   const bank = head === 0 ? 1 : 0;
   const text = JSON.stringify(value); const count = Math.ceil(text.length / 32_000);
-  if (text.length > 16 * 1024 * 1024) fail(413, 'The shared workspace exceeds its configured 16 MB record limit. Your local draft is retained.');
+  if (text.length > maxWorkspaceRecordBytes) fail(413, 'The shared workspace exceeds its configured 8 MB record limit. Your local draft is retained.');
   await Promise.all(Array.from({ length: count }, (_, index) => storage.put('workspace:' + bank + ':' + index, text.slice(index * 32_000, (index + 1) * 32_000))));
   await storage.put('workspace:' + bank + ':count', count);
   await storage.put('workspace-head', bank);
@@ -112,8 +133,13 @@ export class SharedWorkspaceStore {
     if (next === record.workspace) return record;
     const migrated = { ...record, workspace: next }; await this.#commit(migrated); return migrated;
   }
-  async #commit(record: Record) {
+  async #commit(record: Record, previousOwner?: string) {
     await writeWorkspaceRecord(this.state.storage, record);
+    if (record.owner.startsWith('anon:') && !record.workspace.repository) {
+      await this.state.storage.setAlarm?.(Date.now() + anonymousWorkspaceTtlMs);
+    } else {
+      await this.state.storage.deleteAlarm?.();
+    }
     const index = this.index;
     if (!index) return;
     // Discovery follows native changes too. Failure cannot undo a committed
@@ -121,10 +147,35 @@ export class SharedWorkspaceStore {
     await index.get(index.idFromName('owner:' + await digest(record.owner))).fetch(new Request('https://index/', {
       method: 'POST', headers: { 'X-Foundry-Subject': record.owner }, body: JSON.stringify(workspaceSummary(record.workspace)),
     })).catch(() => undefined);
+    if (previousOwner && previousOwner !== record.owner) {
+      await index.get(index.idFromName('owner:' + await digest(previousOwner))).fetch(new Request('https://index/?id=' + record.workspace.id, {
+        method: 'DELETE', headers: { 'X-Foundry-Subject': previousOwner },
+      })).catch(() => undefined);
+    }
     const repository = record.workspace.repository?.repository;
     if (repository) await index.get(index.idFromName('repository:' + repository.toLowerCase())).fetch(new Request('https://index/', {
       method: 'POST', headers: { 'X-Foundry-Subject': 'repository:' + repository.toLowerCase() }, body: JSON.stringify(workspaceSummary(record.workspace)),
     })).catch(() => undefined);
+  }
+  async alarm(): Promise<void> {
+    await this.#locked(async () => {
+      const stored = await readWorkspaceRecord(this.state.storage);
+      if (!isStored(stored) || !stored.owner.startsWith('anon:') || stored.workspace.repository) return;
+      const lastActivity = stored.workspace.activity.at(-1)?.at ?? 0;
+      const deadline = lastActivity + anonymousWorkspaceTtlMs;
+      if (Date.now() < deadline - 60_000) {
+        await this.state.storage.setAlarm?.(deadline);
+        return;
+      }
+      const { owner } = stored;
+      const { id } = stored.workspace;
+      await deleteWorkspaceRecord(this.state.storage);
+      if (this.index) {
+        await this.index.get(this.index.idFromName('owner:' + await digest(owner))).fetch(
+          new Request('https://index/?id=' + id, { method: 'DELETE', headers: { 'X-Foundry-Subject': owner } }),
+        ).catch(() => undefined);
+      }
+    });
   }
   async #locked<T>(action: () => Promise<T>): Promise<T> {
     // An expected HTTP error must not reject blockConcurrencyWhile: the
@@ -149,15 +200,17 @@ export class SharedWorkspaceStore {
   async #proposal(request: Request): Promise<Response> {
     if (request.method !== 'POST') fail(404, 'Route not found.');
     const subject = request.headers.get('X-Foundry-Subject'); const token = request.headers.get('X-Foundry-Git-Token');
-    const body: unknown = JSON.parse(await limitedText(request, 24 * 1024 * 1024));
+    const body: unknown = JSON.parse(await limitedText(request, maxWorkspacePayloadBytes));
     if (!token || !isRecord(body) || typeof body['root'] !== 'string' || !isProposal(body['proposal'])) fail(400, 'The reviewed repository save is incomplete.');
     const root = body['root']; const proposal = body['proposal'];
     const prepared = await this.#locked(async () => {
-      const record = await readWorkspaceRecord(this.state.storage);
-      if (!isStored(record)) fail(404, 'The shared workspace is unavailable.');
-      if (!authorized(record, subject, request.headers)) fail(403, 'GitHub repository write access is required for this workspace.');
+      const storedRecord = await readWorkspaceRecord(this.state.storage);
+      if (!isStored(storedRecord)) fail(404, 'The shared workspace is unavailable.');
+      if (!authorized(storedRecord, subject, request.headers)) fail(403, 'GitHub repository write access is required for this workspace.');
+      const previousOwner = storedRecord.owner;
+      const record = claimOwner(storedRecord, subject, request.headers);
       const next = await beginRepositorySave(record.workspace, proposal, root);
-      if (next !== record.workspace) await this.#commit({ ...record, workspace: next });
+      if (next !== record.workspace || record.owner !== previousOwner) await this.#commit({ ...record, workspace: next }, previousOwner);
       return { ...record, workspace: next };
     });
     const operation = prepared.workspace.repositorySave;
@@ -211,10 +264,10 @@ export class SharedWorkspaceStore {
     const stored = await readWorkspaceRecord(this.state.storage);
     let record = isStored(stored) ? stored : undefined;
     if (stored !== undefined && !record) fail(503, 'The stored workspace is invalid. Your local draft is retained.');
-    const body: unknown = ['POST', 'PUT'].includes(request.method) ? JSON.parse(await limitedText(request, 24 * 1024 * 1024)) : undefined;
+    const body: unknown = ['POST', 'PUT'].includes(request.method) ? JSON.parse(await limitedText(request, maxWorkspacePayloadBytes)) : undefined;
     if (url.pathname === '/create' && request.method === 'POST') {
       if (!subject || !isRecord(body) || !isIdentity(body['id']) || !isWorkspaceInput(body['snapshot'])) fail(400, 'The workspace is incomplete.');
-      if (record && record.owner !== subject) fail(403, 'This workspace belongs to another account.');
+      if (record && !isOwnerSubject(record, subject, request.headers)) fail(403, 'This workspace belongs to another account.');
       if (!record) { record = { owner: subject, workspace: await createWorkspace(body['id'], body['snapshot']), grants: [] }; await this.#commit(record); }
       return json(privateView(record));
     }
@@ -223,7 +276,7 @@ export class SharedWorkspaceStore {
       if (!subject) fail(403, 'Sign in to open this workspace.');
       // This metadata is available only through a private Worker binding. The
       // browser Worker verifies GitHub rights before returning workspace data.
-      return json({ owner: subject === record.owner, ...(record.workspace.repository ? { repository: record.workspace.repository } : {}) });
+      return json({ owner: isOwnerSubject(record, subject, request.headers), ...(record.workspace.repository ? { repository: record.workspace.repository } : {}) });
     }
     const grantPath = /^\/file\/([a-f0-9]{64})$/u.exec(url.pathname);
     let document: string | undefined;
@@ -285,6 +338,9 @@ export class SharedWorkspaceStore {
       record = await this.#ready(record);
     }
 
+    const previousOwner = record.owner;
+    if (!document) record = claimOwner(record, subject, request.headers);
+    const save = (nextRecord: Record) => this.#commit(nextRecord, previousOwner !== nextRecord.owner ? previousOwner : undefined);
     const previous = record.workspace;
     if (!document && url.pathname === '/invites' && request.method === 'POST') {
       if (!isRecord(body) || !isIdentity(body['id']) || !isIdentity(body['secret']) || !['library', 'concept'].includes(String(body['role']))) fail(400, 'The pairing invite is incomplete.');
@@ -294,13 +350,13 @@ export class SharedWorkspaceStore {
       if (activeInvites.length >= 32) fail(409, 'Too many active pairing codes exist for this workspace.');
       const expires = now + 10 * 60 * 1000;
       const invites: WorkspaceInvite[] = [...activeInvites, { id: body['id'], hash: await digest(body['secret']), role: body['role'] === 'library' ? 'library' : 'concept', expires }];
-      await this.#commit({ ...record, workspace: previous, invites });
+      await save({ ...record, workspace: previous, invites });
       return json({ expires });
     }
     if (!document && url.pathname === '/cancel-save' && request.method === 'POST') {
       if (!isRecord(body) || typeof body['id'] !== 'string') fail(400, 'Choose the reviewed save to cancel.');
       const next = cancelRepositorySave(previous, body['id']);
-      await this.#commit({ ...record, workspace: next });
+      await save({ ...record, workspace: next });
       return json(privateView({ ...record, workspace: next }));
     }
     if (!document && url.pathname === '/review' && request.method === 'GET') {
@@ -311,20 +367,20 @@ export class SharedWorkspaceStore {
       const id = document ?? (isRecord(body) && typeof body['document'] === 'string' ? body['document'] : undefined);
       if (!id || !isRecord(body) || typeof body['revision'] !== 'string' || !isUnknownArray(body['drafts']) || !body['drafts'].every(isConflictDraft)) fail(400, 'The review choices are incomplete.');
       const next = await saveReviewDrafts(previous, id, body['revision'], body['drafts'], replica ?? reviewReplica(previous, id, body['replica']));
-      await this.#commit({ ...record, workspace: next });
+      await save({ ...record, workspace: next });
       return json({ saved: true });
     }
     if (!document && url.pathname === '/workspace' && request.method === 'GET') return json(url.searchParams.get('summary') === '1' ? workspaceSummary(previous) : privateView(record));
     if (!document && url.pathname === '/workspace' && request.method === 'DELETE') {
       if (this.saving.size > 0) fail(409, 'Wait for the repository save to finish before deleting this workspace.');
-      const { owner } = record;
       const { id, repository } = previous;
       await deleteWorkspaceRecord(this.state.storage);
+      await this.state.storage.deleteAlarm?.();
       if (this.index) {
         const repoKey = repository ? 'repository:' + repository.repository.toLowerCase() : undefined;
         await Promise.allSettled([
-          this.index.get(this.index.idFromName('owner:' + await digest(owner))).fetch(new Request('https://index/?id=' + id, { method: 'DELETE', headers: { 'X-Foundry-Subject': owner } })),
-          ...(subject && subject !== owner ? [this.index.get(this.index.idFromName('owner:' + await digest(subject))).fetch(new Request('https://index/?id=' + id, { method: 'DELETE', headers: { 'X-Foundry-Subject': subject } }))] : []),
+          this.index.get(this.index.idFromName('owner:' + await digest(previousOwner))).fetch(new Request('https://index/?id=' + id, { method: 'DELETE', headers: { 'X-Foundry-Subject': previousOwner } })),
+          ...(subject && subject !== previousOwner ? [this.index.get(this.index.idFromName('owner:' + await digest(subject))).fetch(new Request('https://index/?id=' + id, { method: 'DELETE', headers: { 'X-Foundry-Subject': subject } }))] : []),
           ...(repoKey ? [this.index.get(this.index.idFromName(repoKey)).fetch(new Request('https://index/?id=' + id, { method: 'DELETE', headers: { 'X-Foundry-Subject': repoKey } }))] : []),
         ]);
       }
@@ -333,14 +389,14 @@ export class SharedWorkspaceStore {
     if (!document && url.pathname === '/name' && request.method === 'POST') {
       if (!isRecord(body) || typeof body['before'] !== 'string' || typeof body['name'] !== 'string') fail(400, 'Enter a workspace name.');
       const next = renameWorkspace(previous, body['before'], body['name']);
-      if (next !== previous) await this.#commit({ ...record, workspace: next });
+      if (next !== previous || record.owner !== previousOwner) await save({ ...record, workspace: next });
       return json(privateView({ ...record, workspace: next }));
     }
     if (!document && url.pathname === '/workspace' && request.method === 'PUT') {
       if (!isRecord(body) || typeof body['before'] !== 'string' || !isWorkspaceInput(body['snapshot'])) fail(400, 'The workspace draft is incomplete.');
-      if (subject !== record.owner && (body['snapshot'].repository?.repository !== previous.repository?.repository || body['snapshot'].repository?.root !== previous.repository?.root)) fail(403, 'Open another workspace to change its repository.');
+      if (!isOwnerSubject(record, subject, request.headers) && (body['snapshot'].repository?.repository !== previous.repository?.repository || body['snapshot'].repository?.root !== previous.repository?.root)) fail(403, 'Open another workspace to change its repository.');
       const next = await saveWorkspace(previous, body['before'], body['snapshot']);
-      if (next !== previous) await this.#commit({ ...record, workspace: next });
+      if (next !== previous || record.owner !== previousOwner) await save({ ...record, workspace: next });
       return json(privateView({ ...record, workspace: next }));
     }
     if (!document && url.pathname === '/documents' && request.method === 'POST') {
@@ -357,7 +413,7 @@ export class SharedWorkspaceStore {
       if (active.length >= 64) fail(409, 'This workspace reached its configured 64-device connection limit. Revoke an unused connection before pairing another device.');
       const next = registerReplica(pairDocument(previous, { id: body['document'], name: body['name'], role: body['role'] === 'library' ? 'library' : 'concept' }), body['document'], body['id']);
       const grants = [...active, { id: body['id'], document: body['document'], hash: await digest(body['secret']), expires, created: Date.now() }];
-      await this.#commit({ ...record, workspace: next, grants });
+      await save({ ...record, workspace: next, grants });
       return json({ workspace: privateView({ ...record, workspace: next, grants }), expires });
     }
     if (!document && url.pathname === '/revoke' && request.method === 'POST') {
@@ -367,7 +423,7 @@ export class SharedWorkspaceStore {
       const grants = record.grants.filter(item => item.document !== body['document'] || grant !== undefined && item.id !== grant);
       const next = pruneReplicas(disconnectDocument(previous, body['document']), new Set(grants.filter(item => item.expires > Date.now()).map(item => item.id)));
       const disconnected = { ...record, workspace: next, grants };
-      await this.#commit(disconnected);
+      await save(disconnected);
       return json(privateView(disconnected));
     }
     if (request.method === 'POST' && (document || url.pathname === '/resolve')) {
@@ -377,7 +433,7 @@ export class SharedWorkspaceStore {
       if (!proposal || !id) fail(400, 'The Figma changes are incomplete.');
       const result = await receiveChanges(previous, id, proposal, choices, isRecord(body) && typeof body['revision'] === 'string' ? body['revision'] : undefined,
         replica ?? reviewReplica(previous, id, isRecord(body) ? body['replica'] : undefined));
-      if (result.state !== previous) await this.#commit({ ...record, workspace: result.state });
+      if (result.state !== previous || record.owner !== previousOwner) await save({ ...record, workspace: result.state });
       if (!document) return json({ ...result, state: undefined, workspace: privateView({ ...record, workspace: result.state }) });
       return json({ accepted: result.accepted, ...result.bundle, ...(result.acknowledgement ? { acknowledgement: result.acknowledgement } : {}),
         conflicts: result.conflicts, ...('current' in result ? { current: result.current } : {}),

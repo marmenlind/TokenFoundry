@@ -4,7 +4,13 @@
       "$type": "color",
       "ink": { "$value": { "colorSpace": "srgb", "components": [0.15, 0.18, 0.27] } },
       "paper": { "$value": { "colorSpace": "srgb", "components": [0.98, 0.97, 0.95] } },
-      "ocean": { "$value": { "colorSpace": "srgb", "components": [0.07, 0.37, 0.58] } }
+      "ocean": { "$value": { "colorSpace": "srgb", "components": [0.07, 0.37, 0.58] } },
+      "cloud": { "$value": { "colorSpace": "srgb", "components": [0.93, 0.92, 0.89] } },
+      "white": { "$value": { "colorSpace": "srgb", "components": [1, 1, 1] } }
+    },
+    "radius": {
+      "$type": "dimension",
+      "medium": { "$value": { "value": 12, "unit": "px" } }
     },
     "space": {
       "$type": "dimension",

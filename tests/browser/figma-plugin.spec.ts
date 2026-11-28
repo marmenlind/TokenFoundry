@@ -73,10 +73,10 @@ test('plugin status icons separate native Figma from workspace acknowledgement, 
   await openUI(page);
   const source = await bundle(8);
   const id = 'a'.repeat(64);
-  const code = 'https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
+  const code = 'https://foundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
   let mode: 'online' | 'offline' | 'revoked' = 'online';
   let acknowledgement: Route | undefined;
-  await page.route('https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/**', route => {
+  await page.route('https://foundry.lindstruct.com/figma/workspaces/**', route => {
     const data: unknown = route.request().method() === 'POST' ? route.request().postDataJSON() : undefined;
     if (mode === 'offline') return route.fulfill({ status: 503, json: { message: 'Workspace temporarily unavailable.' } });
     if (mode === 'revoked') return route.fulfill({ status: 403, json: { message: 'Connection revoked.' } });
@@ -342,9 +342,9 @@ test('a newer source retains even an unacknowledged conflict field and applies a
   const base = await bundle(8); const first = await bundle(10); const newer = await bundle(11); const chosen = await bundle(14);
   const local = new Map(base.variables.map(row => [row.path, importedValue(row)])); local.set('sevan.sys.space', 12);
   const id = 'a'.repeat(64); const proposal = await identifySubmission(changedValues(base, local), '', id);
-  const code = 'https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
+  const code = 'https://foundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
   let current = first; let pending = false; let rejectDraft = false; let drafts: ConflictDraft[] = []; let applied: unknown;
-  await page.route('https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/**', route => {
+  await page.route('https://foundry.lindstruct.com/figma/workspaces/**', route => {
     const data: unknown = route.request().method() === 'POST' ? route.request().postDataJSON() : undefined;
     if (isRecord(data) && data['action'] === 'review') {
       if (rejectDraft) return route.fulfill({ status: 409, json: { message: 'The workspace changed. Review its current values before choosing.' } });
@@ -450,8 +450,8 @@ test('an online review labels its submitted Figma value separately from a later 
   await openUI(page); const base = await bundle(8); const current = await bundle(10); const accepted = await bundle(12); const id = 'a'.repeat(64);
   const local = new Map(base.variables.map(row => [row.path, importedValue(row)])); local.set('sevan.sys.space', 12);
   const proposal = changedValues(base, local); const acknowledgement = { id: 'submitted-12', sourceRevision: base.revision, values: [{ path: 'sevan.sys.space', value: 12 }] };
-  const code = 'https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64); let applied: unknown;
-  await page.route('https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/**', route => {
+  const code = 'https://foundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64); let applied: unknown;
+  await page.route('https://foundry.lindstruct.com/figma/workspaces/**', route => {
     const body: unknown = route.request().method() === 'POST' ? route.request().postDataJSON() : undefined;
     if (isRecord(body) && body['action'] === 'review') return route.fulfill({ json: { saved: true } });
     if (isRecord(body) && Array.isArray(body['choices'])) { applied = body; return route.fulfill({ json: { ...accepted, accepted: true, acknowledgement, workspace: { id, document: 'native-file', name: 'Workspace', role: 'library' } } }); }
@@ -471,9 +471,9 @@ test('converged conflicts show retained earlier input until explicit discard', a
   await openUI(page); const base = await bundle(8); const current = await bundle(12);
   const local = new Map(base.variables.map(row => [row.path, importedValue(row)])); local.set('sevan.sys.space', 12);
   const proposal = changedValues(base, local); const id = 'a'.repeat(64);
-  const code = 'https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
+  const code = 'https://foundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
   let drafts: ConflictDraft[] = [{ path: 'sevan.sys.space', keep: 'custom', text: '14' }]; let applied: unknown;
-  await page.route('https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/**', route => {
+  await page.route('https://foundry.lindstruct.com/figma/workspaces/**', route => {
     const data: unknown = route.request().method() === 'POST' ? route.request().postDataJSON() : undefined;
     if (isRecord(data) && data['action'] === 'review') {
       if (!isUnknownArray(data['drafts']) || !data['drafts'].every(isConflictDraft)) throw new Error('Invalid review draft.');
@@ -496,9 +496,9 @@ for (const failure of ['none', 'device', 'source'] as const) test('resuming onli
   await openUI(page); const base = await bundle(8); const current = await bundle(12);
   const local = new Map(base.variables.map(row => [row.path, importedValue(row)])); local.set('sevan.sys.space', 12);
   const proposal = changedValues(base, local); const id = 'a'.repeat(64);
-  const code = 'https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
+  const code = 'https://foundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
   let drafts: ConflictDraft[] = [{ path: 'sevan.sys.space', keep: 'custom', text: '14' }]; let writes = 0; let applied: unknown;
-  await page.route('https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/**', route => {
+  await page.route('https://foundry.lindstruct.com/figma/workspaces/**', route => {
     const data: unknown = route.request().method() === 'POST' ? route.request().postDataJSON() : undefined;
     if (isRecord(data) && data['action'] === 'acknowledge') return route.fulfill({ json: { saved: true } });
     if (isRecord(data) && data['action'] === 'review') {
@@ -547,10 +547,10 @@ for (const inputKind of ['value', 'alias'] as const) for (const legacy of [false
     });
   });
   const proposal = changedValues(base, new Map([['sevan.sys.space', 12]]));
-  const code = 'https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
+  const code = 'https://foundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
   const text = inputKind === 'alias' ? 'sevan.sys.other' : '14';
   let drafts: ConflictDraft[] = [{ path: 'sevan.sys.space', keep: 'source', text, ...(legacy ? {} : { inputKind }) }];
-  await page.route('https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/**', route => {
+  await page.route('https://foundry.lindstruct.com/figma/workspaces/**', route => {
     const data: unknown = route.request().method() === 'POST' ? route.request().postDataJSON() : undefined;
     if (isRecord(data) && data['action'] === 'review') {
       if (!isUnknownArray(data['drafts']) || !data['drafts'].every(isConflictDraft)) throw new Error('Invalid review draft.');
@@ -585,7 +585,8 @@ test('applying an untouched hex preview preserves the original native color prec
   await post(page, [{ type: 'state', bundle: source, changed: 0, local: [{ path: 'brand.ink', value: native }] }]);
   await page.getByRole('navigation', { name: 'Plugin views' }).getByRole('button', { name: 'Tokens', exact: true }).click();
   await page.getByRole('button', { name: /brand.ink/u }).click();
-  await expect(page.getByLabel('Color (#RRGGBBAA)', { exact: true })).toHaveValue('#262e4580');
+  await expect(page.getByLabel('Hex', { exact: true })).toHaveValue('#262e45');
+  await expect(page.getByLabel('Opacity (%)', { exact: true })).toHaveValue('50');
   await page.getByRole('button', { name: 'Apply in Figma', exact: true }).click();
   await expect(page.locator('main > output.sr-only')).toHaveText('No value change.');
   expect(await sent(page, 'edit')).toBeUndefined();
@@ -659,9 +660,9 @@ test('duration forms edit authored milliseconds and reject negative input before
 
 test('interrupted native recovery acknowledges its saved target before fetching a newer source', async ({ page }) => {
   await openUI(page); const base = await bundle(8); const recovered = await bundle(10); const current = await bundle(14);
-  const id = 'a'.repeat(64); const code = 'https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
+  const id = 'a'.repeat(64); const code = 'https://foundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
   const calls: { method: string; action?: string; revision?: string }[] = [];
-  await page.route('https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/**', route => {
+  await page.route('https://foundry.lindstruct.com/figma/workspaces/**', route => {
     const data: unknown = route.request().method() === 'POST' ? route.request().postDataJSON() : undefined;
     calls.push({ method: route.request().method(), ...(isRecord(data) && typeof data['action'] === 'string' ? { action: data['action'] } : {}), ...(isRecord(data) && typeof data['revision'] === 'string' ? { revision: data['revision'] } : {}) });
     return route.fulfill({ json: route.request().method() === 'POST' ? { saved: true } : { ...current, workspace: { id, document: 'native-file', name: 'Workspace', role: 'library' } } });
@@ -680,9 +681,9 @@ test('interrupted native recovery acknowledges its saved target before fetching 
 test('an unavailable baseline stops repeated saves and offers a source review that preserves native edits', async ({ page }) => {
   await page.clock.install();
   await openUI(page); const base = await bundle(8); const current = await bundle(14);
-  const id = 'a'.repeat(64); const code = 'https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
+  const id = 'a'.repeat(64); const code = 'https://foundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
   let snapshot = base; let failedSaves = 0;
-  await page.route('https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/**', route => {
+  await page.route('https://foundry.lindstruct.com/figma/workspaces/**', route => {
     const data: unknown = route.request().method() === 'POST' ? route.request().postDataJSON() : undefined;
     if (isRecord(data) && data['schemaVersion'] === 1) { failedSaves++; snapshot = current; return route.fulfill({ status: 409, json: { code: 'source-baseline-unavailable', message: 'Review the current source.' } }); }
     return route.fulfill({ json: route.request().method() === 'POST' && !(isRecord(data) && data['action'] === 'resume') ? { saved: true } : { ...snapshot, workspace: { id, document: 'native-file', name: 'Workspace', role: 'library' } } });
@@ -704,11 +705,11 @@ test('an unavailable baseline stops repeated saves and offers a source review th
 for (const ending of ['newer', 'forget', 'proposal', 'proposal-error', 'failure', 'version']) test('obsolete native sync work cannot overwrite ' + ending + ' connection state', async ({ page }) => {
   await page.clock.install(); await page.clock.pauseAt(new Date(Date.now() + 1000)); await openUI(page);
   const base = await bundle(8); const newer = await bundle(10); const id = 'a'.repeat(64);
-  const code = 'https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
+  const code = 'https://foundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
   const identity = (version: number) => ({ id, document: 'native-file', name: 'Workspace', role: 'library', version });
   let delayed: Route | undefined; let reads = 0; let writes = 0; let downloads = 0;
   page.on('download', () => { downloads++; });
-  await page.route('https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/**', route => {
+  await page.route('https://foundry.lindstruct.com/figma/workspaces/**', route => {
     const body: unknown = route.request().method() === 'POST' ? route.request().postDataJSON() : undefined;
     if (isRecord(body) && body['action'] === 'resume') return route.fulfill({ json: { ...base, workspace: identity(1) } });
     if (isRecord(body) && body['action'] === 'acknowledge') return route.fulfill({ json: { saved: true } });
@@ -760,10 +761,10 @@ for (const ending of ['newer', 'forget', 'proposal', 'proposal-error', 'failure'
 test('a current workspace response carrying an older receipt cannot replace a fresh native edit', async ({ page }) => {
   await page.clock.install(); await page.clock.pauseAt(new Date(Date.now() + 1000)); await openUI(page);
   const base = await bundle(8); const id = 'a'.repeat(64);
-  const code = 'https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
+  const code = 'https://foundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
   let delayed: Route | undefined;
   const workspace = (version: number) => ({ id, document: 'native-file', name: 'Workspace', role: 'library', version });
-  await page.route('https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/**', route => {
+  await page.route('https://foundry.lindstruct.com/figma/workspaces/**', route => {
     const body: unknown = route.request().method() === 'POST' ? route.request().postDataJSON() : undefined;
     if (isRecord(body) && body['action'] === 'resume') return route.fulfill({ json: { ...base, workspace: workspace(1) } });
     if (isRecord(body) && body['action'] === 'acknowledge') return route.fulfill({ json: { saved: true } });
@@ -787,11 +788,11 @@ test('a workspace device resumes automatically and saves and acknowledges a nati
   await openUI(page);
   const original = await bundle(8); const edited = await bundle(12);
   const id = 'a'.repeat(64); const grant = 'b'.repeat(64); const secret = 'c'.repeat(64);
-  const code = 'https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/' + id + '/files/' + grant + '#' + secret;
+  const code = 'https://foundry.lindstruct.com/figma/workspaces/' + id + '/files/' + grant + '#' + secret;
   const workspace = { id, name: 'Sevan workspace', document: 'native-file', role: 'library' };
   const receipt = { id: 'receipt', sourceRevision: original.revision, values: [{ path: 'sevan.sys.space', value: 12 }] };
   let current = original; const saves: unknown[] = []; const acknowledgements: unknown[] = [];
-  await page.route('https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/**', async route => {
+  await page.route('https://foundry.lindstruct.com/figma/workspaces/**', async route => {
     if (route.request().method() === 'POST') {
       const data: unknown = route.request().postDataJSON();
       if (isRecord(data) && data['action'] === 'acknowledge') { acknowledgements.push(data); return route.fulfill({ json: { acknowledged: true } }); }
@@ -820,9 +821,9 @@ test('a background source response waits for an in-flight native edit and submit
   await page.clock.install(); await page.clock.pauseAt(new Date(Date.now() + 1000)); await openUI(page);
   const base = await bundle(8); const accepted = await bundle(12); const id = 'a'.repeat(64);
   const workspace = { id, document: 'native-file', name: 'Workspace', role: 'library', version: 1 };
-  const code = 'https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
+  const code = 'https://foundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
   let background: Route | undefined; const proposals: unknown[] = [];
-  await page.route('https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/**', route => {
+  await page.route('https://foundry.lindstruct.com/figma/workspaces/**', route => {
     if (route.request().method() === 'GET') { background = route; return Promise.resolve(); }
     const body: unknown = route.request().postDataJSON();
     if (isRecord(body) && body['action'] === 'acknowledge') return route.fulfill({ json: { saved: true } });
@@ -854,9 +855,9 @@ test('a background source response waits for an in-flight native edit and submit
 for (const delayedAcknowledgement of [false, true]) test('an external native snapshot resumes its same-file receipt before sending another edit with pending acknowledgement ' + delayedAcknowledgement, async ({ page }) => {
   await page.clock.install(); await page.clock.pauseAt(new Date(Date.now() + 1000)); await openUI(page);
   const base = await bundle(8); const next = await bundle(12); const id = 'a'.repeat(64);
-  const code = 'https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
+  const code = 'https://foundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
   const resumes: unknown[] = []; let current = base; let heldAcknowledgement: Route | undefined;
-  await page.route('https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/**', route => {
+  await page.route('https://foundry.lindstruct.com/figma/workspaces/**', route => {
     const body: unknown = route.request().method() === 'POST' ? route.request().postDataJSON() : undefined;
     if (isRecord(body) && body['action'] === 'resume') resumes.push(body);
     if (isRecord(body) && body['action'] === 'acknowledge') {
@@ -882,9 +883,9 @@ for (const delayedAcknowledgement of [false, true]) test('an external native sna
 test('automatic resume refuses an unknown native source before importing or saving and leaves source review available', async ({ page }) => {
   await page.clock.install();
   await openUI(page); const foreign = await bundle(6);
-  const id = 'a'.repeat(64); const code = 'https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
+  const id = 'a'.repeat(64); const code = 'https://foundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
   const calls: unknown[] = [];
-  await page.route('https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/**', route => {
+  await page.route('https://foundry.lindstruct.com/figma/workspaces/**', route => {
     const data: unknown = route.request().method() === 'POST' ? route.request().postDataJSON() : undefined;
     calls.push(data);
     return route.fulfill({ status: 409, json: { code: 'source-baseline-unavailable', message: 'Review the current source. Your local changes are retained.' } });
@@ -902,9 +903,9 @@ test('automatic resume refuses an unknown native source before importing or savi
 test('native resume backs off after a temporary failure and automatically retries its retained connection', async ({ page }) => {
   await page.clock.install(); await openUI(page); const source = await bundle(8);
   await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
-  const id = 'a'.repeat(64); const code = 'https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
+  const id = 'a'.repeat(64); const code = 'https://foundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
   let resumes = 0;
-  await page.route('https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/**', route => {
+  await page.route('https://foundry.lindstruct.com/figma/workspaces/**', route => {
     const data: unknown = route.request().method() === 'POST' ? route.request().postDataJSON() : undefined;
     if (isRecord(data) && data['action'] === 'resume') {
       resumes++;
@@ -925,9 +926,9 @@ test('native resume backs off after a temporary failure and automatically retrie
 
 test('native polling pauses while hidden, coalesces a slow response and updates metadata without importing unchanged source', async ({ page }) => {
   await page.clock.install(); await openUI(page); const source = await bundle(8);
-  const id = 'a'.repeat(64); const code = 'https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
+  const id = 'a'.repeat(64); const code = 'https://foundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
   let polls = 0; let release: (() => void) | undefined; const waiting = new Promise<void>(resolve => { release = resolve; });
-  await page.route('https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/**', async route => {
+  await page.route('https://foundry.lindstruct.com/figma/workspaces/**', async route => {
     if (route.request().method() === 'GET') {
       polls++; if (polls === 1) await waiting;
       return route.fulfill({ json: { unchanged: true, workspace: { id, document: 'native-file', name: 'Renamed draft', role: 'library', repository: 'org/tokens', dirty: false, pullRequest: 'https://github.com/org/tokens/pull/7' } } });
@@ -953,9 +954,9 @@ test('native polling pauses while hidden, coalesces a slow response and updates 
 
 test('a wrong-file connection never imports a snapshot and concept files never create local variables', async ({ page }) => {
   await openUI(page); const source = await bundle(8);
-  const code = 'https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/' + 'a'.repeat(64) + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
+  const code = 'https://foundry.lindstruct.com/figma/workspaces/' + 'a'.repeat(64) + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
   let document = 'another-file';
-  await page.route('https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/**', route => route.fulfill({ json: route.request().method() === 'POST' ? { acknowledged: true } : { ...source, workspace: { id: 'a'.repeat(64), name: 'Workspace', role: 'concept', document } } }));
+  await page.route('https://foundry.lindstruct.com/figma/workspaces/**', route => route.fulfill({ json: route.request().method() === 'POST' ? { acknowledged: true } : { ...source, workspace: { id: 'a'.repeat(64), name: 'Workspace', role: 'concept', document } } }));
   await openConnect(page, 'Connect with a code');
   await openConnect(page, 'Offline Figma snapshots and edits');
   await post(page, [{ type: 'document', document: 'this-file', name: 'This file', selection: [] }]);
@@ -979,10 +980,10 @@ test('a saved device connection waits for explicit reconnect and can be forgotte
   await openUI(page);
   const source = await bundle(8);
   const id = 'a'.repeat(64);
-  const code = 'https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
+  const code = 'https://foundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
   let gets = 0;
   let posts = 0;
-  await page.route('https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/**', route => {
+  await page.route('https://foundry.lindstruct.com/figma/workspaces/**', route => {
     if (route.request().method() === 'POST') {
       posts++;
       return route.fulfill({ contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: JSON.stringify({ saved: true }) });
@@ -1009,7 +1010,7 @@ test('a saved device connection waits for explicit reconnect and can be forgotte
 
 test('a saved concept connection keeps snapshot import unavailable before reconnecting and releases it only after Forget', async ({ page }) => {
   await openUI(page); const source = await bundle(8);
-  const code = 'https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/' + 'a'.repeat(64) + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
+  const code = 'https://foundry.lindstruct.com/figma/workspaces/' + 'a'.repeat(64) + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
   await openConnect(page, 'Offline Figma snapshots and edits');
   await post(page, [{ type: 'saved-connection', code, name: 'Concept', concept: true, resume: false }]);
   await expect(page.getByRole('button', { name: 'Open Figma snapshot…', exact: true })).toBeDisabled();
@@ -1151,10 +1152,10 @@ test('Workspace redeems a one-time pairing code with document identity automatic
   const wsId = 'a'.repeat(64);
   const inviteId = 'd'.repeat(64);
   const inviteSecret = 'e'.repeat(64);
-  const inviteCode = 'https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/' + wsId + '/invites/' + inviteId + '#' + inviteSecret;
-  const grantCode = 'https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/' + wsId + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
+  const inviteCode = 'https://foundry.lindstruct.com/figma/workspaces/' + wsId + '/invites/' + inviteId + '#' + inviteSecret;
+  const grantCode = 'https://foundry.lindstruct.com/figma/workspaces/' + wsId + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
   let redeemedBody: unknown;
-  await page.route('https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/**', async route => {
+  await page.route('https://foundry.lindstruct.com/figma/workspaces/**', async route => {
     if (route.request().url().includes('/invites/')) {
       redeemedBody = route.request().postDataJSON();
       return route.fulfill({ contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: JSON.stringify({ connection: grantCode, role: 'library', expires: Date.now() + 60_000 }) });
@@ -1210,5 +1211,120 @@ test('token search combines category and modified filters', async ({ page }) => 
   await chipGroup.getByRole('button', { name: 'Modified (1)', exact: true }).click();
   await expect(page.getByText('3 matching tokens', { exact: true })).toBeVisible();
 
+});
+
+test('color validation errors do not offer Review current value and unrelated source revisions do not block edits', async ({ page }) => {
+  await openUI(page);
+  const initialSource = await figmaBundle(openWorkspace('Sevan', [{
+    path: 'tokens/test.tokens.json',
+    text: JSON.stringify({
+      sevan: {
+        ref: { color: { paper: { $type: 'color', $value: { colorSpace: 'srgb', components: [0.98, 0.97, 0.95] } } } },
+        sys: { space: { gap: { $type: 'dimension', $value: { value: 8, unit: 'px' } } } },
+      },
+    }),
+  }]));
+  const nextSource = await figmaBundle(openWorkspace('Sevan', [{
+    path: 'tokens/test.tokens.json',
+    text: JSON.stringify({
+      sevan: {
+        ref: { color: { paper: { $type: 'color', $value: { colorSpace: 'srgb', components: [0.98, 0.97, 0.95] } } } },
+        sys: { space: { gap: { $type: 'dimension', $value: { value: 12, unit: 'px' } } } },
+      },
+    }),
+  }]));
+
+  const firstVariable = initialSource.variables[0];
+  if (!firstVariable) throw new Error('Expected variable.');
+  const initialPaper = importedValue(firstVariable);
+  await post(page, [{
+    type: 'state',
+    bundle: initialSource,
+    changed: 0,
+    local: [
+      { path: 'sevan.ref.color.paper', value: initialPaper },
+      { path: 'sevan.sys.space.gap', value: 8 },
+    ],
+  }]);
+
+  await page.getByRole('navigation', { name: 'Plugin views' }).getByRole('button', { name: 'Tokens', exact: true }).click();
+  await page.getByRole('button', { name: /sevan.ref.color.paper/u }).click();
+
+  const hexField = page.getByLabel('Hex', { exact: true });
+  await hexField.fill('#faf7f2f');
+  await page.getByRole('button', { name: 'Apply in Figma', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('6-digit hex');
+  await expect(page.getByRole('button', { name: 'Review current value', exact: true })).toHaveCount(0);
+
+  await hexField.fill('#faf7f2');
+  await page.getByRole('button', { name: 'Apply in Figma', exact: true }).click();
+  await expect(page.locator('main > output.sr-only')).toHaveText('No value change.');
+  expect(await sent(page, 'edit')).toBeUndefined();
+
+  await page.getByRole('button', { name: /sevan.ref.color.paper/u }).click();
+  await hexField.fill('#ffffff');
+  await post(page, [{
+    type: 'state',
+    bundle: nextSource,
+    changed: 0,
+    local: [
+      { path: 'sevan.ref.color.paper', value: initialPaper },
+      { path: 'sevan.sys.space.gap', value: 12 },
+    ],
+  }]);
+  await page.getByRole('button', { name: 'Apply in Figma', exact: true }).click();
+  await expect.poll(() => sentPayload(page, 'edit')).toMatchObject({
+    type: 'edit',
+    path: 'sevan.ref.color.paper',
+    revision: nextSource.revision,
+    value: { r: 1, g: 1, b: 1, a: 1 },
+  });
+});
+
+test('aliases show resolved targets without braces and Changes lists individual drafts with discard', async ({ page }) => {
+  await openUI(page);
+  const source = await figmaBundle(openWorkspace('Sevan', [{
+    path: 'tokens/test.tokens.json',
+    text: JSON.stringify({
+      ref: {
+        color: {
+          ink: { $type: 'color', $value: { colorSpace: 'srgb', components: [0.1, 0.2, 0.3] } },
+          paper: { $type: 'color', $value: { colorSpace: 'srgb', components: [0.98, 0.97, 0.95] } },
+        },
+      },
+      sys: {
+        color: {
+          text: { $type: 'color', $value: '{ref.color.ink}' },
+        },
+      },
+    }),
+  }]));
+  await post(page, [{
+    type: 'state',
+    bundle: source,
+    changed: 0,
+    local: [
+      { path: 'ref.color.ink', value: { r: 0.1, g: 0.2, b: 0.3, a: 1 } },
+      { path: 'ref.color.paper', value: { r: 0.98, g: 0.97, b: 0.95, a: 1 } },
+      { path: 'sys.color.text', value: { alias: 'ref.color.ink' } },
+    ],
+  }]);
+
+  await page.getByRole('navigation', { name: 'Plugin views' }).getByRole('button', { name: 'Tokens', exact: true }).click();
+  await expect(page.getByRole('button', { name: /sys\.color\.text/u })).toContainText('→ ref.color.ink · #1A334D');
+
+  await page.getByRole('button', { name: /sys\.color\.text/u }).click();
+  const refRegion = page.getByRole('region', { name: 'Reference token', exact: true });
+  await expect(refRegion.getByRole('button', { name: /ref\.color\.ink/u })).toHaveAttribute('data-selected', 'true');
+  await expect(refRegion.getByRole('button', { name: /ref\.color\.ink/u })).toContainText('Current · #1A334D');
+
+  await refRegion.getByRole('button', { name: /ref\.color\.paper/u }).click();
+  await expect(page.getByRole('region', { name: 'Edit token' })).toContainText('Pending change:');
+
+  await page.getByRole('navigation', { name: 'Plugin views' }).getByRole('button', { name: 'Changes', exact: true }).click();
+  const unfinished = page.getByRole('region', { name: 'Unfinished token edits', exact: true });
+  await expect(unfinished).toContainText('sys.color.text');
+  await unfinished.getByRole('button', { name: 'Discard', exact: true }).click();
+  await expect(unfinished).toBeHidden();
 });
 

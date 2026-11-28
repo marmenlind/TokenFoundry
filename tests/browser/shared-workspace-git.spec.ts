@@ -30,7 +30,7 @@ for (const completed of [false, true]) {
       return route.fulfill({ json: { ...result, workspace: workspaceView(state) } });
     });
     await page.goto('/?workspace=' + id);
-    await expect(page.getByRole('banner')).toContainText('Spacing exploration');
+    await expect(page.getByRole('contentinfo')).toContainText('Spacing exploration');
     await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Changes', exact: true }).click();
     const resume = page.getByRole('button', { name: 'Resume reviewed save', exact: true });
     if (!completed) { await expect(resume).toBeVisible(); await resume.click(); }
@@ -39,7 +39,7 @@ for (const completed of [false, true]) {
     await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Tokens', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Value for space', exact: true })).toHaveText('14');
     await page.reload();
-    await expect(page.getByRole('banner')).toContainText('Spacing exploration');
+    await expect(page.getByRole('contentinfo')).toContainText('Spacing exploration');
     await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Tokens', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Value for space', exact: true })).toHaveText('14');
     expect(submissions).toBe(completed ? 0 : 1);

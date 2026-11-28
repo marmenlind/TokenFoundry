@@ -27,7 +27,7 @@ export function useSharedWorkspace({ client, snapshot, recovery, enabled, canApp
   const draftSaved = useMemo(() => state.phase === 'saved' && state.view !== undefined &&
     sameSourceValue(state.view.draft.files, snapshot.files) && sameSourceValue(state.view.baseline.files, snapshot.baseline) && sameSourceValue(state.view.repository, snapshot.repository), [snapshot, state.phase, state.view]);
   const phase: WorkspaceClientState['phase'] = state.phase === 'saved' && !draftSaved ? 'saving' : state.phase;
-  const hosted = import.meta.env.DEV || import.meta.env.MODE === 'hosted';
+  const hosted = import.meta.env.MODE !== 'static';
   const populated = snapshot.files.length > 0;
   useEffect(() => {
     if (!enabled || !hosted || !populated) return undefined;

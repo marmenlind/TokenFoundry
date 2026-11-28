@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider, useMutation, useQuery } from '@tanstack/react-query';
 import { GitPullRequest } from '../../editor/icons.tsx';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Button, ButtonLink, Card, Progress, Select, SelectOption } from '@token-catalog/forge-react';
+import { Button, ButtonLink, Card, Loading, Select, SelectOption, TextField } from '@token-catalog/forge-react';
 import { ActionDialog } from '@/components/ui/dialog';
 import type { WorkspaceConnection, WorkspaceConnectorProps } from '../../editor/lib/connector.ts';
 import { errorMessage, isRecord, isUnknownArray } from '../../lib/json.ts';
@@ -35,9 +35,9 @@ async function post(action: 'open' | 'propose', data: object): Promise<unknown> 
   return payload;
 }
 
-async function openConnection(repository: string, branch?: string): Promise<WorkspaceConnection> {
-  let response = await post('open', { repository, ...(branch ? { branch } : {}) });
-  if (response === unavailableProposal && branch) response = await post('open', { repository });
+async function openConnection(repository: string, root = '', branch?: string): Promise<WorkspaceConnection> {
+  let response = await post('open', { repository, ...(root ? { root } : {}), ...(branch ? { branch } : {}) });
+  if (response === unavailableProposal && branch) response = await post('open', { repository, ...(root ? { root } : {}) });
   if (!isSnapshot(response) || response.repository !== repository) throw new Error('The repository snapshot could not be read.');
   return snapshotConnection(response);
 }
@@ -50,9 +50,16 @@ export function snapshotConnection(response: RepositorySnapshot): WorkspaceConne
     snapshot: response,
     ...(response.branch ? { branch: response.branch } : {}),
     ...(response.pullRequest ? { pullRequest: response.pullRequest } : {}),
-    refresh: () => openConnection(repository, response.branch),
+    refresh: () => openConnection(repository, response.root, response.branch),
     submit: async (changes, workspace) => {
-      const result = await post('propose', { repository, revision: response.revision, changes, ...(response.branch ? { branch: response.branch } : {}), ...(workspace ? { workspace } : {}) });
+      const result = await post('propose', {
+        repository,
+        ...(response.root ? { root: response.root } : {}),
+        revision: response.revision,
+        changes,
+        ...(response.branch ? { branch: response.branch } : {}),
+        ...(workspace ? { workspace } : {}),
+      });
       if (result === staleRevision || result === unavailableProposal) return { status: 'stale' };
       if (!isRecord(result) || typeof result['url'] !== 'string') throw new Error('GitHub did not return a merge request.');
       const url = new URL(result['url']);
@@ -76,7 +83,7 @@ export function snapshotConnection(response: RepositorySnapshot): WorkspaceConne
 }
 
 export type GitHubSession = { state: 'signed-out' } |
-  { state: 'connected'; login: string; repositories: string[] } |
+  { state: 'connected'; login: string; repositories: string[]; appInstallUrl?: string } |
   { state: 'forbidden' };
 
 async function getSession(signal: AbortSignal): Promise<GitHubSession> {
@@ -91,7 +98,8 @@ async function getSession(signal: AbortSignal): Promise<GitHubSession> {
     throw new Error('The GitHub session could not be read.');
   }
   const repositories = data['repositories'].filter((name): name is string => typeof name === 'string' && repositoryName.test(name));
-  return { state: 'connected', login: data['login'], repositories };
+  const appInstallUrl = typeof data['appInstallUrl'] === 'string' && data['appInstallUrl'].startsWith('https://github.com/apps/') ? data['appInstallUrl'] : undefined;
+  return { state: 'connected', login: data['login'], repositories, ...(appInstallUrl ? { appInstallUrl } : {}) };
 }
 
 export function GitHubProvider({ children }: { children: ReactNode }) {
@@ -120,12 +128,13 @@ export function OpenGitHub(props: WorkspaceConnectorProps) {
 function GitHubConnector({ disabled, connect, canReplace, presentation = 'menu' }: WorkspaceConnectorProps) {
   const [open, setOpen] = useState(false);
   const [preferredRepository, setPreferredRepository] = useState('');
+  const [root, setRoot] = useState('');
   const [checkingSignIn, setCheckingSignIn] = useState(false);
   const signIn = useRef<Window | null>(null);
   const [opener, setOpener] = useState<HTMLButtonElement | null>(null);
   const { data: session, isPending, error: sessionError } = useGitHubSession();
   const { mutate: connectRepository, reset: resetConnection, isPending: busy, error } = useMutation({
-    mutationFn: (repository: string) => openConnection(repository),
+    mutationFn: (target: { repository: string; root: string }) => openConnection(target.repository, target.root),
     networkMode: 'always',
   });
 
@@ -151,15 +160,14 @@ function GitHubConnector({ disabled, connect, canReplace, presentation = 'menu' 
   function openRepository() {
     if (busy || !repository) return;
     canReplace(() => {
-      connectRepository(repository, { onSuccess: (connection) => {
+      connectRepository({ repository, root }, { onSuccess: (connection) => {
         connect(connection);
         setOpen(false);
       } });
     });
   }
 
-  const unavailable = session?.state === 'forbidden' ? 'Your account does not have access to GitHub integration.' :
-    connected && !repositories.length ? 'Your account has no repositories available in Foundry.' : undefined;
+  const unavailable = session?.state === 'forbidden' ? 'Your account does not have access to GitHub integration.' : undefined;
   return <>
     {presentation === 'workspace' ? <Card
       variant="outlined"
@@ -180,7 +188,7 @@ function GitHubConnector({ disabled, connect, canReplace, presentation = 'menu' 
       title="Open GitHub repository" description={connected ? 'Connected as @' + connected.login :
         'Sign in to see the repositories available to you.'}>
       <form className="grid gap-space200" onSubmit={(event) => { event.preventDefault(); openRepository(); }}>
-        {isPending && <Progress label="Checking GitHub session" />}
+        {isPending && <div className="workspace-loading-center"><Loading label="Checking GitHub session" /></div>}
         {sessionError && <Alert variant="destructive"><AlertDescription>{errorMessage(sessionError)}</AlertDescription></Alert>}
         {!sessionError && session?.state === 'signed-out' && <ButtonLink variant="outlined" className="justify-self-start" href="/git/sign-in" target="_blank" rel="noreferrer" onClick={(event) => {
             const popup = window.open('/git/sign-in', 'token-foundry-sign-in', 'popup,width=620,height=720');
@@ -196,10 +204,20 @@ function GitHubConnector({ disabled, connect, canReplace, presentation = 'menu' 
           <Select id="git-repository" label="Repository" value={repository} onChange={(event) => setPreferredRepository(event.target.value)} disabled={busy}>
             {repositories.map((name) => <SelectOption key={name} value={name}>{name}</SelectOption>)}
           </Select>
-        </> : <p className="copy-body tone-supporting">No configured repositories are available to this GitHub account.</p>)}
+          <TextField label="Token folder" placeholder="Optional, e.g. tokens" value={root} disabled={busy}
+            onChange={(event) => setRoot(event.target.value)} supporting="Leave empty to scan the repository root." />
+          {connected.appInstallUrl && <ButtonLink variant="text" size="small" className="justify-self-start" href={connected.appInstallUrl} target="_blank" rel="noreferrer">
+            Manage repositories on GitHub
+          </ButtonLink>}
+        </> : <>
+          <p className="copy-body tone-supporting">Install the TokenFoundry GitHub App on the repositories you want to edit.</p>
+          {connected.appInstallUrl && <ButtonLink variant="outlined" className="justify-self-start" href={connected.appInstallUrl} target="_blank" rel="noreferrer">
+            Configure repositories on GitHub
+          </ButtonLink>}
+        </>)}
         {error && <Alert variant="destructive"><AlertDescription>{errorMessage(error)}</AlertDescription></Alert>}
         {connected && repositories.length > 0 && <div className="flex justify-end">
-          <Button type="submit" disabled={busy || !repository}>{busy ? 'Opening…' : 'Open repository'}</Button>
+          <Button type="submit" loading={busy} disabled={!repository}>Open repository</Button>
         </div>}
       </form>
     </ActionDialog>

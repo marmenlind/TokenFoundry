@@ -51,9 +51,9 @@ import type { RecoveryWork } from './lib/recovery.ts';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import type { Root } from 'react-dom/client';
-import { AlertCircle, Archive, ArrowLeftRight, ArrowRightLeft, ArrowUpRight, BookOpen, ChevronLeft, ChevronRight, CirclePlus, ClipboardPaste, Command, Copy, DesktopCloud, Download, FileCode, FileDiff, FileInput, FileText, FolderOpen, FolderPlus, GitCompareArrows, History, Keyboard, Layers, Moon, Palette, PanelLeftClose, PanelLeftOpen, PanelRight, PanelRightClose, Pencil, Plus, Redo2, Search, Shapes, SlidersHorizontal, Sun, TextCursorInput, Trash2, Undo2, X } from './icons.tsx';
+import { AlertCircle, Archive, ArrowLeftRight, ArrowRightLeft, ArrowUpRight, BookOpen, ChevronLeft, ChevronRight, CirclePlus, ClipboardPaste, Command, Copy, DesktopCloud, Download, FileCode, FileDiff, FileInput, FileText, FolderOpen, FolderPlus, GitCompareArrows, History, Keyboard, Moon, PanelLeftClose, PanelLeftOpen, PanelRight, PanelRightClose, Pencil, Plus, Redo2, Search, Shapes, SlidersHorizontal, Sun, TextCursorInput, Tokens, Trash2, Undo2, X } from './icons.tsx';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Card, ChipSelect, Disclosure, Button, ButtonLink, IconButton, NavigationBar, NavigationRail, NavigationItem, Progress, SideSheet, Select, SelectOption, TextField } from '@token-catalog/forge-react';
+import { Card, ChipSelect, Disclosure, Button, ButtonLink, IconButton, Loading, NavigationBar, NavigationRail, NavigationItem, Progress, SideSheet, Select, SelectOption, TextField } from '@token-catalog/forge-react';
 import { BulkEditDialog, selectionEditLabels } from './bulk-edit-dialog.tsx';
 import { ReviewChanges } from './review-dialog.tsx';
 import { RepositoryConflictReview } from './repository-conflicts.tsx';
@@ -90,7 +90,7 @@ import { ActionDialog } from '@/components/ui/dialog';
 import { displayInput, inputFormat, readInput, validateInputValue } from './lib/token-input';
 import { canEditType, defaultValue } from './lib/value-shape.ts';
 import { referenceProblems, leafName, parentPath, referenceLabel } from '../lib/document.ts';
-import { download, downloadPatch, openExample, openFiles, openMaterialExample } from './lib/sources.ts';
+import { download, downloadPatch, openExample, openFiles } from './lib/sources.ts';
 import { openLocalFolder } from './lib/local-folder.ts';
 import './workspace.css';
 import './components/ui/primitives.css';
@@ -149,6 +149,8 @@ const viewTitles: Record<WorkspaceDestination, string> = {
   figma: 'Figma',
 };
 
+const nextFrame = () => new Promise<void>(resolve => { requestAnimationFrame(() => resolve()); });
+
 function Editor({ Connector, proposalLink }: { Connector: ComponentType<WorkspaceConnectorProps> | null; proposalLink: string }) {
   const recoveryHandle = useRef<RecoveryHandle>(null);
   const reloadEditor = useCallback(async () => {
@@ -158,7 +160,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
   }, []);
   const [workspace, setData] = useState(openExample);
   const [workspaceId, setWorkspaceId] = useState<string>(() => crypto.randomUUID());
-  const [initialWorkspace] = useState(() => { const id = new URLSearchParams(window.location.search).get('workspace'); return (import.meta.env.DEV || import.meta.env.MODE === 'hosted') && isIdentity(id) ? id : undefined; });
+  const [initialWorkspace] = useState(() => { const id = new URLSearchParams(window.location.search).get('workspace'); return import.meta.env.MODE !== 'static' && isIdentity(id) ? id : undefined; });
   const [startupRecord] = useState(activeRecovery);
   const [startupReady, setStartupReady] = useState(!initialWorkspace);
   const [loadingLinked, setLoadingLinked] = useState(!!initialWorkspace);
@@ -174,7 +176,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
   const [sharedWanted, setSharedWanted] = useState(new Set<string>());
   const [showRecoveryAtStartup] = useState(() => !window.location.hash.includes('pair='));
   useEffect(() => {
-    if ((import.meta.env.DEV || import.meta.env.MODE === 'hosted') && sharedRecovery.client === workspaceId && sharedRecovery.value?.origin === window.location.origin) workspaceLocation(sharedRecovery.value.id);
+    if (import.meta.env.MODE !== 'static' && sharedRecovery.client === workspaceId && sharedRecovery.value?.origin === window.location.origin) workspaceLocation(sharedRecovery.value.id);
   }, [sharedRecovery, workspaceId]);
   const rememberShared = useCallback((value: SharedRecovery) => {
     setSharedRecovery(previous => previous.client === workspaceId && !sameSourceValue(previous.value, value) ? { client: workspaceId, value } : previous);
@@ -564,6 +566,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     setBusy(true);
     setError('');
     try {
+      await nextFrame();
       activate(await openFiles(files, isFolder));
     } catch (failure) {
       setError(errorMessage(failure));
@@ -575,29 +578,6 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
   function load(files: File[], isFolder: boolean) {
     if (!files.length) return;
     confirmReplace(() => { void openSelectedFiles(files, isFolder); });
-  }
-
-  async function openMd3Sample(benchmark: boolean) {
-    setBusy(true);
-    setError('');
-    try {
-      if (benchmark) {
-        const response = await fetch('/__md3-sample.json');
-        if (!response.ok) throw new Error('The Material 3 benchmark could not be loaded.');
-        const file = new File([await response.blob()], 'md3-token-set.json', { type: 'application/json' });
-        activate(await openFiles([file], false));
-      } else {
-        activate(await openMaterialExample(), null, 'md');
-      }
-    } catch (failure) {
-      setError(errorMessage(failure));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function loadMd3(benchmark = false) {
-    confirmReplace(() => { void openMd3Sample(benchmark); });
   }
 
   async function loadProposal(file: File) {
@@ -1421,10 +1401,16 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     setStatus(message);
   }
 
-  function discardAllChanges() {
+  async function discardAllChanges() {
     if (editingBlocked) return;
-    const baseline = data.baseline.map(({ path, text }) => ({ path, text }));
-    applySelectiveRevert({ ...openWorkspace(data.name, baseline), baseline }, 'Changes discarded.');
+    setBusy(true);
+    try {
+      await nextFrame();
+      const baseline = data.baseline.map(({ path, text }) => ({ path, text }));
+      applySelectiveRevert({ ...openWorkspace(data.name, baseline), baseline }, 'Changes discarded.');
+    } finally {
+      setBusy(false);
+    }
   }
 
   function discardFile(filePath: string) {
@@ -1485,7 +1471,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
   const saveMode = saveTarget?.kind === 'pull-request' ? (saveTarget.connection.branch ? 'pull-request-update' : 'pull-request')
     : saveTarget?.kind === 'folder' ? 'folder' : 'patch';
   useEffect(() => {
-    document.title = `${viewTitles[view]} · ${loadingLinked ? 'Opening workspace…' : data.name} · Token Foundry`;
+    document.title = `${viewTitles[view]} · ${loadingLinked ? 'Opening workspace…' : data.name} · TokenFoundry`;
   }, [data.name, loadingLinked, view]);
   const handlePopState = useEffectEvent(() => {
     const currentSharedId = shared.current().view?.id ?? sharedRecovery.value?.id;
@@ -1542,7 +1528,6 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     manageVariants();
     setComparing(true);
   }
-  const showMd3Benchmark = import.meta.env.DEV && import.meta.env['VITE_MD3_SAMPLE'] === '1';
   const menus: Menu[] = [
     { label: 'File', sections: [
       [
@@ -1554,9 +1539,6 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
       ],
       [
         { label: 'Open example', icon: <BookOpen aria-hidden="true" />, run: () => confirmReplace(() => activate(openExample())), disabled: busy },
-        { label: 'Open Material 3 sample', icon: <Palette aria-hidden="true" />, run: () => { loadMd3(); }, disabled: busy },
-        ...(showMd3Benchmark ? [{ label: 'Open Material 3 benchmark', icon: <Palette aria-hidden="true" />,
-          run: () => { loadMd3(true); }, disabled: busy }] : []),
       ],
       [
         { label: 'Import token changes…', icon: <FileInput aria-hidden="true" />,
@@ -1722,7 +1704,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
   const changeAlert = shared.phase === 'conflict' || shared.phase === 'invalid' || !!sharedChoices.length || !!(shared.view?.incoming.length);
   const pendingChangesCount = changedTokens.length || workspaceChanges(data).length;
   const navigationItems = <>
-      <NavigationItem data-key-tip="T" label="Tokens" icon={<Layers />} aria-current={view === 'tokens' ? 'page' : undefined}
+      <NavigationItem data-key-tip="T" label="Tokens" icon={<Tokens />} aria-current={view === 'tokens' ? 'page' : undefined}
         disabled={navigationDisabled} onClick={() => focusTokenArea('token-grid')} />
       <NavigationItem data-key-tip="V" label="Variants" icon={<SlidersHorizontal />} aria-current={view === 'variants' ? 'page' : undefined}
         disabled={navigationDisabled} onClick={manageVariants} />
@@ -1731,7 +1713,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
           setView('workspace');
           requestAnimationFrame(() => document.getElementById('workspace-management')?.focus());
         }} />
-      <NavigationItem data-key-tip="4" label="Changes" icon={<FileText />} aria-current={view === 'changes' ? 'page' : undefined}
+      <NavigationItem data-key-tip="4" label="Changes" icon={<GitCompareArrows />} aria-current={view === 'changes' ? 'page' : undefined}
         {...(changeAlert ? { badge: 'small' as const } : pendingChangesCount > 0 ? { badge: 'labeled' as const, badgeText: pendingChangesCount } : {})}
         disabled={navigationDisabled} onClick={manageChanges} />
       <NavigationItem data-key-tip="5" label="Figma" icon={<FigmaIcon />} aria-current={view === 'figma' ? 'page' : undefined}
@@ -1786,6 +1768,11 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
               data-key-tip="R">Review changes</Button>}
         </div>
       </header>
+      <div className="workspace-progress-slot">
+        {(busy || resolvingVariant || loadingLinked) && (
+          <Progress className="workspace-progress" label={loadingLinked ? 'Opening workspace' : resolvingVariant ? 'Resolving variants' : 'Working'} />
+        )}
+      </div>
       <WorkspaceRecovery ref={recoveryHandle} id={workspaceId} startup={startup} showOnStart={showRecoveryAtStartup} work={recoveryWork} enabled={dirty || saveTarget !== null || !!recoveryEditor || !!sharedRecovery.value} open={recoveryOpen} setOpen={setRecoveryOpen} reportStatus={setLocalSave} statusNotice={status} clearStatusNotice={() => setStatus('')}
         canReplace={confirmReplace} resume={record => {
           const restored = { ...openWorkspace(record.name, record.files), baseline: record.baseline };
@@ -1835,7 +1822,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
         {dark ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
       </IconButton>}>{navigationItems}</NavigationRail> :
       <NavigationBar label="Foundry" className="workspace-rail">{navigationItems}</NavigationBar>}
-    {loadingLinked && view !== 'workspace' && <main aria-label="Opening workspace" aria-busy="true" className="workspace-management"><div className="workspace-management-content"><Progress label="Opening workspace" /></div></main>}
+    {loadingLinked && view !== 'workspace' && <main aria-label="Opening workspace" aria-busy="true" className="workspace-management"><div className="workspace-loading-center"><Loading label="Opening workspace" /></div></main>}
     {view === 'workspace' && <main id="workspace-management" tabIndex={-1} className="workspace-management" aria-label="Workspace management">
       <div className="workspace-management-content">
         <header className="workspace-management-header">
@@ -1849,7 +1836,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
           {shared.hosted && <Button variant="outlined" size="small" onClick={() => setWorkspacePickerOpen(true)}>Switch workspace</Button>}
         </header>
         <div className="card-group">
-          {loadingLinked ? <Progress label="Opening workspace" /> : <WorkspaceStatus shared={shared} saveMode={saveMode} repository={sharedInput.repository} disabled={menuDisabled} start={() => setSharedWanted(wanted => new Set(wanted).add(workspaceId))} remove={shared.view ? () => deleteWorkspace(shared.view?.id ?? '') : undefined} />}
+          {loadingLinked ? <div className="workspace-loading-center"><Loading label="Opening workspace" /></div> : <WorkspaceStatus shared={shared} saveMode={saveMode} repository={sharedInput.repository} disabled={menuDisabled} start={() => setSharedWanted(wanted => new Set(wanted).add(workspaceId))} remove={shared.view ? () => deleteWorkspace(shared.view?.id ?? '') : undefined} />}
           {sharedInput.repository && (
             <Card variant="outlined" as="section" aria-label="Repository" headline="Repository" headlineAs="h3"
               supporting={`${sharedInput.repository.repository} · ${sharedInput.repository.branch ?? 'Default branch'} · ${sharedInput.repository.revision.slice(0, 8)}`}
@@ -1869,11 +1856,17 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
       {workspacePickerOpen && <WorkspaceList current={shared.view?.id} repository={shared.view?.repository?.repository} open={resumeShared} onDelete={deleteWorkspace} />}
     </ActionDialog>
     {view === 'figma' && !loadingLinked && <FigmaWorkspace key={'figma:' + workspaceId} shared={shared} resume={resumeShared} onDelete={deleteWorkspace} disabled={menuDisabled} ensureShared={ensureShared} changes={() => setView('changes')} downloadSnapshot={async () => {
-      const bundle = await figmaBundle(data);
-      download('foundry-figma.json', JSON.stringify(bundle, null, 2), 'application/json');
-      setStatus('Open foundry-figma.json in the Figma plugin.');
+      setBusy(true);
+      try {
+        await nextFrame();
+        const bundle = await figmaBundle(data);
+        download('foundry-figma.json', JSON.stringify(bundle, null, 2), 'application/json');
+        setStatus('Open foundry-figma.json in the Figma plugin.');
+      } finally {
+        setBusy(false);
+      }
     }} />}
-    {view === 'changes' && !loadingLinked && <WorkspaceChanges key={'changes:' + workspaceId} shared={shared} saveMode={saveMode} repositoryName={sharedInput.repository?.repository} hasReview={!!sharedChoices.length} files={workspaceChanges(data)} tokens={changedTokens} totalFiles={data.files.length} disabled={menuDisabled} review={() => { void reviewForSave(); }} discard={discardAllChanges} discardFile={discardFile} discardToken={discardToken} reconcile={() => setSharedConflictOpen(true)} resumeSave={() => { void resumeRepositorySave(); }}
+    {view === 'changes' && !loadingLinked && <WorkspaceChanges key={'changes:' + workspaceId} shared={shared} saveMode={saveMode} repositoryName={sharedInput.repository?.repository} hasReview={!!sharedChoices.length} files={workspaceChanges(data)} tokens={changedTokens} totalFiles={data.files.length} disabled={menuDisabled} review={reviewForSave} discard={() => { void discardAllChanges(); }} discardFile={discardFile} discardToken={discardToken} reconcile={() => setSharedConflictOpen(true)} resumeSave={resumeRepositorySave}
       incoming={incomingReview} setIncoming={setIncomingReview} retained={incomingDrafts} remember={rememberIncoming} forget={forgetIncoming} prepareInput={prepareIncomingInput} />}
     {sharedConflictOpen && shared.view && <RepositoryConflictReview busy={busy || shared.phase === 'saving'} conflicts={shared.conflicts ?? []} drafts={sharedChoices}
       saveDraft={choice => setSharedChoices(savedChoices => [...savedChoices.filter(item => repositoryChoiceKey(item.id) !== repositoryChoiceKey(choice.id)), choice])}
@@ -1895,7 +1888,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
         {activeResolver && resolvers.length > 1 && <Select label="Variant configuration" disabled={editingBlocked} value={activeResolver.path} onChange={event => { setResolverFile(event.target.value); setPrimary({}); setSecondary({}); setEditingSet(undefined); setComparing(false); setVariantEdit(undefined); clearSelection(); }}>
           {resolvers.map(resolver => <SelectOption key={resolver.path} value={resolver.path}>{resolver.path}</SelectOption>)}
         </Select>}
-        {!resolution && activeVariant.pending && <Progress label="Loading variant configuration" />}
+        {!resolution && activeVariant.pending && <div className="workspace-loading-center"><Loading label="Loading variant configuration" /></div>}
         {!resolution && activeVariant.error && <Alert variant="destructive"><AlertDescription>{activeVariant.error}</AlertDescription></Alert>}
         {model && resolution && resolutionData && !!model.modifiers.size && <section aria-label="Compare variants" className="resolver-section">
           <div className="flex flex-wrap items-center justify-between gap-space100">
@@ -1919,7 +1912,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
               resetScroll();
               setView('tokens');
               openInspector(path);
-            }} /> : <Progress label="Preparing comparison" />}
+            }} /> : <div className="workspace-loading-center"><Loading label="Preparing comparison" /></div>}
           </>}
         </section>}
         {activeResolver && modelData && resolutionData && variantScope && <ResolverPane key={activeResolver.path} workspace={workspaceData} file={activeResolver.path} disabled={menuDisabled} current={resolutionData} model={modelData} alternative={alternativeData}
@@ -2152,7 +2145,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
           </div>
         </section>
         <div ref={grid} aria-busy={busy || resolvingVariant} className="min-h-0 flex-1 [&>[data-slot=table-container]]:h-full [&>[data-slot=table-container]]:overflow-auto">
-          {editModel && !current ? <output className="block pad-space200 copy-body">{setResolution.error ?? 'Loading token definitions…'}</output> :
+          {editModel && !current ? (setResolution.error ? <output className="block pad-space200 copy-body">{setResolution.error}</output> : <div className="workspace-loading-center"><Loading label="Loading token definitions" /></div>) :
           <TokenGrid narrow={!desktop} variant={!!current} data={gridData}
             {...{ previewLabel, resolvedHeading }} group={displayedGroup}
             {...{ gridSelection, draft, setDraft, error }} {...gridActions} busy={busy || resolvingVariant} />}
@@ -2408,6 +2401,6 @@ const editorRoot = isReactRoot(cachedRoot) ? cachedRoot : createRoot(app);
 if (isRecord(rootCache)) rootCache['root'] = editorRoot;
 editorRoot.render(<StrictMode>
   <GitHubProvider>
-  <Editor Connector={import.meta.env.MODE === 'hosted' ? OpenGitHub : null} proposalLink={proposalLink} />
+  <Editor Connector={import.meta.env.MODE !== 'static' ? OpenGitHub : null} proposalLink={proposalLink} />
   </GitHubProvider>
 </StrictMode>);

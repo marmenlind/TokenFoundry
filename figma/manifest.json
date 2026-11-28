@@ -7,7 +7,7 @@
   "editorType": ["figma"],
   "documentAccess": "dynamic-page",
   "networkAccess": {
-    "allowedDomains": ["https://sevan.foundry.tokencatalog.dev", "https://sevan.tokenfoundry.lindstruct.com", "https://token-foundry-figma-relay-staging.ollemarmenlind02.workers.dev"],
+    "allowedDomains": ["https://foundry.lindstruct.com"],
     "devAllowedDomains": ["http://localhost:5173"],
     "reasoning": "Connect to a source snapshot authorized in Foundry; send revision-checked token edits."
   }

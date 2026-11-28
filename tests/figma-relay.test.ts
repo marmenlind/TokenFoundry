@@ -41,7 +41,7 @@ await test('the isolated relay rejects foreign hosts, removed legacy routes, pri
   }));
   assert.equal(parseConnection(url + '#' + valid).url, url);
   assert.throws(() => parseConnection(figmaRelayOrigin + '/figma/sync/' + workspaceId + '#' + valid));
-  assert.throws(() => parseConnection(url.replace('.workers.dev', '.workers.dev.attacker.example') + '#' + valid));
+  assert.throws(() => parseConnection(url.replace('.lindstruct.com', '.lindstruct.com.attacker.example') + '#' + valid));
 });
 
 await test('the isolated relay retains CORS and failure status for missing configuration, large bodies and service failures', async () => {

@@ -226,8 +226,51 @@ test('exports an applicable patch from a read-only folder', async ({ page, brows
 
 test('styled chips and select fields keep keyboard navigation and return focus', async ({ page }) => {
   await page.goto('/');
-  await command(page, 'File', 'Open Material 3 sample');
-  await expect(page.getByRole('menu', { name: 'File' })).toBeHidden();
+  const chooser = page.waitForEvent('filechooser');
+  await command(page, 'File', 'Open files…');
+  await (await chooser).setFiles([
+    {
+      name: 'base.tokens.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({ surface: { $type: 'color', bg: { $value: { colorSpace: 'srgb', components: [1, 1, 1] } } } })),
+    },
+    {
+      name: 'light.tokens.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({ surface: { $type: 'color', bg: { $value: { colorSpace: 'srgb', components: [0.98, 0.97, 0.95] } } } })),
+    },
+    {
+      name: 'dark.tokens.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({ surface: { $type: 'color', bg: { $value: { colorSpace: 'srgb', components: [0.1, 0.12, 0.16] } } } })),
+    },
+    {
+      name: 'tokens.resolver.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({
+        name: 'Sample',
+        version: '2025.10',
+        sets: {
+          Base: { sources: [{ $ref: 'base.tokens.json' }] },
+          Light: { sources: [{ $ref: 'light.tokens.json' }] },
+          Dark: { sources: [{ $ref: 'dark.tokens.json' }] },
+        },
+        modifiers: {
+          Appearance: {
+            contexts: {
+              Light: [{ $ref: 'light.tokens.json' }],
+              Dark: [{ $ref: 'dark.tokens.json' }],
+            },
+          },
+        },
+        resolutionOrder: [
+          { $ref: '#/sets/Base' },
+          { $ref: '#/modifiers/Appearance' },
+        ],
+      })),
+    },
+  ]);
+  await expect(page.locator('[data-workspace-name]')).toHaveText('Sample');
   const editingSet = page.getByRole('combobox', { name: 'Editing set' });
   const setPopup = await selectPopup(editingSet);
   await editingSet.press('ArrowDown');
@@ -312,90 +355,27 @@ test('inline Type uses the Forge popup and returns to its grid cell', async ({ p
   await expect(cell).toHaveText('dimension');
 });
 
-test('opens the full Material 3 sample and switches Catalog appearances', async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto('/');
-  await command(page, 'File', 'Open Material 3 sample');
-  await expect(page.getByRole('menu', { name: 'File' })).toBeHidden();
-  await expect(page.locator('[data-workspace-name]')).toHaveText('Material 3');
-  const groups = page.getByRole('complementary', { name: 'Groups', exact: true });
-  await Promise.all(['comp', 'ref', 'sys', 'fab', 'outlined-icon-button'].map(branch =>
-    expect(groups.getByRole('button', { name: branch, exact: true })).toBeVisible()));
-
-  const appearance = page.getByRole('combobox', { name: 'Appearance', exact: true });
-  await appearance.click();
-  await expect((await selectPopup(appearance)).getByRole('option')).toHaveText([
-    'Choose…', 'Light', 'Light · medium contrast', 'Light · high contrast',
-    'Dark', 'Dark · medium contrast', 'Dark · high contrast',
-  ]);
-  await page.keyboard.press('Escape');
-  const search = page.getByRole('searchbox', { name: 'Search tokens in group' });
-  await search.fill('md.comp.assist-chip.label-text.weight');
-  await expect(page.getByRole('button', { name: 'Value for md.comp.assist-chip.label-text.weight', exact: true }))
-    .toHaveText('{md.sys.typescale.label-large.weight.$root}');
-  await expect(page.getByRole('button', { name: 'Resolved value for md.comp.assist-chip.label-text.weight', exact: true }))
-    .toHaveText('500');
-  const issues = page.getByRole('button', { name: /^Issues \(/u });
-  const baselineIssues = await issues.allTextContents();
-  const editedSet = page.getByRole('combobox', { name: 'Editing set', exact: true });
-  await chooseOption(editedSet, { label: 'Light' });
-  await expect(page.getByRole('columnheader', { name: 'Resolved in Light' })).toBeVisible();
-  const linkedPath = 'md.comp.app-bar.trailing-icon.color';
-  await search.fill(linkedPath);
-  await page.getByRole('button', { name: 'Name for ' + linkedPath, exact: true }).click();
-  const inspector = page.getByRole('complementary', { name: 'Token details' });
-  await expect(inspector).toBeHidden();
-  await expect(page.getByRole('button', { name: 'Name for ' + linkedPath, exact: true })).toBeFocused();
-  await page.getByRole('button', { name: 'Edit token', exact: true }).click();
-  await expect(inspector.getByText('Editing Light', { exact: true })).toBeVisible();
-  await inspector.getByText('Where this value comes from', { exact: true }).click();
-  const origin = inspector.getByRole('button', { name: /^Open source for Current value/u });
-  await expect(origin).toBeVisible();
-  await expect(inspector.getByRole('region', { name: 'Token references' })).not.toContainText('Reference target is missing');
-  await expect(page.getByRole('button', { name: 'Resolved value for ' + linkedPath, exact: true })).toContainText('#49454F');
-  expect(await issues.allTextContents()).toEqual(baselineIssues);
-  await Promise.all(['Rename', 'Move', 'Duplicate', 'Delete'].map(action =>
-    expect(page.getByRole('button', { name: action, exact: true })).toBeEnabled()));
-  await inspector.getByRole('button', { name: 'Close inspector' }).click();
-  await chooseOption(editedSet, { label: 'All tokens' });
-  await search.fill('md.sys.color.primary');
-  const value = page.getByRole('button', { name: 'Value for md.sys.color.primary', exact: true });
-  await expect(value).toHaveText('{md.ref.palette.primary40}');
-  await chooseOption(appearance, 'Dark');
-  await expect(value).toHaveText('{md.ref.palette.primary80}');
-  await expect(search).toHaveValue('md.sys.color.primary');
-  await command(page, 'View', 'Compare variants');
-  await page.getByRole('searchbox', { name: 'Search compared tokens' }).fill('md.sys.color.primary');
-  const comparison = page.getByRole('table', { name: 'Variant comparison' });
-  await expect(comparison.getByRole('button', { name: 'md.sys.color.primary', exact: true })).toBeVisible();
-});
-
 test('finds unresolved tokens and shows why the alias fails', async ({ page }) => {
-  const benchmark = process.env['MD3_TOKEN_BENCHMARK'];
   const fallback = { name: 'reference.tokens.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({
     base: { $type: 'number', scale: { $root: { $value: 1 } } },
     role: { $type: 'number', gap: { $value: '{base.scale}' } },
   })) };
-  const tokenPath = benchmark ? 'md.comp.assist-chip.label-text.weight' : 'role.gap';
-  const rootPath = benchmark ? 'md.sys.typescale.label-large.weight.$root' : 'base.scale.$root';
-  const unresolvedCount = benchmark ? 38 : 1;
+  const tokenPath = 'role.gap';
+  const rootPath = 'base.scale.$root';
   await page.setViewportSize({ width: 1075, height: 880 });
   await page.goto('/');
-  if (benchmark) await command(page, 'File', 'Open Material 3 benchmark');
-  else {
-    const chooser = page.waitForEvent('filechooser');
-    await command(page, 'File', 'Open files…');
-    await (await chooser).setFiles(fallback);
-  }
-  await expect(page.getByText(benchmark ? '6,818 tokens' : '2 tokens', { exact: true })).toBeVisible();
+  const chooser = page.waitForEvent('filechooser');
+  await command(page, 'File', 'Open files…');
+  await (await chooser).setFiles(fallback);
+  await expect(page.getByText('2 tokens', { exact: true })).toBeVisible();
   const toolbar = page.getByRole('main').getByRole('region', { name: 'Token commands' });
   const search = toolbar.getByRole('searchbox', { name: 'Search tokens in group' });
   await expect(search).toBeVisible();
   await expect(page.getByRole('banner').getByRole('searchbox')).toHaveCount(0);
-  const unresolved = page.getByRole('button', { name: 'Unresolved (' + unresolvedCount + ')', exact: true });
+  const unresolved = page.getByRole('button', { name: 'Unresolved (1)', exact: true });
   await unresolved.click();
   await expect(unresolved).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByText(benchmark ? '38 tokens' : '1 token', { exact: true })).toBeVisible();
+  await expect(page.getByText('1 token', { exact: true })).toBeVisible();
   const token = page.getByRole('row').filter({ hasText: tokenPath });
   await token.getByText('Unresolved', { exact: true }).click();
   await token.getByRole('button', { name: 'Token actions for ' + tokenPath, exact: true }).press('Enter');
@@ -409,11 +389,11 @@ test('finds unresolved tokens and shows why the alias fails', async ({ page }) =
   const picker = page.getByRole('dialog', { name: 'Link a token' });
   const referenceSearch = picker.getByRole('searchbox', { name: 'Search tokens' });
   await expect(referenceSearch).toBeFocused();
-  await referenceSearch.fill(benchmark ? 'label large weight' : 'scale');
+  await referenceSearch.fill('scale');
   await expect(picker.getByRole('button', { name: rootPath.replace(/\$root$/u, 'Group value'), exact: true })).toBeVisible();
   await referenceSearch.clear();
   const hierarchy = picker.getByRole('navigation', { name: 'Reference groups' });
-  const branch = benchmark ? ['md', 'sys', 'typescale', 'label-large', 'weight'] : ['base', 'scale'];
+  const branch = ['base', 'scale'];
   await branch.reduce(async (previous, group) => {
     await previous;
     await hierarchy.getByRole('button', { name: group, exact: true }).click();
@@ -422,8 +402,7 @@ test('finds unresolved tokens and shows why the alias fails', async ({ page }) =
   expect(await picker.evaluate(node => node.matches(':modal'))).toBe(true);
   await picker.getByRole('button', { name: 'Link token', exact: true }).click();
   await expect(unresolved).toHaveCount(0);
-  if (benchmark) await expect(page.getByRole('button', { name: 'Unresolved (37)', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  else await expect(page.getByText('2 tokens', { exact: true })).toBeVisible();
+  await expect(page.getByText('2 tokens', { exact: true })).toBeVisible();
 });
 
 test('reflects sign-in in the editor and shows only the returned repositories', async ({ page }) => {
@@ -1225,7 +1204,7 @@ test('the grid has one Tab stop and blank clicks preserve the active cell and ch
   }
   await page.mouse.click(containerBox.x + 24, tableBox.y + tableBox.height + 12);
   await expect(remembered).toBeFocused();
-  await page.locator('.workspace-table-footer').getByText(/^10 tokens$/u).click();
+  await page.locator('.workspace-table-footer').getByText(/^21 tokens$/u).click();
   await expect(remembered).toBeFocused();
 
   await page.keyboard.press('Tab');
@@ -1344,9 +1323,9 @@ test('grid shortcuts jump to edges, select rows and open token actions', async (
   const grid = page.getByRole('grid', { name: 'Tokens' });
   const firstCell = grid.getByRole('button', { name: 'Name for reference.color.ink', exact: true });
   const firstValue = grid.getByRole('button', { name: 'Value for reference.color.ink', exact: true });
-  const lastValue = grid.getByRole('button', { name: 'Value for system.space.panel-padding', exact: true });
-  const lastCheckbox = grid.locator('[data-token-row="system.space.panel-padding"]').getByRole('checkbox');
-  const menu = page.getByRole('menu', { name: 'Token actions for system.space.panel-padding' });
+  const lastValue = grid.getByRole('button', { name: 'Value for component.card.padding', exact: true });
+  const lastCheckbox = grid.locator('[data-token-row="component.card.padding"]').getByRole('checkbox');
+  const menu = page.getByRole('menu', { name: 'Token actions for component.card.padding' });
 
   await firstValue.focus();
   await page.keyboard.press('Control+ArrowLeft');
@@ -1355,7 +1334,7 @@ test('grid shortcuts jump to edges, select rows and open token actions', async (
   await expect(grid.getByRole('button', { name: 'Description for reference.color.ink', exact: true })).toBeFocused();
   await firstValue.press('Control+Shift+ArrowDown');
   await expect(lastValue).toBeFocused();
-  await expect(grid.getByRole('row', { selected: true })).toHaveCount(10);
+  await expect(grid.getByRole('row', { selected: true })).toHaveCount(21);
   await lastCheckbox.press('Shift+Space');
   await expect(lastCheckbox).toBeChecked();
   await expect(grid.getByRole('row', { selected: true })).toHaveCount(1);
@@ -1469,7 +1448,8 @@ test('keeps the same range anchor after selecting disjoint rows by mouse or Spac
   const cell = (row: number) => rows.nth(row - 1).locator('[data-edit-column="name"]');
   const checked = () => rows.evaluateAll(items => items.flatMap((item, index) =>
     item.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked ? [index + 1] : []));
-  await expect(rows).toHaveCount(10);
+  await expect(rows).toHaveCount(21);
+  const trailingRange = Array.from({ length: 14 }, (_, index) => index + 8);
 
   async function reverseRange(mark: (row: number) => Promise<void>) {
     await mark(1);
@@ -1480,7 +1460,7 @@ test('keeps the same range anchor after selecting disjoint rows by mouse or Spac
     await mark(8);
     await expect.poll(checked).toEqual([1, 3, 4, 5, 6, 8]);
     await page.keyboard.press('Control+Shift+ArrowDown');
-    await expect.poll(checked).toEqual([1, 3, 4, 5, 6, 8, 9, 10]);
+    await expect.poll(checked).toEqual([1, 3, 4, 5, 6, ...trailingRange]);
     await page.keyboard.press('Control+Shift+ArrowUp');
     await expect.poll(checked).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
     await page.keyboard.press('Escape');
@@ -1502,13 +1482,12 @@ test('keeps the same range anchor after selecting disjoint rows by mouse or Spac
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Space');
-  await page.keyboard.press('Shift+ArrowDown');
-  await page.keyboard.press('Shift+ArrowDown');
-  await expect(cell(10)).toBeFocused();
-  await expect.poll(checked).toEqual([1, 3, 4, 5, 6, 8, 9, 10]);
+  await page.keyboard.press('Control+Shift+ArrowDown');
+  await expect(cell(21)).toBeFocused();
+  await expect.poll(checked).toEqual([1, 3, 4, 5, 6, ...trailingRange]);
   // Pressing Down at the bottom leaves focus where it is.
   await page.keyboard.press('ArrowDown');
-  await expect(cell(10)).toBeFocused();
+  await expect(cell(21)).toBeFocused();
   await page.keyboard.press('Control+Shift+ArrowUp');
   await expect(cell(1)).toBeFocused();
   await expect.poll(checked).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
@@ -1533,8 +1512,8 @@ test('keeps the same range anchor after selecting disjoint rows by mouse or Spac
   await page.keyboard.press('Shift+ArrowUp');
   await expect.poll(checked).toEqual([2, 3, 5, 7, 8, 9, 10]);
   await page.keyboard.press('Control+Shift+ArrowDown');
-  await expect(cell(10)).toBeFocused();
-  await expect.poll(checked).toEqual([3, 4, 5, 6, 7, 8, 9, 10]);
+  await expect(cell(21)).toBeFocused();
+  await expect.poll(checked).toEqual(Array.from({ length: 19 }, (_, index) => index + 3));
 });
 
 test('keeps keyboard focus in the grid independently of checked rows', async ({ page }) => {

@@ -30,7 +30,6 @@ export type WorkspaceReviewRequest =
   | { kind: 'bulk'; workspace: Workspace; paths: readonly string[]; edit: BulkEdit; scope?: ResolverBulkScope };
 
 type OpenRequest = { kind: 'open'; name: string; files: Workspace['baseline'] };
-type OpenSampleRequest = { kind: 'sample'; url: string };
 type VariantRequest = { kind: 'variant'; plan: ReturnType<typeof planResolver> };
 type ComparisonRequest = { kind: 'compare'; before: string | ComparableContext; after: string | ComparableContext };
 type DiffRequest = { kind: 'diff'; changes: readonly FileChange[] } |
@@ -44,7 +43,7 @@ type ReviewOperation<R = WorkspaceReviewRequest> = R extends WorkspaceReviewRequ
       ? { scope?: { review: ResolverEditScope; resolution: string | ResolverResolution } | undefined }
       : Pick<R, Extract<keyof R, 'scope'>>) : never;
 
-export type WorkspaceWorkerRequest = OpenRequest | OpenSampleRequest | VariantRequest | ComparisonRequest | DiffRequest |
+export type WorkspaceWorkerRequest = OpenRequest | VariantRequest | ComparisonRequest | DiffRequest |
   { kind: 'review'; base: string; snapshot?: Snapshot; operation: ReviewOperation };
 export type WorkspaceWorkerResult =
   | { review: ReviewDelta; snapshotId: string }
@@ -159,7 +158,7 @@ export async function runWorkspaceReview(request: WorkspaceReviewRequest, signal
   return requestReview(worker.workspaces.has(workspace) ? undefined : register(), scope && worker.variants.get(scope.resolution));
 }
 
-async function readWorkspace(request: OpenRequest | OpenSampleRequest): Promise<Workspace> {
+async function readWorkspace(request: OpenRequest): Promise<Workspace> {
   const worker = workspaceWorker();
   const result = await exchange(worker, request);
   if ('workspace' in result) {
@@ -171,10 +170,6 @@ async function readWorkspace(request: OpenRequest | OpenSampleRequest): Promise<
 
 export function openWorkspaceInWorker(name: string, files: Workspace['baseline']): Promise<Workspace> {
   return readWorkspace({ kind: 'open', name, files });
-}
-
-export function openSampleInWorker(url: string): Promise<Workspace> {
-  return readWorkspace({ kind: 'sample', url });
 }
 
 export async function resolveVariantInWorker(model: ResolverModel, inputs: Readonly<Record<string, string>>, signal: AbortSignal) {

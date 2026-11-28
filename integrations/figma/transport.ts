@@ -1,8 +1,7 @@
-export const figmaRelayOrigin = 'https://token-foundry-figma-relay-staging.ollemarmenlind02.workers.dev';
+export const figmaRelayOrigin = 'https://foundry.lindstruct.com';
 
 export const ALLOWED_FOUNDRY_ORIGINS = [
-  'https://sevan.tokenfoundry.lindstruct.com',
-  'https://sevan.foundry.tokencatalog.dev',
+  'https://foundry.lindstruct.com',
   'http://localhost:5173',
   'http://127.0.0.1:5173',
 ] as const;
@@ -20,7 +19,7 @@ export function parseConnection(value: string) {
   const code = value.trim();
   const match = /^(https:\/\/[^/#?]+|http:\/\/(?:localhost|127\.0\.0\.1):5173)(\/figma\/workspaces\/[a-f0-9]{64}\/files\/[a-f0-9]{64})#([a-f0-9]{64})$/u.exec(code);
   if (!match?.[1] || !match[2] || !match[3] || !allowedCodeOrigins.has(match[1])) {
-    throw new Error('Paste a connection code from the Sevan Foundry or the local development server.');
+    throw new Error('Paste a connection code from Foundry or the local development server.');
   }
   return { url: match[1] + match[2], secret: match[3] };
 }

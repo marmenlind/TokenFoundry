@@ -27,24 +27,32 @@ function safePath(path: string): boolean {
   return path.split('/').every((part) => pathSegment.test(part));
 }
 
-export function configuredProjects(raw: string): Map<string, string> {
-  let projects: unknown;
-  try { projects = JSON.parse(raw); } catch { fail(503, 'Git repositories have not been configured.'); }
-  if (!isRecord(projects)) fail(503, 'Git repositories have not been configured.');
-  return new Map(Object.entries(projects).flatMap(([repository, root]) =>
-    repositoryName.test(repository) && typeof root === 'string' && safePath(root) && root.split('/').length <= 5 ?
-      [[repository, root] as const] : []));
+export function normalizeRoot(value: unknown): string {
+  if (value === undefined || value === '' || value === '/' || value === '.') return '';
+  if (typeof value !== 'string') fail(400, 'Enter a valid token folder path.');
+  const trimmed = value.replace(/^\/+|\/+$/gu, '');
+  if (!trimmed) return '';
+  if (!safePath(trimmed) || trimmed.split('/').length > 5) fail(400, 'Enter a valid token folder path.');
+  return trimmed;
 }
 
-export function selectedRoot(raw: string, repository: string): string {
-  if (!repositoryName.test(repository)) fail(400, 'Enter a GitHub repository as owner/name.');
-  return configuredProjects(raw).get(repository) ?? fail(404, 'This repository is not available.');
+export interface GitProvider {
+  login(): Promise<string>;
+  availableRepositories(): Promise<string[]>;
+  canEdit(): Promise<boolean>;
+  open(repository: string, root: string, branch?: string): Promise<RepositorySnapshot>;
+  propose(root: string, proposal: PullRequestProposal, beforeWrite?: () => Promise<void>): Promise<{ url: string; branch: string; revision: string }>;
+  recoverProposal(proposal: PullRequestProposal): Promise<{ url: string; branch: string; revision: string } | undefined>;
 }
 
-export async function githubSession(raw: string, token: string, transport: typeof fetch) {
-  const projects = configuredProjects(raw);
+export async function githubSession(token: string, transport: typeof fetch, appSlug?: string) {
   const client = new GitHub('', token, transport);
-  return { login: await client.login(), repositories: await client.availableRepositories(projects.keys()) };
+  const [login, repositories] = await Promise.all([client.login(), client.availableRepositories()]);
+  return {
+    login,
+    repositories,
+    ...(appSlug ? { appInstallUrl: 'https://github.com/apps/' + encodeURIComponent(appSlug) + '/installations/new' } : {}),
+  };
 }
 
 function oid(value: unknown): string {
@@ -80,7 +88,7 @@ interface Project {
   entries: Map<string, unknown>;
 }
 
-export class GitHub {
+export class GitHub implements GitProvider {
   readonly #repository: string;
   readonly #prefix: string;
   readonly #headers: Record<string, string>;
@@ -89,7 +97,7 @@ export class GitHub {
   constructor(repository: string, token: string, transport: typeof fetch) {
     this.#repository = repository;
     this.#prefix = '/repos/' + repository;
-    this.#headers = { Authorization: 'Bearer ' + token, 'User-Agent': 'Design-Token-Editor', 'X-GitHub-Api-Version': '2022-11-28' };
+    this.#headers = { Authorization: 'Bearer ' + token, 'User-Agent': 'TokenFoundry', 'X-GitHub-Api-Version': '2022-11-28' };
     this.#transport = transport;
   }
 
@@ -123,17 +131,25 @@ export class GitHub {
     return entries.length === 100 ? batch.concat(await this.#list(path, key, page + 1)) : batch;
   }
 
-  async availableRepositories(names: Iterable<string>): Promise<string[]> {
-    const projects = [...names];
-    if (!projects.length) return [];
-    const owners = new Set(projects.map((name) => name.split('/')[0]?.toLowerCase()));
+  async availableRepositories(): Promise<string[]> {
     const installations = await this.#list('/user/installations', 'installations');
-    const eligible = installations.flatMap(({ account, id }) =>
-      typeof id === 'number' && Number.isSafeInteger(id) && id > 0 &&
-      isRecord(account) && typeof account['login'] === 'string' && owners.has(account['login'].toLowerCase()) ? [id] : []);
+    const eligible = installations.flatMap(({ id }) =>
+      typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? [id] : []);
+    if (!eligible.length) return [];
     const repositories = await Promise.all(eligible.map((id) => this.#list('/user/installations/' + id + '/repositories', 'repositories')));
-    const available = new Set(repositories.flat().flatMap(({ full_name: name }) => typeof name === 'string' ? [name.toLowerCase()] : []));
-    return projects.filter((name) => available.has(name.toLowerCase())).toSorted();
+    const seen = new Set<string>();
+    const available: string[] = [];
+    for (const entry of repositories.flat()) {
+      const name = entry['full_name'];
+      if (typeof name === 'string' && repositoryName.test(name)) {
+        const lower = name.toLowerCase();
+        if (!seen.has(lower)) {
+          seen.add(lower);
+          available.push(name);
+        }
+      }
+    }
+    return available.toSorted((left, right) => left.localeCompare(right, 'en'));
   }
 
   async #tree(tree: string, recursive = false) {
@@ -146,7 +162,7 @@ export class GitHub {
     if (!directory) return tree;
     const entries = await this.#tree(tree);
     const next = entries.find((item) => item['path'] === directory && item['type'] === 'tree');
-    if (!next) fail(422, 'The configured token folder does not exist on the default branch.');
+    if (!next) fail(422, 'The token folder does not exist on the default branch.');
     return this.#directoryTree(oid(next['sha']), rest);
   }
 
@@ -164,13 +180,15 @@ export class GitHub {
     const revision = await this.#ref(branch);
     if (!revision) fail(409, 'This proposal branch is unavailable. Review the latest repository version to continue your draft.', requestedBranch ? proposalUnavailable : baseChanged);
     const commit = object(await this.#json(this.#prefix + '/git/commits/' + revision));
-    const tree = await this.#directoryTree(oid(object(commit['tree'])['sha']), root.split('/'));
+    const rootTree = oid(object(commit['tree'])['sha']);
+    const tree = root ? await this.#directoryTree(rootTree, root.split('/')) : rootTree;
     const entries = await this.#tree(tree, true);
+    const prefix = root ? root + '/' : '';
     const occupied = new Map(entries.flatMap(({ path, type }) =>
-      typeof path === 'string' ? [[root + '/' + path, type] as const] : []));
+      typeof path === 'string' ? [[prefix + path, type] as const] : []));
     const candidates = new Map(entries.flatMap(({ path, type, mode, size: bytes }) =>
       type === 'blob' && mode === '100644' && typeof path === 'string' && safePath(path) ?
-        [[root + '/' + path, bytes] as const] : []));
+        [[prefix + path, bytes] as const] : []));
     const files = new Set<string>();
     const documents = new Map<string, string>();
     let size = 0;
@@ -315,16 +333,18 @@ export class GitHub {
     const additions = new Set<string>();
     let size = project.size;
     let count = paths.size;
+    const prefix = root ? root + '/' : '';
+    const rootDepth = root ? root.split('/').length : 0;
     for (const { path, before, after } of changes) {
-      if (seen.has(path) || !safePath(path) || !path.startsWith(root + '/')) {
+      if (seen.has(path) || !safePath(path) || (prefix && !path.startsWith(prefix))) {
         fail(400, 'A proposed file is duplicated or outside the configured token workspace.');
       }
       seen.add(path);
       if (before === null) {
         const parts = path.split('/');
         if (project.entries.has(path) || (!tokenFile.test(path) && !path.toLowerCase().endsWith('.json')) ||
-          parts.slice(root.split('/').length, -1).some((_, index) => {
-            const type = project.entries.get(parts.slice(0, root.split('/').length + index + 1).join('/'));
+          parts.slice(rootDepth, -1).some((_, index) => {
+            const type = project.entries.get(parts.slice(0, rootDepth + index + 1).join('/'));
             return type !== undefined && type !== 'tree';
           })) {
           fail(400, 'A new file would overwrite a repository entry or has an unsupported name.');
@@ -407,7 +427,7 @@ export class GitHub {
     }
     if (await this.#ref(project.branch) !== revision) staleBase();
     const response = await this.#request(this.#prefix + '/pulls', {
-      title: 'Update design tokens', head, base: project.branch, body: 'Proposed from Token Editor.',
+      title: 'Update design tokens', head, base: project.branch, body: 'Proposed from TokenFoundry.',
     });
     if (response.status === 422) {
       const existing = await this.#findPull(repository, head, project.branch);

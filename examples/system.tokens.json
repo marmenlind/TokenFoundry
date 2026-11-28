@@ -4,7 +4,13 @@
       "$type": "color",
       "text": { "$value": "{reference.color.ink}" },
       "canvas": { "$value": "{reference.color.paper}" },
-      "accent": { "$value": "{reference.color.ocean}" }
+      "surface": { "$value": "{reference.color.cloud}" },
+      "accent": { "$value": "{reference.color.ocean}" },
+      "on-accent": { "$value": "{reference.color.white}" }
+    },
+    "shape": {
+      "$type": "dimension",
+      "corner": { "$value": "{reference.radius.medium}" }
     },
     "space": {
       "$type": "dimension",

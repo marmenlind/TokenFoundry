@@ -1,31 +1,41 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { base64url } from 'jose';
 import { worker } from '../worker/index.ts';
-import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { createAnonymousSession } from '../worker/auth.ts';
+import { anonymousWorkspaceTtlMs, SharedWorkspaceStore, WorkspaceRegistry } from '../worker/workspace.ts';
 import { figmaRelayOrigin, parseConnection, parseInviteCode } from '../integrations/figma/transport.ts';
 import { workspaceGrantCapability, workspaceInviteCapability } from '../worker/workspace-routes.ts';
 import { isRecord } from '../lib/json.ts';
 
-const origin = 'https://sevan.tokenfoundry.lindstruct.com';
+const origin = 'https://foundry.lindstruct.com';
 const workspaceId = 'a'.repeat(64);
 const grantId = 'b'.repeat(64);
 const url = origin + '/figma/workspaces/' + workspaceId + '/files/' + grantId;
-const settings = { EDITOR_ORIGIN: origin, ACCESS_ISSUER: 'https://team.cloudflareaccess.com', ACCESS_AUDIENCE: 'test',
-  GITHUB_CLIENT_ID: '', GITHUB_CLIENT_SECRET: '', GIT_SESSION_KEY: '', GIT_PROJECTS: '{}' };
+const settings = {
+  EDITOR_ORIGIN: origin,
+  GITHUB_CLIENT_ID: '',
+  GITHUB_CLIENT_SECRET: '',
+  GIT_SESSION_KEY: base64url.encode(crypto.getRandomValues(new Uint8Array(32))),
+};
 
-await test('public plugin relay answers preflight and strips spoofed browser identity before forwarding', async () => {
-  let forwarded: Request | undefined;
-  const config = { ...settings, WORKSPACES: { idFromName: (name: string) => name,
+await test('public plugin endpoints verify capabilities at the edge and strip spoofed browser identity', async () => {
+  let lookups = 0; let forwarded: Request | undefined;
+  const connectionKey = '1'.repeat(64);
+  const config = { ...settings, FIGMA_CONNECTION_KEY: connectionKey, WORKSPACES: { idFromName: (name: string) => { lookups++; return name; },
     get: () => ({ fetch: (request: Request) => { forwarded = request; return Promise.resolve(Response.json({ ok: true })); } }) } };
   const handler = worker();
   const preflight = await handler.fetch(new Request(url, { method: 'OPTIONS', headers: { Origin: 'null', 'Access-Control-Request-Headers': 'authorization,content-type' } }), config);
-  assert.equal(preflight.status, 204); assert.equal(preflight.headers.get('Access-Control-Allow-Origin'), 'null');
+  assert.equal(preflight.status, 204); assert.equal(preflight.headers.get('Access-Control-Allow-Origin'), 'null'); assert.equal(lookups, 0);
+  const denied = await handler.fetch(new Request(url, { method: 'POST', headers: { Origin: 'null', Authorization: 'Bearer ' + 'c'.repeat(64) }, body: '{}' }), config);
+  assert.equal(denied.status, 401); assert.equal(lookups, 0); assert.equal(denied.headers.get('Access-Control-Allow-Origin'), 'null');
+  const capability = await workspaceGrantCapability(workspaceId, grantId, connectionKey);
   const response = await handler.fetch(new Request(url, { method: 'POST', headers: {
-    Origin: 'null', Authorization: 'Bearer ' + 'c'.repeat(64), 'X-Foundry-Subject': 'spoofed-user', 'Content-Type': 'application/json',
+    Origin: 'null', Authorization: 'Bearer ' + capability, 'X-Foundry-Subject': 'spoofed-user', 'Content-Type': 'application/json',
   }, body: '{}' }), config);
-  assert.equal(response.status, 200); assert(forwarded);
+  assert.equal(response.status, 200); assert(forwarded); assert.equal(lookups, 1);
   assert.equal(forwarded.headers.get('X-Foundry-Subject'), null);
-  assert.equal(forwarded.headers.get('Authorization'), 'Bearer ' + 'c'.repeat(64));
+  assert.equal(forwarded.headers.get('Authorization'), 'Bearer ' + capability);
   assert.equal(response.headers.get('Access-Control-Allow-Origin'), 'null');
 });
 
@@ -41,11 +51,9 @@ await test('plugin relay retains CORS and useful status codes for oversized requ
   assert.match(await unavailable.text(), /unavailable/u);
 });
 
-await test('the Access-authenticated editor creates a capability for the isolated relay without exposing browser identity', async () => {
-  const pair = await generateKeyPair('RS256', { extractable: true });
-  const publicKey = { ...await exportJWK(pair.publicKey), kid: 'figma-relay-test' };
-  const token = await new SignJWT({}).setProtectedHeader({ alg: 'RS256', kid: publicKey.kid }).setIssuer(settings.ACCESS_ISSUER).setAudience(settings.ACCESS_AUDIENCE).setSubject('designer').setExpirationTime('1h').sign(pair.privateKey);
-  const handler = worker(() => Promise.resolve(Response.json({ keys: [publicKey] })));
+await test('an anonymous browser session creates a scoped capability without exposing browser identity', async () => {
+  const handler = worker();
+  const session = await createAnonymousSession(settings);
   let subject = ''; let grant = ''; let capability = ''; let lookups = 0;
   const config = { ...settings, FIGMA_PLUGIN_ORIGIN: figmaRelayOrigin, FIGMA_CONNECTION_KEY: '1'.repeat(64),
     WORKSPACE_INDEX: { idFromName: (name: string) => name, get: () => ({ fetch: () => Promise.resolve(Response.json({ ok: true })) }) },
@@ -59,23 +67,20 @@ await test('the Access-authenticated editor creates a capability for the isolate
       } }),
     } };
   const request = () => new Request(origin + '/git/workspaces/' + workspaceId + '/documents', {
-    method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json', 'Cf-Access-Jwt-Assertion': token },
+    method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json', Authorization: 'Bearer ' + session.token },
     body: JSON.stringify({ document: 'doc-1', name: 'Design', role: 'library' }),
   });
   const response = await handler.fetch(request(), config); assert.equal(response.status, 200);
   const data: unknown = await response.json(); assert(isRecord(data) && typeof data['connection'] === 'string');
   const connection = parseConnection(data['connection']);
-  assert.equal(new URL(connection.url).origin, figmaRelayOrigin); assert.equal(subject, 'designer');
+  assert.equal(new URL(connection.url).origin, figmaRelayOrigin); assert.equal(subject, session.subject);
   assert.equal(connection.secret, await workspaceGrantCapability(workspaceId, grant, config.FIGMA_CONNECTION_KEY)); assert.equal(connection.secret, capability);
   const invalid = await handler.fetch(request(), { ...config, FIGMA_PLUGIN_ORIGIN: 'https://attacker.example' });
   assert.equal(invalid.status, 503); assert.equal(lookups, 2);
 });
 
 await test('manual pairing invites are created by Foundry, redeemed once by the plugin, and reject reuse or wrong secrets', async () => {
-  const { SharedWorkspaceStore } = await import('../worker/workspace.ts');
-  const pair = await generateKeyPair('RS256', { extractable: true });
-  const publicKey = { ...await exportJWK(pair.publicKey), kid: 'figma-invite-test' };
-  const token = await new SignJWT({}).setProtectedHeader({ alg: 'RS256', kid: publicKey.kid }).setIssuer(settings.ACCESS_ISSUER).setAudience(settings.ACCESS_AUDIENCE).setSubject('designer').setExpirationTime('1h').sign(pair.privateKey);
+  const session = await createAnonymousSession(settings);
   const storageMap = new Map<string, unknown>();
   const store = new SharedWorkspaceStore({
     storage: { get: key => Promise.resolve(structuredClone(storageMap.get(key))), put: (key, val) => { storageMap.set(key, structuredClone(val)); return Promise.resolve(); } },
@@ -83,10 +88,10 @@ await test('manual pairing invites are created by Foundry, redeemed once by the 
   });
   const baseFiles = [{ path: 'tokens.json', text: JSON.stringify({ space: { $type: 'number', $value: 8 } }) }];
   assert.equal((await store.fetch(new Request('https://workspace/create', {
-    method: 'POST', headers: { 'X-Foundry-Subject': 'designer' },
+    method: 'POST', headers: { 'X-Foundry-Subject': session.subject },
     body: JSON.stringify({ id: workspaceId, snapshot: { name: 'Invite test', files: baseFiles, baseline: baseFiles } }),
   }))).status, 200);
-  const handler = worker(() => Promise.resolve(Response.json({ keys: [publicKey] })));
+  const handler = worker();
   const config = {
     ...settings,
     FIGMA_PLUGIN_ORIGIN: figmaRelayOrigin,
@@ -95,7 +100,7 @@ await test('manual pairing invites are created by Foundry, redeemed once by the 
     WORKSPACES: { idFromName: () => workspaceId, get: () => store },
   };
   const created = await handler.fetch(new Request(origin + '/git/workspaces/' + workspaceId + '/invites', {
-    method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json', 'Cf-Access-Jwt-Assertion': token },
+    method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json', Authorization: 'Bearer ' + session.token },
     body: JSON.stringify({ role: 'concept' }),
   }), config);
   assert.equal(created.status, 200);
@@ -121,4 +126,82 @@ await test('manual pairing invites are created by Foundry, redeemed once by the 
     body: JSON.stringify({ document: 'doc-1', name: 'Concept file', grant: 'e'.repeat(64), secret: 'f'.repeat(64) }),
   }));
   assert.equal(replay.status, 410);
+});
+
+await test('anonymous sessions enforce workspace caps and alarm eviction expires stale anonymous drafts only', async () => {
+  const registries = new Map<string, WorkspaceRegistry>();
+  const registryNamespace = {
+    idFromName: (name: string) => name,
+    get: (name: unknown) => {
+      const key = String(name);
+      let entry = registries.get(key);
+      if (!entry) {
+        const values = new Map<string, unknown>();
+        entry = new WorkspaceRegistry({
+          storage: {
+            get: item => Promise.resolve(structuredClone(values.get(item))),
+            put: (item, value) => { values.set(item, structuredClone(value)); return Promise.resolve(); },
+          },
+          blockConcurrencyWhile: fn => fn(),
+        });
+        registries.set(key, entry);
+      }
+      return entry;
+    },
+  };
+  const stores = new Map<string, { store: SharedWorkspaceStore; values: Map<string, unknown>; alarms: number[] }>();
+  const workspaceNamespace = {
+    idFromName: (name: string) => name,
+    get: (name: unknown) => {
+      const key = String(name);
+      let entry = stores.get(key);
+      if (!entry) {
+        const values = new Map<string, unknown>();
+        const alarms: number[] = [];
+        const store = new SharedWorkspaceStore({
+          storage: {
+            get: item => Promise.resolve(structuredClone(values.get(item))),
+            put: (item, value) => { values.set(item, structuredClone(value)); return Promise.resolve(); },
+            delete: item => Promise.resolve(values.delete(item)),
+            deleteAll: () => { values.clear(); return Promise.resolve(); },
+            setAlarm: when => { alarms.push(when); return Promise.resolve(); },
+          },
+          blockConcurrencyWhile: fn => fn(),
+        }, { WORKSPACE_INDEX: registryNamespace });
+        entry = { store, values, alarms };
+        stores.set(key, entry);
+      }
+      return entry.store;
+    },
+  };
+  const handler = worker();
+  const session = await createAnonymousSession(settings);
+  const config = { ...settings, WORKSPACES: workspaceNamespace, WORKSPACE_INDEX: registryNamespace };
+  const baseFiles = [{ path: 'tokens.json', text: JSON.stringify({ space: { $type: 'number', $value: 8 } }) }];
+  const create = (client: string) => handler.fetch(new Request(origin + '/git/workspaces', {
+    method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json', Authorization: 'Bearer ' + session.token },
+    body: JSON.stringify({ client, snapshot: { name: 'Draft ' + client, files: baseFiles, baseline: baseFiles } }),
+  }), config);
+  await Array.from({ length: 10 }, (_, index) => index).reduce(async (previous, index) => {
+    await previous;
+    assert.equal((await create('client-' + index)).status, 200);
+  }, Promise.resolve());
+  assert.equal((await create('client-10')).status, 409);
+
+  const firstEntry = [...stores.values()][0];
+  assert(firstEntry && firstEntry.alarms.length > 0);
+  const rawStored = await firstEntry.store.fetch(new Request('https://workspace/workspace', { headers: { 'X-Foundry-Subject': session.subject } }));
+  assert.equal(rawStored.status, 200);
+  // Simulate an old activity timestamp beyond the 30-day TTL and trigger alarm().
+  const bank = firstEntry.values.get('workspace-head');
+  const count = Number(firstEntry.values.get('workspace:' + String(bank) + ':count'));
+  const parts = Array.from({ length: count }, (_, idx) => String(firstEntry.values.get('workspace:' + String(bank) + ':' + idx)));
+  const parsed: unknown = JSON.parse(parts.join(''));
+  assert(isRecord(parsed) && isRecord(parsed['workspace']) && Array.isArray(parsed['workspace']['activity']) && isRecord(parsed['workspace']['activity'][0]));
+  parsed['workspace']['activity'][0]['at'] = Date.now() - anonymousWorkspaceTtlMs - 1000;
+  firstEntry.values.set('workspace:' + String(bank) + ':count', 1);
+  firstEntry.values.set('workspace:' + String(bank) + ':0', JSON.stringify(parsed));
+  await firstEntry.store.alarm();
+  assert.equal(firstEntry.values.size, 0);
 });

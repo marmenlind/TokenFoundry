@@ -6,7 +6,7 @@ import { isFigmaColor, type FigmaBundle, type FigmaValue, type TokenProposal, ty
 import type { parseConnection } from '../integrations/figma/transport.ts';
 import { isRecord, isUnknownArray } from '../lib/json.ts';
 
-export const DEFAULT_FOUNDRY_ORIGIN = 'https://sevan.tokenfoundry.lindstruct.com';
+export const DEFAULT_FOUNDRY_ORIGIN = 'https://foundry.lindstruct.com';
 
 export type PluginView = 'tokens' | 'changes' | 'workspace';
 
@@ -165,6 +165,165 @@ export function mergeHexWithAlpha(sixDigitHex: string, existingText: string): st
   return clean + (existingAlpha ? existingAlpha.toLowerCase() : 'ff');
 }
 
+export type ColorEditorFormat = 'hex' | 'rgb' | 'hsl';
+
+export interface SplitColorDraft {
+  valid: boolean;
+  sixDigitHex: string;
+  opacityPercent: number;
+  r: number;
+  g: number;
+  b: number;
+  h: number;
+  s: number;
+  l: number;
+}
+
+export interface ResolvedPreview {
+  text: string;
+  aliasTarget?: string;
+  resolvedText?: string;
+  colorHex?: string;
+}
+
+function clampChannel(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+export function opacityHexSuffix(percent: number): string {
+  return Math.round((Math.min(100, Math.max(0, percent)) / 100) * 255).toString(16).padStart(2, '0');
+}
+
+export function composeHexOpacity(sixDigitHex: string, opacityPercent: number): string {
+  const clean = /^#[a-f0-9]{6}$/iu.test(sixDigitHex.trim()) ? sixDigitHex.trim().toLowerCase() : '#000000';
+  return clean + opacityHexSuffix(opacityPercent);
+}
+
+export function rgbToHslChannels(r255: number, g255: number, b255: number): { h: number; s: number; l: number } {
+  const r = clampChannel(r255, 0, 255) / 255;
+  const g = clampChannel(g255, 0, 255) / 255;
+  const b = clampChannel(b255, 0, 255) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const delta = max - min;
+  const lightness = (max + min) / 2;
+  if (delta === 0) return { h: 0, s: 0, l: Math.round(lightness * 100) };
+  const saturation = lightness > 0.5 ? delta / (2 - max - min) : delta / (max + min);
+  let hue = 0;
+  if (max === r) hue = (g - b) / delta + (g < b ? 6 : 0);
+  else if (max === g) hue = (b - r) / delta + 2;
+  else hue = (r - g) / delta + 4;
+  return {
+    h: Math.round((hue * 60) % 360),
+    s: Math.round(saturation * 100),
+    l: Math.round(lightness * 100),
+  };
+}
+
+export function hslToRgbChannels(h: number, s: number, l: number): { r: number; g: number; b: number } {
+  const hue = (((h % 360) + 360) % 360) / 360;
+  const sat = Math.min(100, Math.max(0, s)) / 100;
+  const light = Math.min(100, Math.max(0, l)) / 100;
+  if (sat === 0) {
+    const channel = Math.round(light * 255);
+    return { r: channel, g: channel, b: channel };
+  }
+  const q = light < 0.5 ? light * (1 + sat) : light + sat - light * sat;
+  const p = 2 * light - q;
+  const toChannel = (t: number) => {
+    let wrapped = t;
+    if (wrapped < 0) wrapped += 1;
+    if (wrapped > 1) wrapped -= 1;
+    let factor = p;
+    if (wrapped < 1 / 6) factor = p + (q - p) * 6 * wrapped;
+    else if (wrapped < 1 / 2) factor = q;
+    else if (wrapped < 2 / 3) factor = p + (q - p) * (2 / 3 - wrapped) * 6;
+    return Math.round(factor * 255);
+  };
+  return {
+    r: toChannel(hue + 1 / 3),
+    g: toChannel(hue),
+    b: toChannel(hue - 1 / 3),
+  };
+}
+
+export function rgbOpacityToHex8(r: number, g: number, b: number, opacityPercent: number): string {
+  const prefix = '#' + [r, g, b].map(channel => clampChannel(channel, 0, 255).toString(16).padStart(2, '0')).join('');
+  return prefix + opacityHexSuffix(opacityPercent);
+}
+
+export function hslOpacityToHex8(h: number, s: number, l: number, opacityPercent: number): string {
+  const { r, g, b } = hslToRgbChannels(h, s, l);
+  return rgbOpacityToHex8(r, g, b, opacityPercent);
+}
+
+export function splitColorDraft(text: string): SplitColorDraft {
+  const trimmed = text.trim();
+  if (!/^#[a-f0-9]{6}(?:[a-f0-9]{2})?$/iu.test(trimmed)) {
+    return { valid: false, sixDigitHex: '#000000', opacityPercent: 100, r: 0, g: 0, b: 0, h: 0, s: 0, l: 0 };
+  }
+  const parsed = parseColor(trimmed);
+  if (!isFigmaColor(parsed)) {
+    return { valid: false, sixDigitHex: '#000000', opacityPercent: 100, r: 0, g: 0, b: 0, h: 0, s: 0, l: 0 };
+  }
+  const r = clampChannel(parsed.r * 255, 0, 255);
+  const g = clampChannel(parsed.g * 255, 0, 255);
+  const b = clampChannel(parsed.b * 255, 0, 255);
+  const opacityPercent = clampChannel(parsed.a * 100, 0, 100);
+  const sixDigitHex = '#' + [r, g, b].map(channel => channel.toString(16).padStart(2, '0')).join('');
+  return {
+    valid: true,
+    sixDigitHex,
+    opacityPercent,
+    r,
+    g,
+    b,
+    ...rgbToHslChannels(r, g, b),
+  };
+}
+
+export function resolveLocalValue(path: string, local: ReadonlyMap<string, unknown>): unknown {
+  let current: unknown = local.get(path);
+  const seen = new Set<string>([path]);
+  while (isRecord(current) && typeof current['alias'] === 'string') {
+    const target = current['alias'];
+    if (seen.has(target)) return undefined;
+    seen.add(target);
+    current = local.get(target);
+  }
+  return current;
+}
+
+export function formatColorSummary(value: unknown): string {
+  if (!isFigmaColor(value)) return displayValue(value);
+  const rgb = rgbHex(value).toUpperCase();
+  const opacity = Math.round(value.a * 100);
+  return opacity < 100 ? `${rgb} · ${opacity}%` : rgb;
+}
+
+export function formatResolvedPreview(value: unknown, unit: string | undefined, local: ReadonlyMap<string, unknown>): ResolvedPreview {
+  if (isRecord(value) && typeof value['alias'] === 'string') {
+    const aliasTarget = value['alias'];
+    const resolved = resolveLocalValue(aliasTarget, local);
+    if (isFigmaColor(resolved)) {
+      const resolvedText = formatColorSummary(resolved);
+      return { aliasTarget, resolvedText, text: `${aliasTarget} · ${resolvedText}`, colorHex: hex(resolved) };
+    }
+    if (resolved !== undefined) {
+      const resolvedText = displayValue(resolved) + (unit && typeof resolved === 'number' ? ` ${unit}` : '');
+      return { aliasTarget, resolvedText, text: `${aliasTarget} · ${resolvedText}` };
+    }
+    return { aliasTarget, text: aliasTarget };
+  }
+  if (isFigmaColor(value)) {
+    return { text: formatColorSummary(value), colorHex: hex(value) };
+  }
+  if (isRecord(value) && typeof value['value'] === 'number' && typeof value['unit'] === 'string') {
+    return { text: `${value['value']} ${value['unit']}` };
+  }
+  return { text: displayValue(value) + (unit && typeof value === 'number' ? ` ${unit}` : '') };
+}
+
 const KNOWN_GROUP_LABELS: Readonly<Record<string, string>> = {
   sys: 'System',
   comp: 'Components',
@@ -194,8 +353,11 @@ export function hex(value: unknown): string {
 }
 
 export function parseColor(value: string): FigmaValue {
-  if (!/^#[a-f0-9]{6}(?:[a-f0-9]{2})?$/iu.test(value)) throw new Error('Enter a color as #RRGGBB or #RRGGBBAA.');
-  const channels = [1, 3, 5, 7].map(offset => (offset === 7 && value.length === 7 ? 1 : Number.parseInt(value.slice(offset, offset + 2), 16) / 255));
+  const trimmed = value.trim();
+  if (!/^#[a-f0-9]{6}(?:[a-f0-9]{2})?$/iu.test(trimmed)) {
+    throw new Error('Enter a 6-digit hex color (such as #336699) and opacity between 0% and 100%.');
+  }
+  const channels = [1, 3, 5, 7].map(offset => (offset === 7 && trimmed.length === 7 ? 1 : Number.parseInt(trimmed.slice(offset, offset + 2), 16) / 255));
   return { r: channels[0] ?? 0, g: channels[1] ?? 0, b: channels[2] ?? 0, a: channels[3] ?? 1 };
 }
 

@@ -93,12 +93,16 @@ body {
 .plugin-sync-status[data-status="pending"] .plugin-status-light { background: light-dark(#806000, #f9cf58); }
 
 .plugin-progress-slot {
-  block-size: 4px;
-  overflow: hidden;
+  min-block-size: 4px;
 }
 
 .plugin-progress {
   inline-size: 100%;
+}
+
+.plugin-progress-caption {
+  padding: var(--md-sys-measurement-space50) var(--md-sys-measurement-space200) var(--md-sys-measurement-space75);
+  border-block-end: 1px solid var(--md-sys-color-outline-variant);
 }
 
 .plugin-main {
@@ -117,8 +121,21 @@ body {
 .plugin-section,
 .plugin-stack {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--md-sys-measurement-space150);
   min-inline-size: 0;
+}
+
+.plugin-disclosure-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--md-sys-measurement-space250);
+  padding-block-start: var(--md-sys-measurement-space150);
+  min-inline-size: 0;
+}
+
+.plugin-shell .md-card-actions {
+  flex-wrap: wrap;
 }
 
 .plugin-tokens-browse {
@@ -223,10 +240,37 @@ body {
 }
 
 .token-swatch {
+  flex: none;
   inline-size: var(--md-sys-measurement-space200);
   block-size: var(--md-sys-measurement-space200);
   border: 1px solid var(--md-sys-color-outline-variant);
   border-radius: var(--md-sys-shape-corner-extra-small);
+}
+
+.token-value-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--md-sys-measurement-space75);
+  flex-wrap: wrap;
+  vertical-align: middle;
+}
+
+.token-value-summary,
+.token-change-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--md-sys-measurement-space75);
+}
+
+.token-pending-row {
+  color: var(--md-sys-color-primary);
+}
+
+.plugin-edit-summary {
+  display: grid;
+  gap: var(--md-sys-measurement-space50);
+  padding-block: var(--md-sys-measurement-space50) var(--md-sys-measurement-space100);
 }
 
 .plugin-back-row {
@@ -236,24 +280,82 @@ body {
   gap: var(--md-sys-measurement-space100);
 }
 
-.plugin-color-input-row {
+.plugin-edit-region {
+  flex: 1 1 auto;
+  min-block-size: 0;
+}
+
+.plugin-edit-bar {
+  position: sticky;
+  inset-block-end: calc(-1 * var(--md-sys-measurement-space200));
+  z-index: 2;
   display: flex;
-  align-items: flex-start;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--md-sys-measurement-space100);
+  margin-inline: calc(-1 * var(--md-sys-measurement-space200));
+  margin-block-end: calc(-1 * var(--md-sys-measurement-space200));
+  padding: var(--md-sys-measurement-space150) var(--md-sys-measurement-space200);
+  background: var(--md-sys-color-surface);
+  border-block-start: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.plugin-token-list .md-list-item-button[data-selected="true"] {
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+
+.plugin-color-editor {
+  display: grid;
   gap: var(--md-sys-measurement-space150);
 }
 
-.plugin-color-input-row > :last-child {
+.plugin-color-header {
+  display: flex;
+  align-items: center;
+  gap: var(--md-sys-measurement-space150);
+}
+
+.plugin-color-header > :last-child {
   flex: 1 1 auto;
   min-inline-size: 0;
 }
 
+.plugin-color-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 6rem;
+  gap: var(--md-sys-measurement-space100);
+  align-items: start;
+}
+
+.plugin-color-channels {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--md-sys-measurement-space100);
+}
+
+.plugin-color-hex-field,
+.plugin-color-opacity-field,
+.plugin-color-channel-field {
+  min-inline-size: 0;
+  inline-size: 100%;
+}
+
 .plugin-color-picker {
-  inline-size: var(--md-sys-measurement-space500, 2.5rem);
-  block-size: var(--md-sys-measurement-space500, 2.5rem);
-  margin-block-start: var(--md-sys-measurement-space100);
+  flex: none;
+  inline-size: var(--md-sys-measurement-space450, 2.25rem);
+  block-size: var(--md-sys-measurement-space450, 2.25rem);
   padding: 2px;
   border: 1px solid var(--md-sys-color-outline-variant);
   border-radius: var(--md-sys-shape-corner-small);
   background: var(--md-sys-color-surface-container);
   cursor: pointer;
+}
+
+.plugin-export-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--md-sys-measurement-space100);
+  margin-block-end: var(--md-sys-measurement-space100);
 }

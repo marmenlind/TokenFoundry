@@ -10,6 +10,7 @@
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
     "verbatimModuleSyntax": true,
     "erasableSyntaxOnly": true,
     "noEmit": true,
@@ -55,6 +56,7 @@
   "exclude": [
     "figma/code.ts",
     "figma/library-adapter.ts",
+    "figma/assets",
     "figma/dist",
     "test-results",
     "dist",

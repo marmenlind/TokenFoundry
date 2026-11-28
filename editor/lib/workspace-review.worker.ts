@@ -62,13 +62,6 @@ function opened(workspace: Workspace): WorkspaceWorkerResult {
 
 async function run(request: WorkspaceWorkerRequest): Promise<WorkspaceWorkerResult> {
   if (request.kind === 'open') return opened(openWorkspace(request.name, request.files));
-  if (request.kind === 'sample') {
-    const response = await fetch(request.url);
-    if (!response.ok) throw new Error('The Material 3 sample could not be loaded.');
-    const { unzipSync, strFromU8 } = await import('fflate');
-    const entries = unzipSync(new Uint8Array(await response.arrayBuffer()));
-    return opened(openWorkspace('Material 3', Object.entries(entries).map(([path, bytes]) => ({ path, text: strFromU8(bytes) }))));
-  }
   if (request.kind === 'variant') {
     const variant = resolveResolverPlan(request.plan);
     return { variant, variantId: retain(variants, 'variant-' + ++serial, variant, 2) };

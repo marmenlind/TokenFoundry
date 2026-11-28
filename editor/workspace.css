@@ -165,6 +165,18 @@
   min-height: 48px;
   padding-block: var(--md-sys-measurement-space50);
 }
+.workspace-progress-slot {
+  block-size: 4px;
+  overflow: hidden;
+}
+.workspace-progress {
+  inline-size: 100%;
+}
+.workspace-loading-center {
+  display: grid;
+  place-items: center;
+  padding: var(--md-sys-measurement-space400);
+}
 
 .workspace-review { margin-inline-start: auto; }
 .workspace-save-state { color: var(--md-sys-color-on-surface-variant); white-space: nowrap; }

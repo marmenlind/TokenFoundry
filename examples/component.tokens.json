@@ -1,0 +1,13 @@
+{
+  "component": {
+    "button": {
+      "container": { "$type": "color", "$value": "{system.color.accent}" },
+      "label": { "$type": "color", "$value": "{system.color.on-accent}" }
+    },
+    "card": {
+      "container": { "$type": "color", "$value": "{system.color.surface}" },
+      "radius": { "$type": "dimension", "$value": "{system.shape.corner}" },
+      "padding": { "$type": "dimension", "$value": "{system.space.panel-padding}" }
+    }
+  }
+}

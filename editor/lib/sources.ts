@@ -1,20 +1,17 @@
 import { diffFile, openWorkspace, workspaceChanges } from '../../lib/workspace.ts';
-import { openSampleInWorker, openWorkspaceInWorker } from './workspace-review.ts';
+import { openWorkspaceInWorker } from './workspace-review.ts';
 import type { Workspace } from '../../lib/workspace.ts';
 import { decodeFolderCandidate, emptyFolder, folderTokenSources, ignoredDirectories, isFolderCandidate } from './local-folder.ts';
 import reference from '../../examples/reference.tokens.json?raw';
 import system from '../../examples/system.tokens.json?raw';
+import component from '../../examples/component.tokens.json?raw';
 
 export function openExample(): Workspace {
   return openWorkspace('Example', [
     { path: 'reference.tokens.json', text: reference },
     { path: 'system.tokens.json', text: system },
+    { path: 'component.tokens.json', text: component },
   ]);
-}
-
-export async function openMaterialExample(): Promise<Workspace> {
-  const { default: url } = await import('../../examples/material-3.zip?url&no-inline');
-  return openSampleInWorker(new URL(url, document.baseURI).href);
 }
 
 export async function openFiles(files: readonly File[], folder: boolean): Promise<Workspace> {

@@ -5,12 +5,15 @@ import { figmaRelayOrigin } from '../integrations/figma/transport.ts';
 import { digest } from './workspace.ts';
 import type { WorkspaceNamespace } from './workspace.ts';
 import { fail, HttpError, json, limitedText, randomSecret } from './http.ts';
-import { configuredProjects } from './github.ts';
 
-export interface WorkspaceConfig { EDITOR_ORIGIN: string; WORKSPACES?: WorkspaceNamespace; WORKSPACE_INDEX?: WorkspaceNamespace; FIGMA_CONNECTION_KEY?: string; FIGMA_PLUGIN_ORIGIN?: string; GIT_PROJECTS?: string }
+export interface WorkspaceConfig { EDITOR_ORIGIN: string; WORKSPACES?: WorkspaceNamespace; WORKSPACE_INDEX?: WorkspaceNamespace; FIGMA_CONNECTION_KEY?: string; FIGMA_PLUGIN_ORIGIN?: string }
+export interface WorkspaceSession { subject: string; legacySubject?: string; transport?: 'cookie' | 'bearer' }
 export const workspaceGrantCapability = (workspace: string, grant: string, key?: string) => figmaCapability('workspace/' + workspace + '/' + grant, key);
 export const workspaceInviteCapability = (workspace: string, invite: string, key?: string) => figmaCapability('invite/' + workspace + '/' + invite, key);
 export type RepositoryAccess = (repository: string, root?: string) => Promise<boolean>;
+
+const maxWorkspaceRequestBytes = 4 * 1024 * 1024;
+const maxAnonymousWorkspaces = 10;
 
 async function workspaceEntries(response: Response): Promise<Record<string, unknown>[]> {
   if (!response.ok) fail(response.status, 'The workspace list is unavailable.');
@@ -20,10 +23,33 @@ async function workspaceEntries(response: Response): Promise<Record<string, unkn
   return data['workspaces'].filter(isRecord);
 }
 
-async function accessibleWorkspaces(own: Response, config: WorkspaceConfig, access: RepositoryAccess): Promise<Response> {
-  const entries = await workspaceEntries(own); const registry = config.WORKSPACE_INDEX;
-  if (!registry || !config.GIT_PROJECTS) return json({ workspaces: entries });
-  const repositories = [...configuredProjects(config.GIT_PROJECTS).keys()];
+function mergeEntries(primary: Record<string, unknown>[], secondary: Record<string, unknown>[]): Record<string, unknown>[] {
+  const merged = new Map<string, Record<string, unknown>>();
+  for (const entry of [...secondary, ...primary]) {
+    const id = String(entry['id']);
+    const previous = merged.get(id);
+    if (!previous || Number(entry['version'] ?? 0) >= Number(previous['version'] ?? 0)) merged.set(id, entry);
+  }
+  return [...merged.values()];
+}
+
+async function accessibleWorkspaces(
+  entries: Record<string, unknown>[],
+  config: WorkspaceConfig,
+  access: RepositoryAccess,
+  listRepositories: () => Promise<string[]>,
+): Promise<Response> {
+  const registry = config.WORKSPACE_INDEX;
+  if (!registry) return json({ workspaces: entries });
+  let repositories: string[] = [];
+  let signIn = false;
+  let partial = false;
+  try {
+    repositories = await listRepositories();
+  } catch (error) {
+    if (error instanceof HttpError && error.status === 401) signIn = true;
+    else partial = true;
+  }
   const results = await Promise.allSettled(repositories.map(async repository => {
     if (!await access(repository)) return { repository };
     const key = 'repository:' + repository.toLowerCase();
@@ -31,7 +57,6 @@ async function accessibleWorkspaces(own: Response, config: WorkspaceConfig, acce
     return { repository, workspaces: workspaces.filter(entry => typeof entry['repository'] === 'string' && entry['repository'].toLowerCase() === repository.toLowerCase()) };
   }));
   const allowed = new Set<string>(); const gathered = new Map<string, Record<string, unknown>>();
-  let signIn = false; let partial = false;
   for (const result of results) {
     if (result.status === 'rejected') {
       if (result.reason instanceof HttpError && result.reason.status === 401) signIn = true;
@@ -58,8 +83,17 @@ async function accessibleWorkspaces(own: Response, config: WorkspaceConfig, acce
     repositoryDiscovery: signIn ? 'sign-in' : partial ? 'partial' : 'ready' });
 }
 
-export async function workspaceHeaders(store: ReturnType<WorkspaceNamespace['get']>, subject: string, access?: RepositoryAccess): Promise<Record<string, string>> {
-  const headers = { 'Content-Type': 'application/json', 'X-Foundry-Subject': subject };
+export async function workspaceHeaders(
+  store: ReturnType<WorkspaceNamespace['get']>,
+  subject: string,
+  access?: RepositoryAccess,
+  legacySubject?: string,
+): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'X-Foundry-Subject': subject,
+    ...(legacySubject ? { 'X-Foundry-Legacy-Subject': legacySubject } : {}),
+  };
   const policyResponse = await store.fetch(new Request('https://workspace/access-policy', { headers }));
   if (!policyResponse.ok) fail(policyResponse.status, 'The shared workspace is unavailable. Your local draft is retained.');
   const policy: unknown = await policyResponse.json();
@@ -73,7 +107,15 @@ export async function workspaceHeaders(store: ReturnType<WorkspaceNamespace['get
   return headers;
 }
 
-export async function workspaceBrowser(request: Request, config: WorkspaceConfig, subject: string, access?: RepositoryAccess): Promise<Response | undefined> {
+export async function workspaceBrowser(
+  request: Request,
+  config: WorkspaceConfig,
+  subjectOrSession: string | WorkspaceSession,
+  access?: RepositoryAccess,
+  listRepositories?: () => Promise<string[]>,
+): Promise<Response | undefined> {
+  const session = typeof subjectOrSession === 'string' ? { subject: subjectOrSession, transport: 'cookie' as const } : subjectOrSession;
+  const { subject, legacySubject, transport = 'cookie' } = session;
   const url = new URL(request.url);
   const match = /^\/git\/workspaces(?:\/([a-f0-9]{64})(?:\/(name|documents|pair|invites|revoke|resolve|review|cancel-save))?)?$/u.exec(url.pathname);
   if (!match) return undefined;
@@ -82,20 +124,30 @@ export async function workspaceBrowser(request: Request, config: WorkspaceConfig
   if (request.method === 'DELETE' && (!match[1] || match[2])) return json({ message: 'Route not found.' }, 404);
   let body: unknown;
   if (request.method !== 'GET') {
-    if (request.headers.get('Origin') !== config.EDITOR_ORIGIN) fail(403, 'Use Foundry to update the workspace.');
+    if (transport !== 'bearer' && request.headers.get('Origin') !== config.EDITOR_ORIGIN) fail(403, 'Use Foundry to update the workspace.');
     if (request.method !== 'DELETE') {
       if (request.headers.get('Content-Type')?.split(';')[0] !== 'application/json') fail(403, 'Use Foundry to update the workspace.');
-      try { body = JSON.parse(await limitedText(request, 24 * 1024 * 1024)); }
+      try { body = JSON.parse(await limitedText(request, maxWorkspaceRequestBytes)); }
       catch { return json({ message: 'The workspace request is invalid.' }, 400); }
     }
   }
   const index = config.WORKSPACE_INDEX.get(config.WORKSPACE_INDEX.idFromName('owner:' + await digest(subject)));
-  let headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-Foundry-Subject': subject };
+  let headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'X-Foundry-Subject': subject,
+    ...(legacySubject ? { 'X-Foundry-Legacy-Subject': legacySubject } : {}),
+  };
   if (!match[1] && request.method === 'GET') {
     const repository = url.searchParams.get('repository');
     if (!repository) {
-      const own = await index.fetch(new Request('https://index/', { headers }));
-      return config.GIT_PROJECTS && access ? accessibleWorkspaces(own, config, access) : own;
+      const ownEntries = await workspaceEntries(await index.fetch(new Request('https://index/', { headers })));
+      const legacyEntries = legacySubject
+        ? await workspaceEntries(await config.WORKSPACE_INDEX.get(config.WORKSPACE_INDEX.idFromName('owner:' + await digest(legacySubject))).fetch(new Request('https://index/', { headers: { 'X-Foundry-Subject': legacySubject } })))
+        : [];
+      const merged = mergeEntries(ownEntries, legacyEntries);
+      return access && listRepositories
+        ? accessibleWorkspaces(merged, config, access, listRepositories)
+        : json({ workspaces: merged.toSorted((left, right) => Number(right['updated'] ?? 0) - Number(left['updated'] ?? 0)) });
     }
     if (!access || !await access(repository)) fail(403, 'GitHub repository write access is required to list its workspaces.');
     const key = 'repository:' + repository.toLowerCase();
@@ -105,16 +157,22 @@ export async function workspaceBrowser(request: Request, config: WorkspaceConfig
   if (creating && (!isRecord(body) || typeof body['client'] !== 'string' || !/^[a-zA-Z0-9-]{1,80}$/u.test(body['client']) || !isWorkspaceInput(body['snapshot']))) fail(400, 'The workspace is incomplete.');
   const id = creating && isRecord(body) ? await digest(subject + '\0' + String(body['client'])) : match[1];
   if (!id || !isIdentity(id)) return json({ message: 'Route not found.' }, 404);
+  if (creating && subject.startsWith('anon:')) {
+    const ownEntries = await workspaceEntries(await index.fetch(new Request('https://index/', { headers })));
+    if (!ownEntries.some(entry => entry['id'] === id) && ownEntries.length >= maxAnonymousWorkspaces) {
+      fail(409, 'Anonymous sessions can keep up to ' + maxAnonymousWorkspaces + ' workspaces. Delete an unused workspace or sign in with GitHub.');
+    }
+  }
   const store = config.WORKSPACES.get(config.WORKSPACES.idFromName('workspace:' + id));
   if (creating && isRecord(body) && isWorkspaceInput(body['snapshot']) && body['snapshot'].repository && access && !await access(body['snapshot'].repository.repository, body['snapshot'].repository.root)) fail(403, 'GitHub repository write access is required to share its workspace.');
-  if (!creating) headers = await workspaceHeaders(store, subject, access);
+  if (!creating) headers = await workspaceHeaders(store, subject, access, legacySubject);
   let path = creating ? 'create' : match[2] ?? 'workspace';
   let payload: unknown = creating && isRecord(body) ? { id, snapshot: body['snapshot'] } : body;
   if (path === 'invites' && request.method === 'POST') {
     if (!isRecord(body) || !['library', 'concept'].includes(String(body['role']))) fail(400, 'Choose a role for the Figma file.');
     if (config.FIGMA_PLUGIN_ORIGIN && config.FIGMA_PLUGIN_ORIGIN !== figmaRelayOrigin) fail(503, 'The Figma relay origin is invalid.');
     const inviteId = randomSecret();
-    const inviteSecret = config.FIGMA_PLUGIN_ORIGIN ? await workspaceInviteCapability(id, inviteId, config.FIGMA_CONNECTION_KEY) : randomSecret();
+    const inviteSecret = config.FIGMA_CONNECTION_KEY ? await workspaceInviteCapability(id, inviteId, config.FIGMA_CONNECTION_KEY) : randomSecret();
     const invited = await store.fetch(new Request('https://workspace/invites', {
       method: 'POST', headers, body: JSON.stringify({ id: inviteId, secret: inviteSecret, role: body['role'] }),
     }));
@@ -132,7 +190,9 @@ export async function workspaceBrowser(request: Request, config: WorkspaceConfig
     path = 'documents';
     const grant = pairing ? await digest('figma-pairing\0' + id + '\0' + String(body['pair'])) : randomSecret();
     if (config.FIGMA_PLUGIN_ORIGIN && config.FIGMA_PLUGIN_ORIGIN !== figmaRelayOrigin) fail(503, 'The Figma relay origin is invalid.');
-    const secret = config.FIGMA_PLUGIN_ORIGIN ? await workspaceGrantCapability(id, grant, config.FIGMA_CONNECTION_KEY) : pairing ? await digest(String(body['secret']) + '\0' + grant) : randomSecret();
+    const secret = config.FIGMA_CONNECTION_KEY
+      ? await workspaceGrantCapability(id, grant, config.FIGMA_CONNECTION_KEY)
+      : pairing ? await digest(String(body['secret']) + '\0' + grant) : randomSecret();
     payload = { ...body, id: grant, secret };
     connection = (config.FIGMA_PLUGIN_ORIGIN ?? config.EDITOR_ORIGIN) + '/figma/workspaces/' + id + '/files/' + grant + '#' + secret;
     if (pairing) {

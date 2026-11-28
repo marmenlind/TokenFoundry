@@ -122,7 +122,7 @@ export function ReviewChanges({ data, busy, error, notice, close, save, onClosed
         : structure ? undefined : visibleReview?.path || visibleReview?.file}
     actions={visibleReview && <>
       <Button variant="text" disabled={busy} data-dialog-close="">{importedValues ? 'Cancel' : 'Back to edit'}</Button>
-      <Button disabled={busy || !!visibleReview.validationErrors?.length} onClick={save}>{busy ? 'Working…' : confirm}</Button>
+      <Button loading={busy} disabled={!!visibleReview.validationErrors?.length} onClick={save}>{confirm}</Button>
     </>}>
     {visibleReview && <div className="grid min-w-0 gap-space100">
       {notice && <Alert><AlertDescription>{notice}</AlertDescription></Alert>}

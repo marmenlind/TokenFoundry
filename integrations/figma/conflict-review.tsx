@@ -32,8 +32,8 @@ export function parseVariableValue(row: VariableRow, text: string): LocalValue {
   return text;
 }
 
-export function ConflictReview({ conflicts, rows, busy, apply, cancel, drafts, onDraftsChange, resumeInput, submitted = false, native, updated = false }: {
-  conflicts: readonly PullConflict[]; rows: readonly VariableRow[]; busy: boolean;
+export function ConflictReview({ conflicts, rows, busy, applying, apply, cancel, drafts, onDraftsChange, resumeInput, submitted = false, native, updated = false }: {
+  conflicts: readonly PullConflict[]; rows: readonly VariableRow[]; busy: boolean; applying?: boolean;
   apply: (choices: PullChoice[]) => void; cancel: () => void;
   drafts?: readonly ConflictDraft[]; onDraftsChange?: (drafts: ConflictDraft[]) => void;
   resumeInput?: (draft: ConflictDraft) => (() => void) | undefined;
@@ -105,7 +105,7 @@ export function ConflictReview({ conflicts, rows, busy, apply, cancel, drafts, o
       </li>; })}</ul>
     </section>}
     {error && <p role="alert" className="copy-body tone-error">{error}</p>}
-    <div className="actions" data-snackbar-avoid=""><Button disabled={busy || !!retained.length || conflicts.some(item => !choices.get(item.path))} onClick={() => {
+    <div className="actions" data-snackbar-avoid=""><Button loading={applying ?? busy} disabled={busy || !!retained.length || conflicts.some(item => !choices.get(item.path))} onClick={() => {
       try {
         const next = conflicts.map(item => {
           const choice = choices.get(item.path);

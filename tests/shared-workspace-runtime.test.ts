@@ -135,7 +135,7 @@ await test('real SQLite retains the shared draft across Worker restart and Figma
     assert.equal(paired.status, 200, await paired.text());
     const pair = 'c'.repeat(64); const pairSecret = 'd'.repeat(64);
     const bindings = await runtime.getBindings<{ WORKSPACES: WorkspaceNamespace; WORKSPACE_INDEX: WorkspaceNamespace }>('state');
-    const origin = 'https://sevan.tokenfoundry.lindstruct.com';
+    const origin = 'https://foundry.lindstruct.com';
     const approved = await workspaceBrowser(new Request(origin + '/git/workspaces/' + id + '/pair', { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ pair, secret: pairSecret, document: 'paired-file', name: 'Paired file', role: 'concept' }) }), { ...bindings, EDITOR_ORIGIN: origin, FIGMA_PLUGIN_ORIGIN: figmaRelayOrigin, FIGMA_CONNECTION_KEY: key }, 'designer');
     assert.equal(approved?.status, 200); const approval: unknown = await approved?.json();
     assert(isRecord(approval) && approval['approved'] === true && approval['connection'] === undefined);
@@ -260,12 +260,13 @@ await test('real SQLite retains the shared draft across Worker restart and Figma
     assert.equal(JSON.stringify(retained).includes(secret), false);
 
     const currentBindings = await runtime.getBindings<{ WORKSPACES: WorkspaceNamespace; WORKSPACE_INDEX: WorkspaceNamespace }>('state');
-    const config = { ...currentBindings, EDITOR_ORIGIN: origin, GIT_PROJECTS: JSON.stringify({ 'org/tokens': 'tokens', 'private/other': 'tokens' }) };
+    const config = { ...currentBindings, EDITOR_ORIGIN: origin };
     const repository = { repository: 'org/tokens', root: 'tokens', revision: '1'.repeat(40) };
     const source = [{ path: 'tokens/base.tokens.json', text: '{"space":{"$type":"number","$value":8}}\r\n' }];
     const browser = (subject: string, path: string, method = 'GET', body?: unknown, allowed = true) => workspaceBrowser(new Request(origin + '/git/workspaces' + path, { method,
       headers: { Origin: origin, 'Content-Type': 'application/json', 'X-Foundry-Repository': repository.repository, 'X-Foundry-Repository-Root': repository.root }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), config, subject,
-      (name, root) => Promise.resolve(allowed && name === repository.repository && (root === undefined || root === repository.root)));
+      (name, root) => Promise.resolve(allowed && name === repository.repository && (root === undefined || root === repository.root)),
+      () => Promise.resolve(['org/tokens', 'private/other']));
     const repoCreated = await browser('owner', '', 'POST', { client: 'repository-sharing', snapshot: { name: 'Shared repository draft', files: source, baseline: source, repository } });
     assert(repoCreated?.ok); const repoView: unknown = await repoCreated.json(); assert(isWorkspaceView(repoView));
     const sharedPath = '/' + repoView.id;
@@ -280,7 +281,7 @@ await test('real SQLite retains the shared draft across Worker restart and Figma
     assert(isRecord(deniedList)); assert.equal(JSON.stringify(deniedList).includes(repoView.id), false);
     const revokedOwnerList: unknown = await (await browser('owner', '', 'GET', undefined, false))?.json();
     assert(isRecord(revokedOwnerList)); assert.equal(JSON.stringify(revokedOwnerList).includes(repoView.id), false, 'An old owner index cannot expose a renamed draft after write access is revoked.');
-    const signedOut: unknown = await (await workspaceBrowser(new Request(origin + '/git/workspaces'), config, 'designer', () => { throw new HttpError(401, 'Sign in to GitHub.'); }))?.json();
+    const signedOut: unknown = await (await workspaceBrowser(new Request(origin + '/git/workspaces'), config, 'designer', () => Promise.resolve(false), () => { throw new HttpError(401, 'Sign in to GitHub.'); }))?.json();
     assert(isRecord(signedOut)); assert.equal(signedOut['repositoryDiscovery'], 'sign-in'); assert.equal(JSON.stringify(signedOut).includes('SQLite workspace'), true, 'Personal local-source drafts remain discoverable without GitHub.');
     await assert.rejects(browser('reader', '?repository=' + encodeURIComponent(repository.repository), 'GET', undefined, false), error => error instanceof HttpError && error.status === 403);
     const changed = source.map(file => ({ ...file, text: file.text.replace(':8', ':12') }));

@@ -7,7 +7,7 @@ import {
   IconButton,
   List,
   ListItemButton,
-  Progress,
+  Loading,
   Select,
   SelectOption,
   Snackbar,
@@ -157,7 +157,7 @@ function WorkspaceDeletion({ deleting, problem, clearProblem, cancel, confirm }:
     <Snackbar open={!!problem} message={problem} duration={6000} onOpenChange={open => { if (!open) clearProblem(); }} />
     <div className="flex justify-end gap-space100">
       <Button ref={cancelButton} variant="text" disabled={deleting} onClick={cancel}>Cancel</Button>
-      <Button color="error" disabled={deleting} onClick={confirm}>{deleting ? 'Deleting…' : 'Delete workspace'}</Button>
+      <Button color="error" loading={deleting} onClick={confirm}>Delete workspace</Button>
     </div>
   </section>;
 }
@@ -171,6 +171,7 @@ export function WorkspaceStatus({ shared, saveMode, repository, start, remove, d
   disabled: boolean;
 }) {
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const deleteButton = useRef<HTMLButtonElement>(null);
@@ -193,7 +194,7 @@ export function WorkspaceStatus({ shared, saveMode, repository, start, remove, d
     headlineAs="h3"
     supporting={summary}
     actions={confirming ? undefined : <>
-      <Button size="small" variant="outlined" disabled={disabled || deleting || !shared.hosted || shared.phase === 'saving'} onClick={shared.view ? () => { void shared.sync(); } : start}>
+      <Button size="small" variant="outlined" loading={checking || (!shared.view && shared.phase === 'saving')} disabled={disabled || deleting || !shared.hosted || shared.phase === 'saving'} onClick={shared.view ? () => { setChecking(true); void shared.sync().finally(() => setChecking(false)); } : start}>
         {shared.view ? 'Check for updates' : 'Start shared workspace'}
       </Button>
       {shared.view && remove && (
@@ -235,6 +236,7 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
   const [copied, setCopied] = useState(false);
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
+  const [action, setAction] = useState<'approve' | 'start' | 'invite' | 'snapshot' | 'revoke'>();
   const [pairing, setPairing] = useState(() => readPairing(window.location.hash));
   const [approved, setApproved] = useState(false);
 
@@ -276,6 +278,7 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
   async function startWorkspace() {
     const operation = lifetime.current;
     const active = () => operation === lifetime.current && operation.active;
+    setAction('start');
     setBusy(true);
     setProblem('');
     try {
@@ -283,7 +286,7 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
     } catch (error) {
       if (active()) setProblem(errorMessage(error));
     } finally {
-      if (active()) setBusy(false);
+      if (active()) { setBusy(false); setAction(undefined); }
     }
   }
 
@@ -291,6 +294,7 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
     if (!pairing) return;
     const operation = lifetime.current;
     const active = () => operation === lifetime.current && operation.active;
+    setAction('approve');
     setBusy(true);
     setProblem('');
     try {
@@ -304,7 +308,7 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
     } catch (error) {
       if (active()) setProblem(errorMessage(error));
     } finally {
-      if (active()) setBusy(false);
+      if (active()) { setBusy(false); setAction(undefined); }
     }
   }
 
@@ -312,6 +316,7 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
     if (!shared.view) return;
     const operation = lifetime.current;
     const active = () => operation === lifetime.current && operation.active;
+    setAction('invite');
     setBusy(true);
     setProblem('');
     setCode('');
@@ -324,7 +329,7 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
     } catch (error) {
       if (active()) setProblem(errorMessage(error));
     } finally {
-      if (active()) setBusy(false);
+      if (active()) { setBusy(false); setAction(undefined); }
     }
   }
 
@@ -332,6 +337,7 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
     if (!shared.view) return;
     const operation = lifetime.current;
     const active = () => operation === lifetime.current && operation.active;
+    setAction('revoke');
     setBusy(true);
     setProblem('');
     try {
@@ -340,7 +346,7 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
     } catch (error) {
       if (active()) setProblem(errorMessage(error));
     } finally {
-      if (active()) setBusy(false);
+      if (active()) { setBusy(false); setAction(undefined); }
     }
   }
 
@@ -367,7 +373,7 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
               ? 'Creates a shared workspace from this draft and links this Figma file.'
               : 'Live Figma pairing is available in the hosted editor.'}
           actions={
-            <Button disabled={!shared.hosted || busy || disabled} onClick={() => { void approve(); }}>
+            <Button loading={busy && action === 'approve'} disabled={!shared.hosted || busy || disabled} onClick={() => { void approve(); }}>
               Connect to this workspace
             </Button>
           }
@@ -387,7 +393,7 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
             ? 'Start a shared workspace from this draft or open an existing workspace below.'
             : 'Live Figma pairing is available in the hosted editor. Figma snapshots remain available.'}
           actions={shared.hosted ? (
-            <Button size="small" disabled={busy || disabled || shared.phase === 'saving'} onClick={() => { void startWorkspace(); }}>
+            <Button size="small" loading={busy && action === 'start'} disabled={busy || disabled || shared.phase === 'saving'} onClick={() => { void startWorkspace(); }}>
               Create shared workspace
             </Button>
           ) : undefined}
@@ -472,7 +478,7 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
                 <SelectOption value="concept">Concept — use shared tokens</SelectOption>
               </Select>
               <div>
-                <Button type="submit" disabled={busy || disabled}>Create pairing code</Button>
+                <Button type="submit" loading={busy && action === 'invite'} disabled={busy || disabled}>Create pairing code</Button>
               </div>
               {code && (
                 <div className="grid gap-space100">
@@ -516,15 +522,17 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
           <Button
             variant="outlined"
             size="small"
+            loading={busy && action === 'snapshot'}
             disabled={busy || disabled}
             onClick={() => {
               const operation = lifetime.current;
               const active = () => operation === lifetime.current && operation.active;
+              setAction('snapshot');
               setBusy(true);
               setProblem('');
               void downloadSnapshot()
                 .catch((error: unknown) => { if (active()) setProblem(errorMessage(error)); })
-                .finally(() => { if (active()) setBusy(false); });
+                .finally(() => { if (active()) { setBusy(false); setAction(undefined); } });
             }}
           >
             Download Figma snapshot
@@ -559,7 +567,7 @@ export function WorkspaceName({ shared, disabled }: { shared: Shared; disabled: 
         {problem && <Alert variant="destructive"><AlertDescription>{problem}</AlertDescription></Alert>}
         <div className="flex justify-end gap-space100">
           <Button variant="text" disabled={busy} data-dialog-close="">Cancel</Button>
-          <Button type="submit" disabled={busy || !name.trim()}>{busy ? 'Saving…' : 'Save name'}</Button>
+          <Button type="submit" loading={busy} disabled={!name.trim()}>Save name</Button>
         </div>
       </form>
     </ActionDialog>
@@ -583,10 +591,12 @@ export function WorkspaceList({ current, repository, open, onDelete, framed = fa
 }) {
   const [entries, setEntries] = useState<WorkspaceEntry[]>([]);
   const [problem, setProblem] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [openingId, setOpeningId] = useState<string>();
+  const busy = openingId !== undefined;
   const [discovery, setDiscovery] = useState('');
   const [refresh, setRefresh] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loaded, setLoaded] = useState(false);
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(0);
   const [pendingDelete, setPendingDelete] = useState<WorkspaceEntry | null>(null);
@@ -647,6 +657,7 @@ export function WorkspaceList({ current, repository, open, onDelete, framed = fa
         setProblem(issue);
         setDiscovery(notice);
         setLoading(false);
+        setLoaded(true);
       }
       return undefined;
     });
@@ -674,7 +685,7 @@ export function WorkspaceList({ current, repository, open, onDelete, framed = fa
         onChange={event => { setQuery(event.target.value); setPage(0); setPendingDelete(null); }}
       />
     )}
-    {loading && <Progress label="Loading workspaces" />}
+    {loading && !loaded && <div className="workspace-loading-center"><Loading label="Loading workspaces" /></div>}
     {found.length > 0 && (
       <List data-variant="segmented" data-actions-layout="inline">
         {found.slice(currentPage * 6, currentPage * 6 + 6).map(entry => (
@@ -697,6 +708,7 @@ export function WorkspaceList({ current, repository, open, onDelete, framed = fa
             </Card> : <ListItemButton
               disabled={busy || loading || deleting || entry.id === current}
               supporting={(entry.repository ?? 'Standalone draft (patch export)') + (entry.pullRequest ? ' · Linked merge request' : '') + (entry.updated ? ' · Updated ' + new Date(entry.updated).toLocaleString() : '')}
+              trailing={openingId === entry.id ? <Loading scale={0.5} label="Opening workspace" /> : undefined}
               actions={onDelete ? (
                 <IconButton
                   ref={element => { if (element) deleteButtons.current.set(entry.id, element); else deleteButtons.current.delete(entry.id); }}
@@ -710,8 +722,8 @@ export function WorkspaceList({ current, repository, open, onDelete, framed = fa
                 </IconButton>
               ) : undefined}
               onClick={() => {
-                setBusy(true);
-                void open(entry.id).catch((error: unknown) => setProblem(errorMessage(error))).finally(() => setBusy(false));
+                setOpeningId(entry.id);
+                void open(entry.id).catch((error: unknown) => setProblem(errorMessage(error))).finally(() => setOpeningId(undefined));
               }}
             >
               {entry.name}{entry.id === current ? ' · Open' : ''}
@@ -720,8 +732,8 @@ export function WorkspaceList({ current, repository, open, onDelete, framed = fa
         ))}
       </List>
     )}
-    {!loading && entries.length > 0 && !found.length && <p className="copy-body tone-supporting">No matching workspaces.</p>}
-    {!loading && <footer className="workspace-list-footer copy-small">
+    {loaded && entries.length > 0 && !found.length && <p className="copy-body tone-supporting">No matching workspaces.</p>}
+    {loaded && <footer className="workspace-list-footer copy-small">
       <span aria-live="polite">{found.length ? `${currentPage * 6 + 1}–${Math.min((currentPage + 1) * 6, found.length)} of ${found.length} ${found.length === 1 ? 'workspace' : 'workspaces'}` : '0 workspaces'}</span>
       {found.length > 6 && <nav className="workspace-pagination" aria-label="Workspace pages">
         <IconButton size="xsmall" label="Previous workspaces" disabled={deleting || !currentPage} onClick={() => { setPage(currentPage - 1); setPendingDelete(null); }}><ChevronLeft aria-hidden="true" /></IconButton>
@@ -737,11 +749,11 @@ export function WorkspaceList({ current, repository, open, onDelete, framed = fa
     )}
     {discovery === 'partial' && <p className="copy-body tone-supporting">Some repository workspaces could not be checked.</p>}
     {(discovery || problem) && (
-      <Button variant="text" size="small" className="justify-self-start" disabled={loading} onClick={() => { setLoading(true); setRefresh(version => version + 1); }}>
+      <Button variant="text" size="small" className="justify-self-start" loading={loading} onClick={() => { setLoading(true); setRefresh(version => version + 1); }}>
         Refresh workspaces
       </Button>
     )}
-    {!loading && !entries.length && !problem && !discovery && <p className="copy-body tone-supporting">Saved shared workspaces appear here.</p>}
+    {loaded && !entries.length && !problem && !discovery && <p className="copy-body tone-supporting">Saved shared workspaces appear here.</p>}
     {problem && <Alert variant="destructive"><AlertDescription>{problem}</AlertDescription></Alert>}
   </div>;
 
@@ -893,7 +905,7 @@ function IncomingReview({ workspace, document, replica, revision, done, retained
         apply={applyChoices}
         cancel={done}
       />
-    ) : <Progress label="Loading conflicting changes" />}
+    ) : <div className="workspace-loading-center"><Loading label="Loading conflicting changes" /></div>}
     {problem && <Alert variant="destructive"><AlertDescription>{problem}</AlertDescription></Alert>}
   </div>;
 }
@@ -921,7 +933,7 @@ function EarlierIncomingInput({ entry, remember, forget, prepareInput }: Omit<In
         )}
         <div className="flex flex-wrap gap-space100">
           {prepare && (
-            <Button variant="outlined" disabled={busy} onClick={() => {
+            <Button variant="outlined" loading={busy} onClick={() => {
               setBusy(true);
               setProblem('');
               void (async () => {
@@ -968,19 +980,20 @@ export function WorkspaceChanges({ shared, saveMode, repositoryName, files, toke
   files: FileChange[];
   tokens: TokenBaselineChange[];
   totalFiles: number;
-  review: () => void;
+  review: () => void | Promise<void>;
   discard: () => void;
   discardFile: (file: string) => void;
   discardToken: (file: string, path: string) => void;
   disabled: boolean;
   reconcile: () => void;
-  resumeSave: () => void;
+  resumeSave: () => void | Promise<void>;
   hasReview?: boolean;
   incoming: string;
   setIncoming: (id: string) => void;
 }) {
   const [saveProblem, setSaveProblem] = useState('');
   const [discardOpen, setDiscardOpen] = useState(false);
+  const [pendingAction, setPendingAction] = useState<'review' | 'resume'>();
   const [tokenPage, setTokenPage] = useState(0);
   const copy = changesCopy[saveMode];
   const tokenPageSize = 25;
@@ -1001,7 +1014,15 @@ export function WorkspaceChanges({ shared, saveMode, repositoryName, files, toke
           <Button variant="outlined" size="small" disabled={disabled || !files.length} onClick={() => setDiscardOpen(true)}>
             Discard changes
           </Button>
-          <Button size="small" disabled={disabled || hasReview || !files.length || shared.phase === 'conflict' || shared.phase === 'invalid'} onClick={review}>
+          <Button
+            size="small"
+            loading={pendingAction === 'review'}
+            disabled={disabled || !!pendingAction || hasReview || !files.length || shared.phase === 'conflict' || shared.phase === 'invalid'}
+            onClick={() => {
+              setPendingAction('review');
+              void Promise.resolve(review()).finally(() => setPendingAction(undefined));
+            }}
+          >
             {copy.button}
           </Button>
         </div>
@@ -1024,7 +1045,16 @@ export function WorkspaceChanges({ shared, saveMode, repositoryName, files, toke
           headlineAs="h3"
           supporting="Check whether GitHub accepted the reviewed save and record its checkpoint. Newer edits stay in the draft."
           actions={<>
-            <Button disabled={disabled} onClick={resumeSave}>Resume reviewed save</Button>
+            <Button
+              loading={pendingAction === 'resume'}
+              disabled={disabled || !!pendingAction}
+              onClick={() => {
+                setPendingAction('resume');
+                void Promise.resolve(resumeSave()).finally(() => setPendingAction(undefined));
+              }}
+            >
+              Resume reviewed save
+            </Button>
             {!shared.view.repositorySave.started && (
               <Button variant="text" disabled={disabled} onClick={() => {
                 const view = shared.view;

@@ -9,7 +9,7 @@ import { recoveryCopies } from './recovery-helpers.ts';
 
 test('the static build resumes repository choices and exports a patch without using a Git service', async ({ page }, info) => {
   const output = info.outputPath('static-build');
-  await build({ mode: 'production', logLevel: 'error', build: { outDir: output, emptyOutDir: true } });
+  await build({ mode: 'static', logLevel: 'error', build: { outDir: output, emptyOutDir: true } });
   const server = createServer((request, response) => {
     const path = new URL(request.url ?? '/', 'http://localhost').pathname;
     const target = resolve(output, '.' + (path === '/' ? '/index.html' : path));
@@ -27,7 +27,7 @@ test('the static build resumes repository choices and exports a patch without us
     try { mergeRepositorySources(sources, draft, remote); } catch (cause) { if (!(cause instanceof RepositoryConflicts)) throw cause; conflictId = cause.conflicts[0]?.id ?? ''; }
     const snapshot = { repository: 'example/tokens', revision: 'a'.repeat(40), root: 'tokens', files: sources };
     const copy = recoveryExport({ id: 'static-recovery-fixture', revision: 1, updated: Date.now(), name: snapshot.repository, folder: false,
-      files: draft, baseline: sources, github: snapshot, shared: { id: '1'.repeat(64), origin: 'https://sevan.tokenfoundry.lindstruct.com', accepted: { revision: '2'.repeat(64), files: sources } },
+      files: draft, baseline: sources, github: snapshot, shared: { id: '1'.repeat(64), origin: 'https://foundry.lindstruct.com', accepted: { revision: '2'.repeat(64), files: sources } },
       repositoryReview: { snapshot: { ...snapshot, revision: 'b'.repeat(40), files: remote }, choices: [{ id: conflictId, keep: 'draft', text: '12' }] } });
     const gitRequests: string[] = [];
     page.on('request', request => { if (new URL(request.url()).pathname.startsWith('/git/')) gitRequests.push(request.url()); });
@@ -46,7 +46,7 @@ test('the static build resumes repository choices and exports a patch without us
     const patch = await readFile(path, 'utf8');
     expect(patch).toContain('"value": 10'); expect(patch).toContain('"value": 12'); expect(patch).toContain('"value": 24');
     await expect.poll(async () => (await recoveryCopies(page)).find(record => record.github?.revision === 'b'.repeat(40))?.files.find(source => source.path === 'reference.tokens.json')?.text).toContain('"value": 12');
-    expect((await recoveryCopies(page)).find(record => record.github?.revision === 'b'.repeat(40))?.shared?.origin).toBe('https://sevan.tokenfoundry.lindstruct.com');
+    expect((await recoveryCopies(page)).find(record => record.github?.revision === 'b'.repeat(40))?.shared?.origin).toBe('https://foundry.lindstruct.com');
     expect(gitRequests).toEqual([]);
   } finally {
     server.closeAllConnections();

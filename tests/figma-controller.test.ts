@@ -384,7 +384,7 @@ await test('a malformed queued mutation cannot steal an active request and incom
 await test('changing workspaces keeps their receipt order separate', async () => {
   const app = fixture(); const base = await snapshot(8); const twelve = await snapshot(12);
   const one = 'a'.repeat(64); const two = 'b'.repeat(64);
-  const connect = (id: string) => app.send({ type: 'remember-connection', connection: 'https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'c'.repeat(64) + '#' + 'd'.repeat(64) });
+  const connect = (id: string) => app.send({ type: 'remember-connection', connection: 'https://foundry.lindstruct.com/figma/workspaces/' + id + '/files/' + 'c'.repeat(64) + '#' + 'd'.repeat(64) });
   await app.send({ type: 'pull', bundle: base }); await connect(one);
   await app.send({ type: 'pull', bundle: twelve, acknowledgement: { id: 'first:100', sourceRevision: base.revision, values: [{ path: 'space', value: 12 }] } });
   await connect(two);
@@ -399,7 +399,7 @@ await test('three native Undo and Redo cycles preserve consumed receipts through
   const app = fixture(); const base = await snapshot(8); const id = 'a'.repeat(64); const replica = 'b'.repeat(64);
   let state = registerReplica(pairDocument(await createWorkspace(id, { name: base.name, files: base.files, baseline: base.files }), { id: 'library', name: 'Library', role: 'library' }), 'library', replica);
   await app.send({ type: 'pull', bundle: base });
-  await app.send({ type: 'remember-connection', connection: 'https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/' + id + '/files/' + replica + '#' + 'c'.repeat(64) });
+  await app.send({ type: 'remember-connection', connection: 'https://foundry.lindstruct.com/figma/workspaces/' + id + '/files/' + replica + '#' + 'c'.repeat(64) });
   await app.edit({ path: 'space', value: 12 });
   const send = async () => {
     const reply = await app.send({ type: 'proposal', id }); assert(isTokenProposal(reply['proposal']));
@@ -425,7 +425,7 @@ await test('three native Undo and Redo cycles preserve consumed receipts through
 
 await test('concept pairing crosses the controller message boundary and resumes without importing token definitions', async () => {
   const native = fixture();
-  const connection = 'https://sevan.tokenfoundry.lindstruct.com/figma/workspaces/' + 'a'.repeat(64) + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
+  const connection = 'https://foundry.lindstruct.com/figma/workspaces/' + 'a'.repeat(64) + '/files/' + 'b'.repeat(64) + '#' + 'c'.repeat(64);
   assert.equal((await native.send({ type: 'remember-connection', connection, name: 'Concept', concept: true }))['type'], 'connection-saved');
   assert.equal(native.collections.length, 1); assert.equal(native.variables.length, 0);
   assert.equal(native.collections[0]?.hiddenFromPublishing, true);
@@ -824,4 +824,38 @@ await test('pull preserves curated hiddenFromPublishing visibility for Sevan tok
   await app.send({ type: 'pull', bundle });
   assert.equal(app.variable('sevan.ref.palette.green').hiddenFromPublishing, true);
   assert.equal(app.variable('sevan.sys.color.primary').hiddenFromPublishing, false);
+});
+
+await test('pull adopts matching unmanaged single-mode playground variables and preserves their IDs', async () => {
+  const bundle = await figmaBundle(openWorkspace('Example', [{
+    path: 'tokens.json',
+    text: JSON.stringify({
+      reference: { color: { ink: { $type: 'color', $value: { colorSpace: 'srgb', components: [0.1, 0.2, 0.3] } } } },
+      system: { color: { text: { $type: 'color', $value: '{reference.color.ink}' } } },
+    }),
+  }]));
+  const app = fixture();
+  const existingCollection = app.nativeVariables.createVariableCollection('Playground');
+  const mode = existingCollection.defaultModeId;
+  existingCollection.renameMode(mode, 'Source');
+  const ink = app.nativeVariables.createVariable('reference/color/ink', existingCollection, 'COLOR');
+  ink.setValueForMode(mode, { r: 0.1, g: 0.2, b: 0.3, a: 1 });
+  const text = app.nativeVariables.createVariable('system/color/text', existingCollection, 'COLOR');
+  text.setValueForMode(mode, app.nativeVariables.createVariableAlias(ink));
+  const inkId = ink.id;
+  const textId = text.id;
+
+  const result = await app.send({ type: 'pull', bundle });
+  assert.equal(result['type'], 'pulled');
+  assert.equal(app.collections.length, 1);
+  assert.equal(existingCollection.getPluginData('foundry-collection'), '1');
+  assert.equal(app.variable('reference.color.ink').id, inkId);
+  assert.equal(app.variable('system.color.text').id, textId);
+
+  const conflictApp = fixture();
+  const first = conflictApp.nativeVariables.createVariableCollection('First');
+  conflictApp.nativeVariables.createVariable('reference/color/ink', first, 'FLOAT');
+  const refused = await conflictApp.send({ type: 'pull', bundle });
+  assert.equal(refused['type'], 'error');
+  assert.match(String(refused['message']), /already uses the source name/u);
 });

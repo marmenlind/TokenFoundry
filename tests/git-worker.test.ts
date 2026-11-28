@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { base64url, exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { base64url } from 'jose';
 import { isRecord, isUnknownArray } from '../lib/json.ts';
 import { worker } from '../worker/index.ts';
 import { baseChanged } from '../integrations/github/contract.ts';
 
 const origin = 'https://editor.example.test';
-const issuer = 'https://test-team.cloudflareaccess.com';
-const audience = 'token-editor-test';
 const repository = 'org/design-system';
+const otherRepo = 'org/second';
 const repo = '/repos/' + repository;
 const path = 'tokens/system.tokens.json';
 const before = '\uFEFF{"text":{"$type":"number","$value":1e0,"$description":"Färg","$extensions":{"se.example":{"$ref":"#/opaque"}}},"alias":{"$ref":"#/text/$value"}}\r\n';
@@ -22,19 +21,14 @@ const headCommit = '3'.repeat(40);
 const rootTree = '4'.repeat(40);
 const tokenTree = '5'.repeat(40);
 const config = {
-  EDITOR_ORIGIN: origin, ACCESS_ISSUER: issuer, ACCESS_AUDIENCE: audience,
-  GIT_PROJECTS: JSON.stringify({ [repository]: 'tokens', 'org/unavailable': 'tokens' }),
-  GITHUB_CLIENT_ID: 'test-client', GITHUB_CLIENT_SECRET: 'test-secret',
+  EDITOR_ORIGIN: origin,
+  GITHUB_CLIENT_ID: 'test-client',
+  GITHUB_CLIENT_SECRET: 'test-secret',
+  GITHUB_APP_SLUG: 'token-foundry',
   GIT_SESSION_KEY: base64url.encode(crypto.getRandomValues(new Uint8Array(32))),
 };
 
-await test('the Worker gates access, opens pinned files and safely retries a reviewed PR', async () => {
-  const keys = await generateKeyPair('RS256');
-  const key = { ...await exportJWK(keys.publicKey), kid: 'test' };
-  const proof = (subject: string, target = audience) => new SignJWT({})
-    .setIssuer(issuer).setAudience(target).setSubject(subject).setExpirationTime('10m')
-    .setProtectedHeader({ alg: 'RS256', kid: key.kid }).sign(keys.privateKey);
-
+await test('the Worker authenticates via GitHub OAuth or Bearer, discovers installed repos and safely retries a reviewed PR', async () => {
   let latest = base;
   let head = '';
   let headOid = '';
@@ -48,8 +42,7 @@ await test('the Worker gates access, opens pinned files and safely retries a rev
   let extraTokenFiles = 0;
   const fixture: typeof fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input);
-    if (url.origin !== issuer) assert.equal(init?.redirect, 'manual');
-    if (url.origin === issuer && url.pathname === '/cdn-cgi/access/certs') return Response.json({ keys: [key] });
+    assert.equal(init?.redirect, 'manual');
     if (url.origin === 'https://github.com' && url.pathname === '/login/oauth/access_token') {
       oauthExchanges++;
       assert(init?.body instanceof URLSearchParams && init.body.has('code_verifier'));
@@ -60,16 +53,20 @@ await test('the Worker gates access, opens pinned files and safely retries a rev
     assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer ghu_mock');
     const pathname = decodeURIComponent(url.pathname);
     const method = init?.method;
-    if (method === 'GET' && pathname === '/user') return Response.json({ login: 'designer' });
+    if (method === 'GET' && pathname === '/user') return Response.json({ id: 101, login: 'designer' });
     if (method === 'GET' && pathname === '/user/installations') return Response.json({
       installations: [{ id: 4, account: { login: 'Org' } }, { id: 5, account: { login: 'Elsewhere' } }],
     });
     if (method === 'GET' && pathname === '/user/installations/4/repositories') return Response.json({
-      repositories: [{ full_name: repository }, { full_name: 'org/not-configured' }],
+      repositories: [{ full_name: repository }, { full_name: otherRepo }],
     });
+    if (method === 'GET' && pathname === '/user/installations/5/repositories') return Response.json({ repositories: [] });
     if (method === 'GET' && pathname === repo) return Response.json({ default_branch: 'main' });
     if (method === 'GET' && pathname === repo + '/git/ref/heads/main') return Response.json({ object: { sha: latest } });
     if (method === 'GET' && pathname === repo + '/git/commits/' + latest) return Response.json({ tree: { sha: rootTree } });
+    if (pathname === repo + '/git/trees/' + rootTree && url.searchParams.get('recursive') === '1') return Response.json({
+      truncated: false, tree: [{ path: 'root.tokens.json', type: 'blob', mode: '100644', size: before.length }],
+    });
     if (pathname === repo + '/git/trees/' + rootTree) return Response.json({
       truncated: false, tree: [{ path: 'tokens', type: 'tree', sha: tokenTree }, { path: '.github', type: 'tree', sha: tokenTree }],
     });
@@ -83,6 +80,7 @@ await test('the Worker gates access, opens pinned files and safely retries a rev
         { path: 'settings.json', type: 'blob', mode: '100644' },
       ],
     });
+    if (pathname === repo + '/contents/root.tokens.json') return new Response(before);
     if (pathname === repo + '/contents/' + movedPath && url.searchParams.get('ref') === headCommit) return new Response(before);
     if (pathname === repo + '/contents/' + manifestPath && url.searchParams.get('ref') === headCommit) return new Response(manifest);
     if (pathname === repo + '/contents/' + path) return new Response(url.searchParams.get('ref') === headCommit ? after : before);
@@ -137,61 +135,85 @@ await test('the Worker gates access, opens pinned files and safely retries a rev
   };
 
   const app = worker(fixture);
-  const access = await proof('editor-user');
-  const other = await proof('other-user');
   const request = (suffix: string, init?: RequestInit) => app.fetch(new Request(origin + suffix, init), config);
-  assert.equal((await request('/git/sign-in')).status, 403);
-  assert.equal((await request('/git/sign-in', { headers: { 'Cf-Access-Jwt-Assertion': await proof('editor-user', 'other-audience') } })).status, 403);
-  const start = await request('/git/sign-in', { headers: { 'Cf-Access-Jwt-Assertion': access } });
+  assert.equal((await request('/git/session')).status, 401);
+  assert.equal((await request('/git/sign-in?mode=native&redirect_uri=https://evil.example/cb')).status, 400);
+
+  const anonRes = await request('/git/session/anonymous', { method: 'POST' });
+  assert.equal(anonRes.status, 200);
+  const anonBody: unknown = await anonRes.json();
+  assert(isRecord(anonBody) && typeof anonBody['token'] === 'string' && typeof anonBody['subject'] === 'string');
+  assert(anonBody['subject'].startsWith('anon:'));
+  assert.equal((await request('/git/open', { method: 'POST', headers: { Authorization: 'Bearer ' + anonBody['token'], 'Content-Type': 'application/json' }, body: JSON.stringify({ repository }) })).status, 401);
+
+  const start = await request('/git/sign-in');
   assert.equal(start.status, 303);
   const redirect = new URL(start.headers.get('Location') ?? '');
   assert.equal(redirect.searchParams.get('code_challenge_method'), 'S256');
   const oauthCookie = start.headers.getSetCookie()[0]?.split(';')[0] ?? '';
   const callback = '/git/callback?code=mock-code&state=' + redirect.searchParams.get('state');
-  const finish = (assertion: string, suffix = callback) => request(suffix, {
-    headers: { 'Cf-Access-Jwt-Assertion': assertion, Cookie: oauthCookie },
-  });
-  assert.equal((await finish(other)).status, 400);
-  assert.equal((await finish(access, callback + 'bad')).status, 400);
+  assert.equal((await request(callback)).status, 400);
+  assert.equal((await request(callback + 'bad', { headers: { Cookie: oauthCookie } })).status, 400);
   assert.equal(oauthExchanges, 0);
-  const session = await finish(access);
+  const session = await request(callback, { headers: { Cookie: oauthCookie } });
   assert.equal(session.status, 303);
   assert.equal(oauthExchanges, 1);
-  const sessionCookie = session.headers.getSetCookie().find((value) => value.startsWith('__Secure-token-git-session='));
+  const sessionCookie = session.headers.getSetCookie().find((value) => value.startsWith('__Secure-token-foundry-session='));
   assert(sessionCookie?.includes('HttpOnly') && sessionCookie.includes('Secure') && !sessionCookie.includes('ghu_mock'));
 
-  const sessionHeaders = { 'Cf-Access-Jwt-Assertion': access, Cookie: sessionCookie?.split(';')[0] ?? '' };
-  assert.equal((await request('/git/session', { headers: { 'Cf-Access-Jwt-Assertion': access } })).status, 401);
-  assert.equal((await request('/git/session', { headers: { ...sessionHeaders, 'Cf-Access-Jwt-Assertion': other } })).status, 401);
+  const sessionHeaders = { Cookie: sessionCookie?.split(';')[0] ?? '' };
+  assert.equal((await request('/git/session', { headers: { Authorization: 'Bearer invalid-token' } })).status, 401);
   const status = await request('/git/session', { headers: sessionHeaders });
   assert.equal(status.status, 200);
-  assert.deepEqual(await status.json(), { login: 'designer', repositories: [repository] });
+  assert.deepEqual(await status.json(), {
+    login: 'designer',
+    repositories: [repository, otherRepo],
+    appInstallUrl: 'https://github.com/apps/token-foundry/installations/new',
+  });
   const ready = await request('/git/ready', { headers: sessionHeaders });
-  assert.match(await ready.text(), /src="\/git\/ready.js"/u);
+  assert.match(await ready.text(), /src="\/git\/ready\.js"/u);
 
-  const post = (route: 'open' | 'propose', data: object, assertion = access, from = origin) => request('/git/' + route, {
+  const nativeStart = await request('/git/sign-in?mode=native&redirect_uri=' + encodeURIComponent('http://127.0.0.1:8765/callback'));
+  assert.equal(nativeStart.status, 303);
+  const nativeRedirectState = new URL(nativeStart.headers.get('Location') ?? '').searchParams.get('state');
+  const nativeCookie = nativeStart.headers.getSetCookie()[0]?.split(';')[0] ?? '';
+  const nativeDone = await request('/git/callback?code=mock-code&state=' + nativeRedirectState, { headers: { Cookie: nativeCookie } });
+  assert.equal(nativeDone.status, 303);
+  const nativeTarget = new URL(nativeDone.headers.get('Location') ?? '');
+  assert.equal(nativeTarget.origin + nativeTarget.pathname, 'http://127.0.0.1:8765/callback');
+  const nativeBearer = decodeURIComponent(nativeTarget.hash.slice('#token='.length));
+  assert.equal((await request('/git/session', { headers: { Authorization: 'Bearer ' + nativeBearer } })).status, 200);
+  const bearerOpen = await request('/git/open', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + nativeBearer, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ repository, root: 'tokens' }),
+  });
+  assert.equal(bearerOpen.status, 200);
+
+  const post = (route: 'open' | 'propose', data: object, from = origin) => request('/git/' + route, {
     method: 'POST', headers: {
-      'Cf-Access-Jwt-Assertion': assertion, Cookie: sessionCookie?.split(';')[0] ?? '', Origin: from, 'Content-Type': 'application/json',
+      Cookie: sessionCookie?.split(';')[0] ?? '', Origin: from, 'Content-Type': 'application/json',
     },
     body: JSON.stringify(data),
   });
-  assert.equal((await post('open', { repository }, other)).status, 401);
-  assert.equal((await post('open', { repository }, access, 'https://elsewhere.test')).status, 403);
-  assert.equal((await post('open', { repository: 'other/secret' })).status, 404);
-  const snapshot = await post('open', { repository });
+  assert.equal((await post('open', { repository, root: 'tokens' }, 'https://elsewhere.test')).status, 403);
+  const rootOpen = await post('open', { repository, root: '' });
+  assert.equal(rootOpen.status, 200);
+  assert.deepEqual(await rootOpen.json(), { repository, revision: base, root: '', files: [{ path: 'root.tokens.json', text: before }] });
+  const snapshot = await post('open', { repository, root: 'tokens' });
   assert.equal(snapshot.status, 200);
   assert.deepEqual(await snapshot.json(), { repository, revision: base, root: 'tokens', files: [{ path, text: before }] });
   extraTokenFiles = 27;
-  const expanded = await post('open', { repository });
+  const expanded = await post('open', { repository, root: 'tokens' });
   assert.equal(expanded.status, 200);
   const expandedBody: unknown = await expanded.json();
   assert(isRecord(expandedBody) && isUnknownArray(expandedBody['files']));
   assert.equal(expandedBody['files'].length, 28);
   extraTokenFiles = 40;
-  assert.equal((await post('open', { repository })).status, 422);
+  assert.equal((await post('open', { repository, root: 'tokens' })).status, 422);
   extraTokenFiles = 0;
 
-  const proposal = { repository, revision: base, changes: [{ path, before, after }] };
+  const proposal = { repository, root: 'tokens', revision: base, changes: [{ path, before, after }] };
   latest = changedBase;
   const stale = await post('propose', proposal);
   assert.equal(stale.status, 409);

@@ -241,6 +241,30 @@ async function pull(next: FigmaBundle, choices?: readonly PullChoice[], expected
     post({ type: 'pulled', revision: next.revision, count: next.variables.length, unchanged: true }, { origin: '*' });
     return;
   }
+  let adoptedCollection: VariableCollection | undefined;
+  if (!existing && !bundle) {
+    const byName = new Map<string, Variable[]>();
+    for (const variable of all) {
+      const list = byName.get(variable.name) ?? [];
+      list.push(variable);
+      byName.set(variable.name, list);
+    }
+    const matched = next.variables.flatMap(row => {
+      const candidates = byName.get(row.name);
+      const first = candidates?.length === 1 ? candidates[0] : undefined;
+      return first ? [{ row, variable: first }] : [];
+    });
+    const collectionIds = new Set(matched.map(entry => entry.variable.variableCollectionId));
+    if (matched.length > 0 && collectionIds.size === 1 && matched.every(({ row, variable }) => variable.resolvedType === row.type)) {
+      const candidateId = [...collectionIds][0];
+      const allCollections = await figma.variables.getLocalVariableCollectionsAsync();
+      const candidate = allCollections.find(item => item.id === candidateId);
+      if (candidate && candidate.modes.length === 1) {
+        adoptedCollection = candidate;
+        for (const { row, variable } of matched) rows.set(row.path, variable);
+      }
+    }
+  }
   const allNames = new Map(all.map(variable => [variable.name, variable.id]));
   for (const row of next.variables) {
     const previous = rows.get(row.path);
@@ -249,12 +273,13 @@ async function pull(next: FigmaBundle, choices?: readonly PullChoice[], expected
     if (namedId && namedId !== previous?.id) throw new Error('A variable already uses the source name: ' + row.name);
   }
   writeStored(figma.root, 'foundry-operation-head', { next, beforeRevision: bundle?.revision ?? '', local: storedValues(local), desired: storedValues(desired), ...(receipt ? { receipt } : {}) });
-  const collection = existing ?? figma.variables.createVariableCollection(next.name + ' · Tokens');
+  const collection = existing ?? adoptedCollection ?? figma.variables.createVariableCollection(next.name + ' · Tokens');
   collection.setPluginData(collectionOwner, '1');
   collection.name = next.name + ' · Tokens';
   const mode = collection.defaultModeId;
-  if (!existing) collection.renameMode(mode, 'Source');
+  if (!existing && !adoptedCollection) collection.renameMode(mode, 'Source');
   const previous = new Map(bundle?.variables.map(row => [row.path, row]) ?? []);
+  const totalSteps = next.variables.length * 2;
   const createBatch = async (batch: VariableRow[], offset: number) => {
   for (const row of batch) {
     const previousVariable = rows.get(row.path);
@@ -274,14 +299,16 @@ async function pull(next: FigmaBundle, choices?: readonly PullChoice[], expected
     variable.hiddenFromPublishing = !isCuratedFigmaVariable(row.path);
     rows.set(row.path, variable);
   }
-  post({ type: 'progress', message: 'Preparing variables: ' + Math.min(offset + batch.length, next.variables.length) + ' / ' + next.variables.length }, { origin: '*' });
+  const prepared = Math.min(offset + batch.length, next.variables.length);
+  post({ type: 'progress', message: `Preparing variables: ${prepared} / ${next.variables.length}`, done: prepared, total: totalSteps }, { origin: '*' });
   await new Promise<void>(resolve => { setTimeout(resolve, 0); });
   };
   const batches = Array.from({ length: Math.ceil(next.variables.length / 100) }, (_, index) => ({ rows: next.variables.slice(index * 100, index * 100 + 100), offset: index * 100 }));
   await batches.reduce(async (previousBatch, batch) => { await previousBatch; await createBatch(batch.rows, batch.offset); }, Promise.resolve());
   const current = localValues(rows, mode, journal ? next : undefined);
   if ([...local].some(([path, value]) => !sameLocalValue(current.get(path), value))) throw new Error('Figma values changed during the pull. Pull again to review the current values.');
-  for (const row of next.variables) {
+  const applyBatch = async (batch: VariableRow[], offset: number) => {
+  for (const row of batch) {
     const variable = rows.get(row.path);
     if (!variable) throw new Error('Variable missing: ' + row.path);
     const value = desired.get(row.path);
@@ -297,6 +324,11 @@ async function pull(next: FigmaBundle, choices?: readonly PullChoice[], expected
     variable.hiddenFromPublishing = !isCuratedFigmaVariable(row.path);
     if (variable.getPluginData(initialOwner)) variable.setPluginData(initialOwner, '');
   }
+  const applied = Math.min(offset + batch.length, next.variables.length);
+  post({ type: 'progress', message: `Applying values: ${applied} / ${next.variables.length}`, done: next.variables.length + applied, total: totalSteps }, { origin: '*' });
+  await new Promise<void>(resolve => { setTimeout(resolve, 0); });
+  };
+  await batches.reduce(async (previousBatch, batch) => { await previousBatch; await applyBatch(batch.rows, batch.offset); }, Promise.resolve());
   for (const [path, variable] of rows) {
     if (incoming.has(path)) continue;
     variable.description = 'Removed from source. Kept to preserve existing component bindings.\n' + variable.description;
@@ -367,7 +399,7 @@ async function handle(message: { type?: string; bundle?: FigmaBundle; path?: str
     return;
   }
   if (message.type === 'open-workspace' && message.id && /^[a-f0-9]{64}$/u.test(message.id)) {
-    const targetOrigin = typeof message.origin === 'string' && isAllowedFoundryOrigin(message.origin) ? message.origin : 'https://sevan.tokenfoundry.lindstruct.com';
+    const targetOrigin = typeof message.origin === 'string' && isAllowedFoundryOrigin(message.origin) ? message.origin : 'https://foundry.lindstruct.com';
     figma.openExternal(targetOrigin + '/?workspace=' + message.id);
     return;
   }
