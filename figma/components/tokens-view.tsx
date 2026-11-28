@@ -675,6 +675,10 @@ export function TokensView({
           headline={selected.path}
           supporting={selected.description || undefined}
         >
+          {(selected.files?.length ?? 0) > 1 && <div className="copy-small tone-supporting">
+            <p>Updates all source definitions:</p>
+            <ul className="plugin-plain-list">{selected.files?.map(file => <li key={file}>{file}</li>)}</ul>
+          </div>}
           {currentPreview && (
             <div className="plugin-edit-summary">
               <p className="copy-small tone-supporting token-value-summary">

@@ -74,14 +74,14 @@ test('browser navigation and Back/Forward move cleanly between Foundry views wit
   expect(new URL(page.url()).pathname).toBe('/workspace');
 });
 
-test('Changes labels patch exports honestly and discards draft changes back to baseline', async ({ page }) => {
+test('Changes offers a complete project download and discards draft changes back to baseline', async ({ page }) => {
   await page.goto('/');
   await editSource(page, 8, 12);
   await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Changes', exact: true }).click();
 
   const changesMain = page.getByRole('main', { name: 'Changes', exact: true });
-  await expect(changesMain).toContainText('No repository or folder is connected.');
-  await expect(changesMain.getByRole('button', { name: 'Review and export patch', exact: true })).toBeEnabled();
+  await expect(changesMain).toContainText('Download the complete project');
+  await expect(changesMain.getByRole('button', { name: 'Review and download', exact: true })).toBeEnabled();
   await expect(changesMain).toContainText('reference.tokens.json');
 
   await changesMain.getByRole('button', { name: 'Discard changes', exact: true }).click();

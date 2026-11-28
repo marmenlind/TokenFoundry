@@ -54,6 +54,7 @@
     "**/*.cjs"
   ],
   "exclude": [
+    "tmp",
     "figma/code.ts",
     "figma/library-adapter.ts",
     "figma/assets",

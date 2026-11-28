@@ -4,6 +4,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import type { JsonValue } from './json.ts';
 import { parseTokenFile } from './parse-token-file.ts';
 import { formatOptions } from './structure.ts';
+import { isProjectFile, parseProject, projectSources } from './project.ts';
 
 interface Source { readonly path: string; readonly text: string }
 type Value = JsonValue | undefined;
@@ -84,6 +85,14 @@ function patched(text: string, patches: readonly Patch[]) {
 
 /** Merge authored definitions against the pinned repository baseline. */
 export function mergeRepositorySources(baseline: readonly Source[], draftFiles: readonly Source[], repositoryFiles: readonly Source[], choices: readonly RepositoryChoice[] = []): Source[] {
+  const identity = (files: readonly Source[]) => {
+    const manifest = files.find(file => isProjectFile(file.path));
+    return manifest ? parseProject(manifest.text).projectId : undefined;
+  };
+  const localProject = identity(draftFiles), remoteProject = identity(repositoryFiles);
+  if (identity(baseline) && localProject && remoteProject && localProject !== remoteProject) {
+    throw new Error('This location now contains another project. Save your draft to a project file, then open the changed location separately.');
+  }
   const base = new Map(baseline.map(file => [file.path, file.text]));
   const local = new Map(draftFiles.map(file => [file.path, file.text]));
   const remote = new Map(repositoryFiles.map(file => [file.path, file.text]));
@@ -102,6 +111,9 @@ export function mergeRepositorySources(baseline: readonly Source[], draftFiles: 
     return choice.value;
   }
   function merge(file: string, parts: string[], before: Value, draft: Value, repository: Value): Value {
+    // Membership follows the merged source files. It must not turn independent
+    // additions into a conflict over the manifest's derived path array.
+    if (isProjectFile(file) && parts.length === 1 && parts[0] === 'files') return repository;
     if (equal(draft, before)) return repository;
     if (equal(repository, before) || equal(draft, repository)) return draft;
     if ((isJsonObject(before) || before === undefined) && isJsonObject(draft) && isJsonObject(repository) && parts.at(-1) !== '$value') {
@@ -156,5 +168,6 @@ export function mergeRepositorySources(baseline: readonly Source[], draftFiles: 
   }
   if (choices.some(choice => !conflicts.some(conflict => conflict.id === choice.id))) throw new RepositoryReviewChanged(conflicts);
   if (unresolved) throw new RepositoryConflicts(conflicts);
-  return files;
+  const manifest = files.find(file => isProjectFile(file.path));
+  return manifest ? projectSources(parseProject(manifest.text).name, files) : files;
 }

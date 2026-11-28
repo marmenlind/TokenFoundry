@@ -22,9 +22,9 @@ export function githubStatus({ enabled, online, session, error, repository, dirt
   const sync = !repository ? light('pending', 'Choose a repository') :
     operation?.phase === 'failed' ? light('bad', 'Save failed. Try again.') :
       operation ? light('pending', operation.phase === 'saving' ? 'Saving changes…' : 'Checking for repository changes…') :
-        stale ? light('bad', 'Review the latest repository changes') :
-          interrupted ? light('bad', 'Resume the unfinished save') :
-            dirty ? light('bad', 'Changes waiting to be saved') :
+        stale ? light('pending', 'Review the latest repository changes') :
+          interrupted ? light('pending', 'Resume the unfinished save') :
+            dirty ? light('pending', 'Changes waiting to be saved') :
               light('good', repository.pullRequest ? 'All changes saved to the merge request' : 'No changes since opening the repository');
   return { connection, sync };
 }
@@ -36,13 +36,13 @@ export function figmaStatus(view: WorkspaceView | undefined, phase: WorkspaceCli
   const count = connections.length;
   const paired = `${count} paired ${count === 1 ? 'device' : 'devices'}`;
   if (!online || phase === 'offline') return { connection: light('pending', "Can't check while offline"), sync: light('pending', "Can't check while offline") };
-  const connection = light(count ? 'good' : 'bad', count ? paired : 'Reconnect to sync');
+  const connection = light(count ? 'good' : view.documents.length ? 'bad' : 'pending', count ? paired : 'Not connected');
   const current = connections.filter(device => device.acknowledged && device.baseline === view.draft.revision).length;
-  const sync = view.incoming.length ? light('bad', 'Changes need review') :
-    phase === 'conflict' || phase === 'invalid' ? light('bad', 'Review workspace changes to sync') :
+  const sync = view.incoming.length ? light('pending', 'Changes need review') :
+    phase === 'conflict' || phase === 'invalid' ? light('pending', 'Review workspace changes to sync') :
       !count ? light('pending', 'No paired devices') :
         phase === 'saving' || phase === 'updates' ? light('pending', 'Waiting for workspace updates') :
           current === count ? light('good', count === 1 ? 'Up to date' : 'Up to date on all devices') :
-            light('bad', current ? `${current} of ${count} devices up to date` : 'Waiting for updates');
+            light('pending', current ? `${current} of ${count} devices up to date` : 'Waiting for updates');
   return { connection, sync };
 }

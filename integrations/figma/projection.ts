@@ -55,7 +55,9 @@ export async function figmaBundle(workspace: Workspace): Promise<FigmaBundle> {
     names.add(name);
     const alias = typeof token.value === 'string' ? /^\{([^{}]+)\}$/u.exec(token.value)?.[1] : undefined;
     const direct = token.node.$ref === undefined && !token.inheritedFrom && !token.overrides;
-    variables.push({ path, name, file: token.file, description: token.node.$description ?? '', sourceType: token.type ?? '',
+    const origins = (workspace.graph.definitions.get(path) ?? [token]).map(definition => definition.file);
+    variables.push({ path, name, file: token.file, ...(origins.length > 1 ? { files: origins } : {}),
+      description: token.node.$description ?? '', sourceType: token.type ?? '',
       before: token.value, ...projected, ...(alias ? { alias } : {}), editable: direct });
   }
   const byPath = new Map(variables.map(row => [row.path, row]));

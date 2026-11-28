@@ -3,8 +3,12 @@ import { compileResolver, isResolverFile } from '../../lib/resolver.ts';
 import type { JsonObject } from '../../lib/json.ts';
 import type { TokenFile } from '../../lib/token-types.ts';
 import { openWorkspaceInWorker } from './workspace-review.ts';
-import { openWorkspace, workspaceChanges } from '../../lib/workspace.ts';
+import { openWorkspace, portableWorkspace, workspaceChanges } from '../../lib/workspace.ts';
+import { projectFile, parseProject, readProject } from '../../lib/project.ts';
 import type { Workspace } from '../../lib/workspace.ts';
+import { mergeRepositorySources } from '../../lib/repository-merge.ts';
+import type { RepositoryChoice } from '../../lib/repository-merge.ts';
+import { projectSources } from '../../lib/project.ts';
 
 type WritableDirectory = FileSystemDirectoryHandle & {
   requestPermission(options: { mode: 'readwrite' }): Promise<PermissionState>;
@@ -34,7 +38,7 @@ async function listFiles(folder: FileSystemDirectoryHandle) {
       const path = prefix + name;
       if (entry.kind === 'directory') {
         if (!ignoredDirectories.has(name)) await visit(entry, path + '/');
-      } else if (isFolderCandidate(name)) files.set(path, entry);
+      } else files.set(path, entry);
     }
   }
   await visit(folder, '');
@@ -59,6 +63,13 @@ function tokenGroup(node: JsonObject): boolean | undefined {
 }
 
 export function folderTokenSources(sources: readonly { path: string; text: string }[]) {
+  const manifest = sources.find(file => file.path === projectFile);
+  if (manifest) {
+    const project = parseProject(manifest.text);
+    const selected = sources.filter(file => file.path === projectFile || project.files.includes(file.path));
+    readProject(selected);
+    return selected;
+  }
   const parsed = sources.flatMap(({ path, text }): TokenFile[] => {
     try {
       const tree = parseJson(text.replace(/^\uFEFF/u, ''));
@@ -87,7 +98,10 @@ export function decodeFolderCandidate(path: string, bytes: ArrayBuffer) {
 }
 
 async function readFolderSources(handles: ReadonlyMap<string, FileSystemFileHandle>) {
-  const sources = await Promise.all([...handles].toSorted(([a], [b]) => a.localeCompare(b)).map(async ([path, handle]) => {
+  const manifest = handles.get(projectFile);
+  const declared = manifest ? parseProject(await readFile(manifest, projectFile)).files : undefined;
+  const sources = await Promise.all([...handles].filter(([path]) => declared ? path === projectFile || declared.includes(path) : isFolderCandidate(path))
+    .toSorted(([a], [b]) => a.localeCompare(b)).map(async ([path, handle]) => {
     const text = decodeFolderCandidate(path, await (await handle.getFile()).arrayBuffer());
     return text === undefined ? [] : [{ path, text }];
   }));
@@ -106,10 +120,12 @@ export async function openLocalFolder(folder: WritableDirectory) {
   const handles = await listFiles(folder);
   const selected = folderTokenSources(await readFolderSources(handles));
   if (!selected.length) throw new Error(emptyFolder);
-  const workspace = selected.reduce((sum, file) => sum + file.text.length, 0) >= 64_000 ?
+  const opened = selected.reduce((sum, file) => sum + file.text.length, 0) >= 64_000 ?
     await openWorkspaceInWorker(folder.name, selected) : openWorkspace(folder.name, selected);
+  const workspace = portableWorkspace({ ...opened, name: readProject(selected)?.name ?? folder.name });
 
   const reserved = new Map<string, string>();
+  let interruptedWrite = false;
   async function parentHandle(path: string, create: boolean) {
     const parts = path.split('/');
     const name = requireValue(parts.pop(), 'file name');
@@ -127,7 +143,7 @@ export async function openLocalFolder(folder: WritableDirectory) {
     const changes = new Map(workspaceChanges(next).map(change => [change.path, change]));
     const paths = new Set([...next.baseline.map(({ path }) => path), ...changes.keys()]);
     const additions = new Map([...current].filter(([path]) => !paths.has(path)));
-    if ([...additions.keys()].some(isNamedSource) || folderTokenSources(await readFolderSources(additions)).length) {
+    if (!current.has(projectFile) && ([...additions.keys()].some(isNamedSource) || folderTokenSources(await readFolderSources(additions)).length)) {
       throw new Error('The set of token files changed on disk. Download the patch or reopen the folder to review the current files.');
     }
     const checked = await Promise.all([...paths].map(async path => {
@@ -190,16 +206,34 @@ export async function openLocalFolder(folder: WritableDirectory) {
         committing = true;
         await directory.removeEntry(name);
       });
+      const verified = folderTokenSources(await readFolderSources(await listFiles(folder)));
+      if (verified.length !== next.files.length || next.files.some(file => verified.find(source => source.path === file.path)?.text !== file.text)) {
+        throw new Error('The folder changed while saving. Refresh it before saving again.');
+      }
       reserved.clear();
+      interruptedWrite = false;
     } catch (failure) {
       await Promise.allSettled([...streams.values()].map(stream => stream.abort()));
       if (!committing) throw failure;
+      interruptedWrite = true;
       throw new Error('Saving stopped partway through. Retry this review to finish saving files that still match. ' +
         errorMessage(failure), { cause: failure });
     }
   }
 
-  return { workspace, save };
+  async function refresh(next: Workspace, choices: readonly RepositoryChoice[] = []) {
+    // A partially written manifest may list files not written yet. Resume the
+    // reviewed write through save's per-file preflight instead of interpreting
+    // our own partial output as a new external project snapshot.
+    if (interruptedWrite) return next;
+    const observed = folderTokenSources(await readFolderSources(await listFiles(folder)));
+    const merged = mergeRepositorySources(next.baseline, next.files, observed, choices);
+    const name = readProject(merged)?.name ?? next.name;
+    const sources = merged.some(file => file.path === projectFile) ? projectSources(name, merged) : merged;
+    return { ...openWorkspace(name, sources), baseline: observed };
+  }
+
+  return { workspace, save, refresh };
 }
 
 function changedOnDisk(path: string): Error {

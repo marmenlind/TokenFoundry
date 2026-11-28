@@ -78,6 +78,9 @@ export function inspectDocument(tree: JsonObject) {
 export function inspectDocuments(files: readonly TokenFile[]) {
   const tokens = new Map<string, TokenEntry>();
   const fileTokens = new Map<string, Map<string, TokenEntry>>();
+  const sourceDefinitions = new Map<string, TokenEntry[]>();
+  const equivalentDefinitions = new Set<string>();
+  const entryPaths = new Map<TokenEntry, string>();
   const explicitValues = new WeakMap<TokenEntry, JsonValue>();
   const explicitIssues = new WeakMap<TokenEntry, string>();
   const groups = new Map<string, Group>([['', emptyGroup()]]);
@@ -135,13 +138,14 @@ export function inspectDocuments(files: readonly TokenFile[]) {
       const definitions = fileTokens.get(file) ?? new Map<string, TokenEntry>();
       definitions.set(path, definition);
       fileTokens.set(file, definitions);
-      if (visible && (groups.has(path) || tokens.has(path))) {
+      entryPaths.set(definition, path);
+      if (visible && groups.has(path)) {
         const existing = tokens.get(path)?.file ?? groups.get(path)?.files.keys().next().value;
         conflicts.add(path);
         report('', 'Conflicting definition also exists in ' + existing + '.', { kind: 'group', path: parentPath(path) });
         return false;
       }
-      if (visible) tokens.set(path, definition);
+      if (visible && !tokens.has(path)) tokens.set(path, definition);
       return visible;
     }
     const hiddenGroup = visible && tokens.has(path);
@@ -205,13 +209,14 @@ export function inspectDocuments(files: readonly TokenFile[]) {
   }
 
   function reference(owner: string, source: TokenEntry, path: string, field: readonly string[], properties: readonly string[]): JsonValue {
-    const token = tokens.get(path);
+    const token = fileTokens.get(source.file)?.get(path) ?? tokens.get(path);
     const text = '{' + path + '}';
     track(owner, source, { field, text, target: path, file: token?.file ?? '', parts: [...path.split('.'), '$value'] });
     const root = path + '.$root';
     if (!tokens.has(path) && tokens.has(root)) throw new Error('Reference points to a group. Use {' + root + '} to reference its root token.');
     if (tokens.get(owner) === source && !conflicts.has(owner)) recordReference(owner, path);
-    return properties.length ? readField(path, properties).value : resolve(path);
+    const exact = fileTokens.get(source.file)?.get(path);
+    return properties.length ? readField(path, properties, exact).value : resolve(path, exact);
   }
 
   const activeFields = new Set<string>();
@@ -236,7 +241,7 @@ export function inspectDocuments(files: readonly TokenFile[]) {
           if (isReference(value)) {
             const aliasPath = value.slice(1, -1);
             const aliasValue = reference(path, token, aliasPath, authoredField, remaining);
-            return { value: aliasValue, type: tokenFieldType(token.type ?? tokens.get(aliasPath)?.type, properties) };
+            return { value: aliasValue, type: tokenFieldType(token.type ?? fileTokens.get(token.file)?.get(aliasPath)?.type ?? tokens.get(aliasPath)?.type, properties) };
           }
           if (isObject(value)) {
             const pointed = pointer(value['$ref'], path, token, authoredField, remaining);
@@ -332,7 +337,7 @@ export function inspectDocuments(files: readonly TokenFile[]) {
     }
     const token = exact ?? tokens.get(path);
     if (!token) throw new Error('Reference target is missing: ' + path);
-    const indexed = tokens.get(path) === token && !conflicts.has(path);
+    const indexed = exact === undefined && tokens.get(path) === token && !conflicts.has(path);
     const cached = indexed ? resolved.get(path) : explicitValues.get(token);
     if (cached !== undefined) return cached;
     const issue = indexed ? issues.get(path) : explicitIssues.get(token);
@@ -345,15 +350,23 @@ export function inspectDocuments(files: readonly TokenFile[]) {
       const field = [Object.hasOwn(token.authoredNode, '$value') ? '$value' : '$ref'];
       const pointed = isObject(token.value) && Object.hasOwn(token.value, '$ref') ? pointer(token.value['$ref'], path, token, field) : undefined;
       const result = pointed ? setLinkValue(path, token, field, pointed.value) : resolveValue(token.value, path, token, ['$value'], fields);
-      const candidateType = link ? tokens.get(link)?.type : pointed?.type;
+      const candidateType = link ? (fileTokens.get(token.file)?.get(link) ?? tokens.get(link))?.type : pointed?.type;
       const targetType = dtcgTypes.some(type => type === candidateType) ? candidateType : undefined;
       if (targetType) token.referenceType = targetType;
       if (token.node.$type && targetType && token.node.$type !== targetType) {
         throw new Error('Expected a ' + token.node.$type + ' reference, found ' + targetType + '.');
       }
       if (!token.node.$type && targetType) token.type = targetType;
+      if (indexed) for (const other of sourceDefinitions.get(path) ?? []) {
+        if (other === token) continue;
+        const otherValue = resolve(path, other);
+        if (!sameDefinition(token, other) || !sameJSON(result, otherValue)) {
+          throw new Error('Conflicting source definitions for ' + path + ': ' + (sourceDefinitions.get(path) ?? []).map(entry => entry.file).join(', ') + '.');
+        }
+      }
       if (indexed) resolved.set(path, result);
       else explicitValues.set(token, result);
+      if (indexed && (sourceDefinitions.get(path)?.length ?? 0) > 1) equivalentDefinitions.add(path);
       return result;
     } catch (error) {
       if (indexed) {
@@ -364,6 +377,41 @@ export function inspectDocuments(files: readonly TokenFile[]) {
     } finally {
       active.delete(token);
     }
+  }
+
+  function comparableDefinition(token: TokenEntry, node: JsonObject): JsonValue {
+    const edges = scopedLinks.get(token.file)?.get(entryPaths.get(token) ?? '');
+    function walk(value: JsonValue | undefined, parts: readonly string[]): JsonValue | undefined {
+      if (edges?.has(JSON.stringify(parts))) {
+        if (typeof value === 'string' && isReference(value)) return '{__reference__}';
+        if (isObject(value) && typeof value['$ref'] === 'string') value = { ...value, $ref: '__reference__' };
+      }
+      if (parts.length === 1 && parts[0] === '$ref' && edges?.has('["$value"]')) return '__reference__';
+      if (Array.isArray(value)) return value.map((item, index) => requireValue(walk(item, [...parts, String(index)]), 'definition field'));
+      if (isObject(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, walk(item, [...parts, key])]));
+      return value;
+    }
+    return requireValue(walk(node, []), 'token definition');
+  }
+
+  function sameDefinition(left: TokenEntry, right: TokenEntry, seen = new Map<TokenEntry, Set<TokenEntry>>()): boolean {
+    if (left === right || seen.get(left)?.has(right)) return true;
+    if (left.type !== right.type || left.deprecated !== right.deprecated ||
+      !sameJSON(comparableDefinition(left, left.authoredNode), comparableDefinition(right, right.authoredNode)) ||
+      !sameJSON(comparableDefinition(left, left.node), comparableDefinition(right, right.node))) return false;
+    const peers = seen.get(left) ?? new Set<TokenEntry>(); peers.add(right); seen.set(left, peers);
+    const leftEdges = scopedLinks.get(left.file)?.get(entryPaths.get(left) ?? '');
+    const rightEdges = scopedLinks.get(right.file)?.get(entryPaths.get(right) ?? '');
+    if ((leftEdges?.size ?? 0) !== (rightEdges?.size ?? 0)) return false;
+    for (const [field, edge] of leftEdges ?? []) {
+      const other = rightEdges?.get(field);
+      if (!other || !sameJSON([...edge.parts], [...other.parts])) return false;
+      const target = edge.target === undefined ? undefined : fileTokens.get(edge.file)?.get(edge.target);
+      const otherTarget = other.target === undefined ? undefined : fileTokens.get(other.file)?.get(other.target);
+      if (target && otherTarget) { if (!sameDefinition(target, otherTarget, seen)) return false; }
+      else if (target || otherTarget || !sameJSON(edge.value, other.value)) return false;
+    }
+    return true;
   }
 
   function resolveValue(value: JsonValue, owner: string, source: TokenEntry, field: readonly string[],
@@ -408,9 +456,23 @@ export function inspectDocuments(files: readonly TokenFile[]) {
   }
 
   for (const root of roots) collect(root, '', undefined, root.source.file);
+  for (const source of fileTokens.values()) for (const [path, token] of source) {
+    const entries = sourceDefinitions.get(path) ?? [];
+    entries.push(token); sourceDefinitions.set(path, entries);
+  }
+  for (const [path, entries] of sourceDefinitions) {
+    entries.sort((left, right) => left.file < right.file ? -1 : left.file > right.file ? 1 : 0);
+    const first = entries[0];
+    if (first && tokens.has(path)) tokens.set(path, first);
+  }
   indexGroup('');
   for (const path of tokens.keys()) {
     try { resolve(path); } catch { /* Diagnostics are available for each row. */ }
+    if ((sourceDefinitions.get(path)?.length ?? 0) > 1 && issues.get(path)?.startsWith('Conflicting source definitions')) {
+      for (const source of sourceDefinitions.get(path)?.slice(1) ?? []) documentDiagnostics.push({
+        file: source.file, path, field: '', severity: 'error', target: { kind: 'token', path }, message: issues.get(path) ?? '',
+      });
+    }
   }
   const validation = new Map<string, readonly string[]>();
   for (const [path, token] of tokens) {
@@ -446,7 +508,17 @@ export function inspectDocuments(files: readonly TokenFile[]) {
     const issuesForToken = [...new Set([...ownIssues, ...inheritedIssues])];
     if (issuesForToken.length) validation.set(path, issuesForToken);
   }
-  return { tokens, rows, groups, resolved, links, scopedLinks, dependencies, usedBy, issues, referenceIssues, partialFields, validation, documentDiagnostics };
+  return { tokens, definitions: sourceDefinitions, equivalentDefinitions, sourceTokens: fileTokens, rows, groups, resolved, links, scopedLinks, dependencies, usedBy, issues, referenceIssues, partialFields, validation, documentDiagnostics };
+}
+
+function sameJSON(left: JsonValue | undefined, right: JsonValue | undefined): boolean {
+  if (left === right) return true;
+  if (Array.isArray(left) && Array.isArray(right)) return left.length === right.length && left.every((value, index) => sameJSON(value, right[index]));
+  if (isObject(left) && isObject(right)) {
+    const keys = Object.keys(left);
+    return keys.length === Object.keys(right).length && keys.every(key => Object.hasOwn(right, key) && sameJSON(left[key], right[key]));
+  }
+  return false;
 }
 
 export function changeDocument(tree: JsonObject, { path, node, create, inheritType }: TokenChange) {
@@ -484,11 +556,13 @@ export function fieldDependsOn(graph: DocumentGraph, path: string, field: readon
   const start = graph.tokens.get(path);
   const targetToken = graph.tokens.get(dependency);
   if (!start || !targetToken) return false;
-  const pending = [{ file: start.file, path, field: ['$value', ...field] }];
+  const pending = (graph.equivalentDefinitions.has(path) ? graph.definitions.get(path) ?? [start] : [start])
+    .map(token => ({ file: token.file, path, field: ['$value', ...field] }));
+  const targetFiles = new Set((graph.equivalentDefinitions.has(dependency) ? graph.definitions.get(dependency) ?? [targetToken] : [targetToken]).map(token => token.file));
   const seen = new Set<string>();
   const scope = ['$value', ...dependencyField];
   for (const entry of pending) {
-    if (entry.file === targetToken.file && entry.path === dependency &&
+    if (targetFiles.has(entry.file) && entry.path === dependency &&
       (isPrefix(scope, entry.field) || isPrefix(entry.field, scope))) return true;
     const key = JSON.stringify(entry);
     if (seen.has(key)) continue;
@@ -544,7 +618,8 @@ export function referenceConsumers(graph: DocumentGraph, path: string) {
   if (!start) return { direct, downstream };
 
   const incoming = incomingLinks(graph.scopedLinks);
-  const queue: { file: string; path: string; field: readonly string[] }[] = [{ file: start.file, path, field: [] }];
+  const queue: { file: string; path: string; field: readonly string[] }[] =
+    (graph.equivalentDefinitions.has(path) ? graph.definitions.get(path) ?? [start] : [start]).map(token => ({ file: token.file, path, field: [] }));
   const visited = new Set<string>();
   for (const change of queue) {
     const consumers = incoming.get(change.file)?.get(change.path);

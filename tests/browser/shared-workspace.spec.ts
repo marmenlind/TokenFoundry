@@ -37,7 +37,7 @@ test('concurrent reference interactions retain the local draft, explain the inva
   await expect(page.locator('.workspace-save-state')).toHaveText('Draft needs attention');
   await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Changes', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Combined changes need attention' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Review and export patch', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Review and download', exact: true })).toBeDisabled();
   const retained: unknown = await (await request.get('/git/workspaces/' + view.id)).json();
   expect(isWorkspaceView(retained) && retained.draft.files).toEqual(aliasSources(false, 12));
   await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Tokens', exact: true }).click();
@@ -633,7 +633,7 @@ test('recovery notification dismisses and does not repeat for each autosave', as
   await page.reload(); await page.getByRole('dialog', { name: 'Recover local work', exact: true }).getByRole('button', { name: 'Resume', exact: true }).click();
   await editSource(page, 14, 16);
   await expect.poll(async () => (await recoveryCopies(page))[0]?.files.some(file => file.text.includes('"value": 16'))).toBe(true);
-  await expect(page.locator('.workspace-save-state')).toHaveText('Saved locally'); await expect(bar).toBeHidden();
+  await expect(page.locator('.workspace-save-state')).toHaveText('Browser copy only'); await expect(bar).toBeHidden();
 });
 
 test('unchanged responses do not create a render and network feedback loop', async ({ page }) => {

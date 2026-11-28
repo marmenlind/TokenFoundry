@@ -3,7 +3,7 @@ import { extname, join } from 'node:path';
 import { Scanner } from '@tailwindcss/oxide';
 import { __unstable__loadDesignSystem } from 'tailwindcss';
 
-const generated = new Set(['.git', 'dist', 'node_modules', '.wrangler', 'test-results', 'figma/dist', 'sources/originals']);
+const generated = new Set(['.git', 'dist', 'node_modules', '.wrangler', 'test-results', 'tmp', 'figma/dist', 'sources/originals']);
 const code = /\.(?:[cm]?[jt]s|[jt]sx|astro)$/u;
 const suppressed = /(?:\/\/|\/\*|<!--)\s*(?:(?:oxlint|eslint)-disable\b|@ts-(?:ignore|nocheck|expect-error)\b)/u;
 const uiSource = /^(?:(?:editor|integrations|figma)\/.*\.(?:[cm]?[jt]sx?|css)|index\.html)$/u;

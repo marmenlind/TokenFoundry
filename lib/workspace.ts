@@ -16,6 +16,7 @@ import { tokenFieldType, validateTokenValue } from './validate-token.ts';
 import type { TokenChange, TokenFile } from './token-types.ts';
 import { mergeRepositorySources } from './repository-merge.ts';
 import type { RepositoryChoice } from './repository-merge.ts';
+import { isProjectFile, projectFile, projectSources, readProject } from './project.ts';
 
 interface Source { readonly path: string; readonly text: string }
 interface WorkspaceFile extends TokenFile {
@@ -24,7 +25,7 @@ interface WorkspaceFile extends TokenFile {
 }
 
 function inspectFiles(files: readonly WorkspaceFile[]): Workspace['graph'] {
-  const ready = files.filter(file => !file.parseIssue);
+  const ready = files.filter(file => !file.parseIssue && !isProjectFile(file.path));
   const manifests = ready.filter(isResolverFile);
   const contextual = new Set<string>();
   const models = manifests.map(resolver => compileResolver(resolver, ready));
@@ -152,6 +153,7 @@ function valueKey(value: JsonValue | undefined): string | undefined {
 }
 
 export function openWorkspace(name: string, sources: readonly Source[]): Workspace {
+  readProject(sources);
   const paths = new Set<string>();
   const files = sources.map(({ path, text }) => {
     if (/[\\:\r\n]/u.test(path) || path.split('/').some((part) => !part || part === '.' || part === '..') || paths.has(path)) {
@@ -168,6 +170,17 @@ export function openWorkspace(name: string, sources: readonly Source[]): Workspa
   return { name, baseline: files.map(({ path, text }) => ({ path, text })), files, graph: inspectFiles(files) };
 }
 
+export function portableWorkspace(workspace: Workspace, root = ''): Workspace {
+  return { ...openWorkspace(workspace.name, projectSources(workspace.name, workspace.files, root)), baseline: workspace.baseline };
+}
+
+export function discardWorkspaceChanges(workspace: Workspace): Workspace {
+  const manifest = workspace.files.find(file => isProjectFile(file.path));
+  const sources = manifest && !workspace.baseline.some(file => isProjectFile(file.path)) ?
+    projectSources(workspace.name, [...workspace.baseline, manifest]) : workspace.baseline;
+  return { ...openWorkspace(workspace.name, sources), baseline: workspace.baseline };
+}
+
 export function reviewEdit(workspace: Workspace, file: string, change: TokenChange): Review {
   const source = requireValue(workspace.files.find(({ path }) => path === file), 'destination file');
   const { path, create, node } = change;
@@ -179,9 +192,22 @@ export function reviewEdit(workspace: Workspace, file: string, change: TokenChan
   if (!parent?.files.has(file) && !(token?.inheritedFrom && parent?.definitions.has(file))) {
     throw new Error('The destination file does not contain the parent group.');
   }
-  const candidate = token?.inheritedFrom ? overrideToken(source, token, change) : editFile(source, change);
-  const files = workspace.files.map((entry) => entry === source ? candidate : entry);
+  const origins = create ? [] : editableDefinitions(workspace, path);
+  const files = workspace.files.map(entry => {
+    const definition = origins.find(origin => origin.file === entry.path);
+    if (!definition && entry !== source) return entry;
+    const local = { ...change, node: requireObject(rebaseReferences(node, file, entry.path), 'token edit') };
+    return definition?.inheritedFrom ? overrideToken(entry, definition, local) : editFile(entry, local);
+  });
   return reviewFiles(workspace, files, new Set('$value' in node || '$type' in node || change.inheritType ? [path] : []), path);
+}
+
+function editableDefinitions(workspace: Workspace, path: string) {
+  const definitions = workspace.graph.definitions.get(path) ?? [];
+  if (definitions.length > 1 && !workspace.graph.equivalentDefinitions.has(path)) {
+    throw new Error('Choose a source file to edit ' + path + '. ' + workspace.graph.issues.get(path));
+  }
+  return definitions;
 }
 
 export type MetadataChange = Partial<Record<'$description' | '$type' | '$extensions' | '$deprecated' | '$extends' | '$ref', JsonValue | undefined>>;
@@ -537,14 +563,19 @@ export function reviewBulkEdit(workspace: Workspace, selection: readonly string[
         node['$value'] = authoredResolverValue(scope.resolution, scope.review.file, file, node['$value'],
           token.authoredNode['$value'], isJsonObject(original) ? original['$value'] : undefined);
       }
-      const group = changes.get(file) ?? new Map<string, { change: TokenChange; location: readonly string[] }>();
-      const key = scope ? JSON.stringify(location) : path;
-      const existing = group.get(key);
-      if (existing && valueKey(existing.change.node) !== valueKey(node)) {
-        throw new Error('These tokens share a source definition and require different edits. Edit the definition directly.');
+      const origins = scope ? [token] : editableDefinitions(workspace, path);
+      for (const definition of origins) {
+        const destination = scope ? file : definition.file;
+        const local = scope ? node : requireObject(rebaseReferences(node, file, destination), 'token edit');
+        const group = changes.get(destination) ?? new Map<string, { change: TokenChange; location: readonly string[] }>();
+        const key = scope ? JSON.stringify(location) : path;
+        const existing = group.get(key);
+        if (existing && valueKey(existing.change.node) !== valueKey(local)) {
+          throw new Error('These tokens share a source definition and require different edits. Edit the definition directly.');
+        }
+        if (!existing) group.set(key, { change: { path, create: false, node: local }, location });
+        changes.set(destination, group);
       }
-      if (!existing) group.set(key, { change: { path, create: false, node }, location });
-      changes.set(file, group);
       records.push({ path, before, after });
     } catch (failure) {
       errors.push(path + ' · ' + errorMessage(failure));
@@ -558,7 +589,7 @@ export function reviewBulkEdit(workspace: Workspace, selection: readonly string[
     const ast = requireValue(parseTree(file.text), 'source document');
     const formattingOptions = formatOptions(file.text);
     const edits = [...updates.values()].flatMap(({ change, location }) => {
-      if (graph.tokens.get(change.path)?.inheritedFrom) return [];
+      if ((scope ? graph.tokens.get(change.path) : graph.sourceTokens.get(file.path)?.get(change.path))?.inheritedFrom) return [];
       const sourcePath: (string | number)[] = [];
       for (const key of location) {
         const parent = findNodeAtLocation(ast, sourcePath);
@@ -580,7 +611,7 @@ export function reviewBulkEdit(workspace: Workspace, selection: readonly string[
     const text = applyEdits(file.text, edits);
     let source = { ...file, text, tree: parseTokenFile(text, file.path) };
     for (const { change } of updates.values()) {
-      const token = graph.tokens.get(change.path);
+      const token = scope ? graph.tokens.get(change.path) : graph.sourceTokens.get(file.path)?.get(change.path);
       if (token?.inheritedFrom) source = overrideToken(source, token, change);
     }
     return source;
@@ -614,13 +645,15 @@ export function reviewProposal(workspace: Workspace, text: string): Review {
   }
   const sources = new Map(workspace.files.map((file) => [file.path, file]));
   for (const { path, before, after } of changes) {
-    const token = requireValue(workspace.graph.tokens.get(path), 'token ' + path);
-    if (valueKey(token.value) !== valueKey(before)) {
-      throw new Error('Value mismatch for ' + path + '. Check the open token file and the old value in the import.');
+    const primary = requireValue(workspace.graph.tokens.get(path), 'token ' + path);
+    for (const token of editableDefinitions(workspace, path)) {
+      if (valueKey(token.value) !== valueKey(before)) {
+        throw new Error('Value mismatch for ' + path + '. Check the open token file and the old value in the import.');
+      }
+      const source = requireValue(sources.get(token.file), 'token file ' + token.file);
+      const change = { path, create: false, node: { $value: rebaseReferences(after, primary.file, token.file) } };
+      sources.set(token.file, token.inheritedFrom ? overrideToken(source, token, change) : editFile(source, change));
     }
-    const source = requireValue(sources.get(token.file), 'token file ' + token.file);
-    const change = { path, create: false, node: { $value: after } };
-    sources.set(token.file, token.inheritedFrom ? overrideToken(source, token, change) : editFile(source, change));
   }
   const review = reviewFiles(workspace, [...sources.values()], new Set(changes.map(({ path }) => path)), '');
   review.importedValues = changes;
@@ -631,14 +664,44 @@ export function reviewCreateSource(workspace: Workspace, path: string, text: str
   if (workspace.files.some(file => file.path.startsWith(path + '/') || path.startsWith(file.path + '/'))) {
     throw new Error('The destination conflicts with an open source file.');
   }
-  const next = openWorkspace(workspace.name, [...workspace.files, { path, text }]);
+  const sources = [...workspace.files, { path, text }];
+  const next = openWorkspace(workspace.name, sources.some(file => isProjectFile(file.path)) ? projectSources(workspace.name, sources) : sources);
   return reviewAffectedResolvers(workspace, reviewFiles(workspace, next.files, new Set(), '', { rejectNewInvalid: true }));
 }
 
+export function reviewAddSources(workspace: Workspace, input: readonly Source[], choices: ReadonlyMap<string, 'replace' | 'skip' | { path: string }> = new Map()): Review {
+  const sources = new Map(workspace.files.map(file => [file.path, { path: file.path, text: file.text }]));
+  let imported = openWorkspace('Import', input.filter(file => !isProjectFile(file.path))).files;
+  for (const [from, choice] of choices) {
+    if (typeof choice !== 'object') continue;
+    imported = imported.map(file => {
+      const path = file.path === from ? choice.path : file.path;
+      const { text } = rewriteSourcePointers(file, from, choice.path);
+      return { path, text, tree: parseTokenFile(text, path) };
+    });
+  }
+  const renamed = new Map([...choices].flatMap(([from, choice]) => typeof choice === 'object' ? [[choice.path, from] as const] : []));
+  for (const source of imported) {
+    const originalPath = renamed.get(source.path) ?? source.path;
+    const choice = choices.get(originalPath);
+    if (choice === 'skip') continue;
+    const path = source.path;
+    const existing = sources.get(path);
+    if (existing?.text === source.text) continue;
+    if (existing && (choice !== 'replace' || path !== originalPath)) throw new Error('A different file already exists at ' + path + '. Choose Replace, Skip or another path.');
+    sources.set(path, { path, text: source.text });
+  }
+  const files = openWorkspace(workspace.name, projectSources(workspace.name, [...sources.values()])).files;
+  const review = reviewFiles(workspace, files, new Set(), '', { previewValidation: true });
+  review.structure = { title: 'Add token sources', paths: [], files: workspaceChanges({ baseline: workspace.files, files }).length };
+  return reviewAffectedResolvers(workspace, review);
+}
+
 export function reviewSourcePath(workspace: Workspace, from: string, to?: string): Review {
+  if (isProjectFile(from) || to && isProjectFile(to)) throw new Error('The project manifest must stay at ' + projectFile + '.');
   const source = requireValue(workspace.files.find(file => file.path === from), 'source file');
   if (to === from) throw new Error('Enter a different path.');
-  if (!to && workspace.files.length === 1) throw new Error('Create another source file before removing the last one.');
+  if (!to && workspace.files.filter(file => !isProjectFile(file.path)).length === 1) throw new Error('Create another source file before removing the last one.');
   if (to && workspace.files.some(file => file.path === to || file.path.startsWith(to + '/') || to.startsWith(file.path + '/'))) {
     throw new Error('The destination conflicts with an open source file.');
   }
@@ -798,6 +861,11 @@ export function reviewPaste(workspace: Workspace, entries: readonly ClipboardEnt
 
 function reviewStructure(workspace: Workspace, files: readonly WorkspaceFile[], action: string,
   paths: readonly { from: string; to?: string }[], referencesUpdated?: number, relocations: Relocations = []): Review {
+  for (const [path, definitions] of workspace.graph.definitions) {
+    if (definitions.length < 2 || !paths.some(root => pathUnder(root.from, path))) continue;
+    if (action === 'Delete' && definitions.every(token => !nodeAt(files.find(file => file.path === token.file)?.tree ?? {}, path))) continue;
+    throw new Error(path + ' has definitions in multiple files. Open a source file to change its structure.');
+  }
   const single = paths.length === 1 ? paths[0] : undefined;
   const review = reviewFiles(workspace, files, new Set(), single?.to ?? '', { relocations, previewValidation: true });
   const tokens = paths.reduce((total, { from }) => {
@@ -1056,7 +1124,7 @@ export function reviewDelete(workspace: Workspace, paths: readonly string[]): Re
   for (const path of roots) {
     const token = graph.tokens.get(path);
     if (token?.inheritedFrom) throw new Error('Remove the source definition or override the inherited value first.');
-    const files = token ? [token.file] : graph.groups.get(path)?.files.keys();
+    const files = token ? (graph.equivalentDefinitions.has(path) ? graph.definitions.get(path)?.map(origin => origin.file) : [token.file]) : graph.groups.get(path)?.files.keys();
     if (!path || !files) throw new Error('Choose an existing token or group to delete.');
     for (const file of files) {
       const removed = deletions.get(file);
@@ -1196,6 +1264,11 @@ function reviewFiles(workspace: Workspace, files: readonly WorkspaceFile[], edit
     rejectNewInvalid?: boolean; relocations?: Relocations; knownWorkspace?: Workspace; previewValidation?: boolean;
     sourceMove?: { from: string; to: string }; settled?: boolean;
   } = {}): Review {
+  if (files.some(file => isProjectFile(file.path))) {
+    const sources = projectSources(workspace.name, files);
+    files = sources.map(source => files.find(file => file.path === source.path && file.text === source.text) ??
+      { path: source.path, text: source.text, tree: parseTokenFile(source.text, source.path) });
+  }
   const updated = inspectFiles(files);
   const moves = settled ? settledRelocations(workspace, files, updated) : relocations;
   const validationErrors: string[] = [];
@@ -1360,6 +1433,7 @@ export function workspaceTokenChanges(workspace: Pick<Workspace, 'baseline' | 'f
 }
 
 export function revertFileChange(workspace: Workspace, filePath: string): Workspace {
+  if (isProjectFile(filePath) && !workspace.baseline.some(file => file.path === filePath)) throw new Error('Save the project manifest with its source files.');
   const baselineFile = workspace.baseline.find(file => file.path === filePath);
   const currentSources = workspace.files.map(({ path, text }) => ({ path, text }));
   let nextSources: Source[];
@@ -1384,7 +1458,7 @@ export function revertFileChange(workspace: Workspace, filePath: string): Worksp
     if (currentSources.length <= 1) throw new Error('Keep at least one source file in the workspace.');
     nextSources = currentSources.filter(file => file.path !== filePath);
   }
-  return { ...openWorkspace(workspace.name, nextSources), baseline: workspace.baseline };
+  return { ...openWorkspace(workspace.name, nextSources.some(file => isProjectFile(file.path)) ? projectSources(workspace.name, nextSources) : nextSources), baseline: workspace.baseline };
 }
 
 export function revertTokenChange(workspace: Workspace, filePath: string, tokenPath: string): Workspace {
@@ -1420,7 +1494,7 @@ export function revertTokenChange(workspace: Workspace, filePath: string, tokenP
   } else {
     nextSources = [...currentSources, { path: filePath, text: editedText }];
   }
-  return { ...openWorkspace(workspace.name, nextSources), baseline: workspace.baseline };
+  return { ...openWorkspace(workspace.name, nextSources.some(file => isProjectFile(file.path)) ? projectSources(workspace.name, nextSources) : nextSources), baseline: workspace.baseline };
 }
 
 export function diffFile({ path, before, after }: FileChange): string {

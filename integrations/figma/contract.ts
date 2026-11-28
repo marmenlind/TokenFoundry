@@ -10,6 +10,7 @@ export interface VariableRow {
   path: string;
   name: string;
   file: string;
+  files?: string[];
   description: string;
   type: 'COLOR' | 'FLOAT' | 'STRING' | 'BOOLEAN' | 'TIMING' | 'EASING';
   sourceType: string;
@@ -73,6 +74,7 @@ export function matchesVariableType(type: VariableRow['type'], value: unknown): 
 }
 export function isVariableRow(value: unknown): value is VariableRow {
   return isRecord(value) && ['path', 'name', 'file', 'description', 'sourceType'].every(key => typeof value[key] === 'string') &&
+    (value['files'] === undefined || isUnknownArray(value['files']) && value['files'].length > 0 && value['files'].every(file => typeof file === 'string')) &&
     typeof value['type'] === 'string' && ['COLOR', 'FLOAT', 'STRING', 'BOOLEAN', 'TIMING', 'EASING'].includes(value['type']) && isFigmaValue(value['value']) &&
     (value['type'] !== 'TIMING' || typeof value['value'] === 'number' && value['value'] >= 0 && value['sourceType'] === 'duration' && ['ms', 's'].includes(String(value['unit']))) &&
     (value['type'] !== 'EASING' || value['sourceType'] === 'cubicBezier' && isCubicEasing(value['value'])) &&

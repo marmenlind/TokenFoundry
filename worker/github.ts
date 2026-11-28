@@ -7,6 +7,7 @@ import type { TokenFile } from '../lib/token-types.ts';
 import { errorMessage, isRecord, isUnknownArray } from '../lib/json.ts';
 import { reviewRepositorySources } from '../lib/workspace.ts';
 import { fail, limitedText } from './http.ts';
+import { parseProject, projectFile, projectMembers } from '../lib/project.ts';
 
 export const maximumFileBytes = 512 * 1024;
 export const maximumWorkspaceBytes = 2 * 1024 * 1024;
@@ -202,7 +203,20 @@ export class GitHub implements GitProvider {
       files.add(path);
       if (files.size > maximumFiles || size > maximumWorkspaceBytes) fail(422, 'The token workspace exceeds the size limit.');
     }
-    for (const path of candidates.keys()) {
+    const portableManifest = prefix + projectFile;
+    if (candidates.has(portableManifest)) {
+      include(portableManifest);
+      const text = await this.#file(portableManifest, revision);
+      documents.set(portableManifest, text);
+      let declaration;
+      try { declaration = parseProject(text); }
+      catch (failure) { fail(422, errorMessage(failure)); }
+      for (const relative of declaration.files) {
+        const path = prefix + relative;
+        if (!candidates.has(path)) fail(422, 'Project source missing: ' + relative + '.');
+        include(path);
+      }
+    } else for (const path of candidates.keys()) {
       if (tokenFile.test(path) || resolverFile.test(path)) include(path);
     }
     if (!files.size) fail(422, 'The token folder contains no token files or Resolver documents.');
@@ -375,6 +389,14 @@ export class GitHub implements GitProvider {
         catch { return []; }
       });
       const referenced = new Set<string>();
+      const projectText = prospective.get(prefix + projectFile);
+      if (projectText) {
+        try {
+          const declaration = parseProject(projectText);
+          referenced.add(prefix + projectFile);
+          for (const path of declaration.files) referenced.add(prefix + path);
+        } catch (failure) { fail(422, errorMessage(failure)); }
+      }
       for (const file of parsed.filter(isResolverFile)) {
         for (const path of compileResolver(file, parsed).sourceFiles) referenced.add(path);
       }
@@ -397,7 +419,9 @@ export class GitHub implements GitProvider {
     }
     let validation: ReturnType<typeof reviewRepositorySources>;
     try {
-      validation = reviewRepositorySources(repository, sources, [...proposed].map(([path, text]) => ({ path, text })));
+      const members = projectMembers([...proposed].map(([path, text]) => ({ path, text })));
+      if (changes.some(change => change.after !== null && !members.some(file => file.path === change.path))) fail(422, 'List every changed source in the project manifest.');
+      validation = reviewRepositorySources(repository, sources, members);
     } catch (failure) {
       fail(422, errorMessage(failure));
     }

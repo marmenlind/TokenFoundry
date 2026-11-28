@@ -12,6 +12,7 @@ import { openWorkspace } from '../../lib/workspace.ts';
 import { baseChanged, commitOid, isSnapshot, proposalBranch, proposalUnavailable, repositoryName } from './contract.ts';
 import type { RepositorySnapshot } from './contract.ts';
 import { isWorkspaceView } from '../workspace/model.ts';
+import { projectMembers, readProject } from '../../lib/project.ts';
 
 const staleRevision = Symbol('stale revision');
 const unavailableProposal = Symbol('unavailable proposal');
@@ -45,7 +46,7 @@ async function openConnection(repository: string, root = '', branch?: string): P
 export function snapshotConnection(response: RepositorySnapshot): WorkspaceConnection {
   const { repository } = response;
   return {
-    workspace: openWorkspace(repository, response.files),
+    workspace: openWorkspace(readProject(response.files)?.name ?? repository, response.files),
     root: response.root,
     snapshot: response,
     ...(response.branch ? { branch: response.branch } : {}),
@@ -77,7 +78,7 @@ export function snapshotConnection(response: RepositorySnapshot): WorkspaceConne
       }
       if (result['workspace'] !== undefined && !isWorkspaceView(result['workspace'])) throw new Error('The repository result has an invalid shared checkpoint. Retry this reviewed save.');
       return { status: 'submitted', url: url.href, ...(isWorkspaceView(result['workspace']) ? { shared: result['workspace'] } : {}), connection: snapshotConnection({ ...response, revision: result['revision'], branch: result['branch'], pullRequest: url.href,
-        files: [...files].map(([path, text]) => ({ path, text })) }) };
+        files: projectMembers([...files].map(([path, text]) => ({ path, text }))) }) };
     },
   };
 }

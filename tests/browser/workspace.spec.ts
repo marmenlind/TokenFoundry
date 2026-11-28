@@ -194,16 +194,19 @@ test('checks referenced files before writing a reviewed folder edit', async ({ p
   if (!system) throw new Error('Missing system fixture.');
   await writeSystem(system + '\n');
   await save.click();
-  await expect(page.getByText(/system\.json changed on disk/u)).toBeVisible();
+  await expect(page.getByText('Folder changes loaded. Review the updated files before saving.', { exact: true })).toBeVisible();
   const readReference = () => page.evaluate(async () => {
     const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle('fixture');
     return (await (await directory.getFileHandle('reference.json')).getFile()).text();
   });
   expect(await readReference()).toBe(sources.find(({ path }) => path === 'reference.tokens.json')?.text);
-  await writeSystem(system);
   await save.click();
   await expect(page.getByText('Saved to folder.', { exact: true })).toBeVisible();
   expect(await readReference()).toMatch(/"value": 12/u);
+  expect(await page.evaluate(async () => {
+    const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle('fixture');
+    return (await (await directory.getFileHandle('system.json')).getFile()).text();
+  })).toBe(system + '\n');
 });
 
 test('exports an applicable patch from a read-only folder', async ({ page, browserName }, info) => {

@@ -14,7 +14,9 @@ import {
   TextArea,
   TextField,
 } from '@token-catalog/forge-react';
-import { ChevronLeft, ChevronRight, MoreHorizontal, Pencil, Search, Trash2, X } from './icons.tsx';
+import { ChevronLeft, ChevronRight, Download, MoreHorizontal, Pencil, Search, Trash2, X } from './icons.tsx';
+import { download } from './lib/sources.ts';
+import { isProjectFile } from '../lib/project.ts';
 import { CommandMenu } from './command-bar.tsx';
 import { ActionDialog } from './components/ui/dialog.tsx';
 import { Alert, AlertDescription } from './components/ui/alert.tsx';
@@ -52,7 +54,7 @@ function targetSummary(saveMode: WorkspaceSaveMode, repository?: { repository: s
     return `GitHub merge request · ${repository.repository} · ${repository.branch ?? 'new branch on save'}`;
   }
   if (saveMode === 'folder') return 'Local folder · saves directly to disk.';
-  return 'Standalone draft · exports as .patch. Open a GitHub repository below to create merge requests.';
+  return 'Download the complete project from File → Download project to keep an independent editable copy.';
 }
 
 function fileStatus(file: WorkspaceView['documents'][number], revision: string) {
@@ -116,8 +118,9 @@ export function SourceBrowser({ data, disabled, open, action }: {
                 icon={<MoreHorizontal />}
                 disabled={disabled}
                 sections={[
-                  [{ label: 'Rename or move…', icon: <Pencil />, run: () => action({ kind: 'relocate', file: file.path }) }],
-                  [{ label: 'Remove file…', icon: <Trash2 />, destructive: true, disabled: data.files.length < 2, run: () => action({ kind: 'remove', file: file.path }) }],
+                    [{ label: 'Download', icon: <Download />, run: () => download(file.path.split('/').at(-1) ?? file.path, file.text, 'application/json') }],
+                    [{ label: 'Rename or move…', icon: <Pencil />, disabled: isProjectFile(file.path), run: () => action({ kind: 'relocate', file: file.path }) }],
+                    [{ label: 'Remove file…', icon: <Trash2 />, destructive: true, disabled: isProjectFile(file.path) || data.files.filter(source => !isProjectFile(source.path)).length < 2, run: () => action({ kind: 'remove', file: file.path }) }],
                 ]}
               />
             }
@@ -693,7 +696,7 @@ export function WorkspaceList({ current, repository, open, onDelete, framed = fa
             {pendingDelete?.id === entry.id && onDelete ? <Card variant="filled" as="section" className="grid gap-space150">
               <div>
                 <h4 className="copy-body copy-emphasis">{entry.name}{entry.id === current ? ' · Open' : ''}</h4>
-                <p className="copy-small tone-supporting">{(entry.repository ?? 'Standalone draft (patch export)') + (entry.pullRequest ? ' · Linked merge request' : '') + (entry.updated ? ' · Updated ' + new Date(entry.updated).toLocaleString() : '')}</p>
+                <p className="copy-small tone-supporting">{(entry.repository ?? 'Cloud workspace') + (entry.pullRequest ? ' · Linked merge request' : '') + (entry.updated ? ' · Updated ' + new Date(entry.updated).toLocaleString() : '')}</p>
               </div>
               <WorkspaceDeletion deleting={deleting} problem={deleteError} clearProblem={() => setDeleteError('')} cancel={cancelDelete} confirm={() => {
                 if (deleting) return;
@@ -707,7 +710,7 @@ export function WorkspaceList({ current, repository, open, onDelete, framed = fa
               }} />
             </Card> : <ListItemButton
               disabled={busy || loading || deleting || entry.id === current}
-              supporting={(entry.repository ?? 'Standalone draft (patch export)') + (entry.pullRequest ? ' · Linked merge request' : '') + (entry.updated ? ' · Updated ' + new Date(entry.updated).toLocaleString() : '')}
+              supporting={(entry.repository ?? 'Cloud workspace') + (entry.pullRequest ? ' · Linked merge request' : '') + (entry.updated ? ' · Updated ' + new Date(entry.updated).toLocaleString() : '')}
               trailing={openingId === entry.id ? <Loading scale={0.5} label="Opening workspace" /> : undefined}
               actions={onDelete ? (
                 <IconButton
@@ -968,8 +971,8 @@ const changesCopy: Record<WorkspaceSaveMode, { subtitle: (repo?: string) => stri
     button: 'Review and save to folder',
   },
   patch: {
-    subtitle: () => 'No repository or folder is connected. Review draft changes to export a .patch file.',
-    button: 'Review and export patch',
+    subtitle: () => 'Download the complete project to keep an independent editable copy.',
+    button: 'Review and download',
   },
 };
 

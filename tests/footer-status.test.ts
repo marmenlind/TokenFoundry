@@ -11,7 +11,7 @@ const gitInput = { enabled: true, online: true, session: { state: 'connected' as
 await test('GitHub stays unsaved when a draft has only been saved to workspace storage', () => {
   const pending = githubStatus({ ...gitInput, dirty: true });
   assert.equal(pending.connection.state, 'good');
-  assert.equal(pending.sync.state, 'bad');
+  assert.equal(pending.sync.state, 'pending');
   assert.match(pending.sync.label, /waiting to be saved/u);
   assert.equal(githubStatus(gitInput).sync.state, 'good');
 });
@@ -26,8 +26,8 @@ await test('cached repository data cannot make an expired or inaccessible GitHub
 await test('GitHub save, failure, stale revision and interrupted save have their own sync states', () => {
   assert.equal(githubStatus({ ...gitInput, operation: { client: 'client', phase: 'saving' } }).sync.state, 'pending');
   assert.match(githubStatus({ ...gitInput, operation: { client: 'client', phase: 'failed', problem: 'Save rejected' } }).sync.label, /Save failed/u);
-  assert.equal(githubStatus({ ...gitInput, stale: true }).sync.state, 'bad');
-  assert.equal(githubStatus({ ...gitInput, interrupted: true }).sync.state, 'bad');
+  assert.equal(githubStatus({ ...gitInput, stale: true }).sync.state, 'pending');
+  assert.equal(githubStatus({ ...gitInput, interrupted: true }).sync.state, 'pending');
   assert.equal(githubStatus({ ...gitInput, repository: undefined }).sync.state, 'pending');
 });
 
@@ -43,7 +43,7 @@ await test('Figma counts device acknowledgements independently, including multip
   const view = await pairedView();
   const status = figmaStatus(view, 'saved', true, 1000);
   assert.equal(status.connection.state, 'good');
-  assert.equal(status.sync.state, 'bad');
+  assert.equal(status.sync.state, 'pending');
   assert.match(status.sync.label, /1 of 2/u);
   const caughtUp = structuredClone(view);
   for (const file of caughtUp.documents) for (const device of file.connections ?? []) device.baseline = view.draft.revision;

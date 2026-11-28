@@ -17,6 +17,7 @@
     "perf": "error"
   },
   "ignorePatterns": [
+    "tmp/**",
     "figma/dist/**",
     "test-results/**",
     ".wrangler/**",

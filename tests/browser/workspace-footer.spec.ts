@@ -30,8 +30,8 @@ test('changes badge counts authored tokens across files and reverts without coun
   await expect(tableFooter.getByRole('button', { name: 'Clear selection', exact: true })).toHaveCount(0);
   await page.getByRole('checkbox', { name: 'Select row Name for space.small', exact: true }).check();
   await expect(tableFooter).toContainText('1 selected');
-  await expect(page.locator('[data-service=workspace] .workspace-status-light')).toHaveAttribute('data-status', 'bad');
-  await expect(page.locator('[data-service=local] .workspace-status-light')).toHaveAttribute('data-status', 'good');
+  await expect(page.locator('[data-service=workspace]')).toHaveCount(0);
+  await expect(page.locator('[data-service=local] .workspace-status-light')).toHaveAttribute('data-status', 'pending');
 
   await tableFooter.getByRole('button', { name: 'Clear selection', exact: true }).click();
   await expect(tableFooter).not.toContainText('1 selected');
@@ -41,7 +41,7 @@ test('changes badge counts authored tokens across files and reverts without coun
   await reviewButton.click();
   await expect(page.getByRole('main', { name: 'Changes', exact: true })).toBeFocused();
   await expect(page.getByRole('dialog', { name: 'Review changes', exact: true })).toHaveCount(0);
-  await page.getByRole('main', { name: 'Changes', exact: true }).getByRole('button', { name: 'Review and export patch', exact: true }).click();
+  await page.getByRole('main', { name: 'Changes', exact: true }).getByRole('button', { name: 'Review and download', exact: true }).click();
   const review = page.getByRole('dialog', { name: 'Review changes', exact: true });
   await review.getByText('Resolved value changes (5)', { exact: true }).click();
   await review.getByText('Show file changes', { exact: true }).click();
@@ -60,7 +60,7 @@ test('changes badge counts authored tokens across files and reverts without coun
   await page.getByRole('checkbox', { name: 'Select row Name for space.small', exact: true }).check();
   await expect(tableFooter).toContainText('1 selected');
   await tableFooter.getByRole('button', { name: 'Clear selection', exact: true }).click();
-  await expect(page.locator('[data-service=workspace]')).toBeVisible();
+  await expect(page.locator('[data-service=local]')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 
 });
@@ -84,7 +84,7 @@ test('workspace connection and sync indicators follow actual offline and reconne
   await expect(sync.locator('.workspace-status-light')).toHaveAttribute('data-status', 'good');
 });
 
-test('GitHub account state is shared with its footer and remains separate from a saved workspace', async ({ page }) => {
+test('an unconfigured GitHub account stays separate from a saved cloud workspace', async ({ page }) => {
   let signedIn = true;
   let checks = 0;
   await page.route('**/git/session', route => {
@@ -93,9 +93,8 @@ test('GitHub account state is shared with its footer and remains separate from a
   });
   await page.goto('/');
   const github = page.locator('[data-service=github]');
-  await expect(github).toHaveAttribute('data-connection-status', 'good');
+  await expect(github).toHaveCount(0);
   const initialChecks = checks;
-  await expect(github.locator('.workspace-status-light')).toHaveAttribute('data-status', 'pending');
   await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Workspace', exact: true }).click();
   await expect(page.getByRole('region', { name: 'GitHub', exact: true })).toContainText('Connected as @designer');
   expect(checks).toBe(initialChecks);
@@ -103,11 +102,13 @@ test('GitHub account state is shared with its footer and remains separate from a
   await expect(page.locator('[data-service=workspace]')).toContainText('Saved to workspace');
   signedIn = false;
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-  await expect(github.locator('.workspace-status-light')).toHaveAttribute('data-status', 'bad');
+  await expect(page.getByRole('button', { name: 'Connect account', exact: true })).toBeVisible();
+  await expect(github).toHaveCount(0);
   await expect(page.locator('[data-service=workspace] .workspace-status-light')).toHaveAttribute('data-status', 'good');
   signedIn = true;
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-  await expect(github).toHaveAttribute('data-connection-status', 'good');
+  await expect(page.getByRole('region', { name: 'GitHub', exact: true })).toContainText('Connected as @designer');
+  await expect(github).toHaveCount(0);
 });
 
 test('Figma footer follows real pairing, acknowledged revision, and single-device revocation', async ({ page, request, context }) => {
@@ -134,7 +135,7 @@ test('Figma footer follows real pairing, acknowledged revision, and single-devic
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await context.setOffline(true);
   await expect(figma).toHaveAttribute('data-connection-status', 'pending');
-  await expect(figma.locator('.workspace-status-light')).toHaveAttribute('data-status', 'bad');
+  await expect(figma.locator('.workspace-status-light')).toHaveAttribute('data-status', 'pending');
   await expect(figma).toContainText("Can't check while offline");
   await context.setOffline(false);
   await expect(figma.locator('.workspace-status-light')).toHaveAttribute('data-status', 'good');

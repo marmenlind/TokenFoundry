@@ -92,9 +92,9 @@ function LinkImpact({ impact }: { impact: readonly (Review['impact'][number] & {
     </ul></div>} />;
 }
 
-export function ReviewChanges({ data, busy, error, notice, close, save, onClosed, confirm = 'Apply to workspace' }: {
+export function ReviewChanges({ data, busy, error, notice, close, save, onClosed, secondaryAction, confirm = 'Apply to workspace' }: {
   data: RenderData<Review | null>; busy: boolean; error: string; notice?: string; close: () => void; save: () => void;
-  onClosed?: () => void; confirm?: string;
+  onClosed?: () => void; confirm?: string; secondaryAction?: ReactNode;
 }) {
   // Keep the reviewed diff visible while the native dialog fades out.
   const review = data.value;
@@ -122,6 +122,7 @@ export function ReviewChanges({ data, busy, error, notice, close, save, onClosed
         : structure ? undefined : visibleReview?.path || visibleReview?.file}
     actions={visibleReview && <>
       <Button variant="text" disabled={busy} data-dialog-close="">{importedValues ? 'Cancel' : 'Back to edit'}</Button>
+      {secondaryAction}
       <Button loading={busy} disabled={!!visibleReview.validationErrors?.length} onClick={save}>{confirm}</Button>
     </>}>
     {visibleReview && <div className="grid min-w-0 gap-space100">
