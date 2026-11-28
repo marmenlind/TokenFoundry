@@ -13,6 +13,7 @@ import type { BulkDraft, SelectionEdit } from './bulk-draft.ts';
 import { isRepositoryChoiceDraft } from '../../lib/repository-merge.ts';
 import { isIncomingReviewRecovery } from './figma-review.ts';
 import type { IncomingReviewRecovery } from './figma-review.ts';
+import type { SourceRenameChoice } from '../../lib/source-renames.ts';
 
 interface Source { path: string; text: string }
 export interface RecoveryEditor {
@@ -29,6 +30,7 @@ export interface FolderRecovery {
   name: string; baseline: Source[]; excluded: string[];
   write?: { before: Source[]; after: Source[]; created: string[] };
   choices?: RepositoryChoiceDraft[];
+  renames?: SourceRenameChoice[];
 }
 export interface RecoveryWork {
   name: string; files: Source[]; baseline: Source[]; github?: RepositorySnapshot; folder: boolean;
@@ -41,6 +43,7 @@ export interface RecoveryRecord extends RecoveryWork { id: string; revision: num
 const isSources = (value: unknown): value is Source[] => isUnknownArray(value) && value.every(file => isRecord(file) && typeof file['path'] === 'string' && typeof file['text'] === 'string');
 const isStrings = (value: unknown): value is string[] => isUnknownArray(value) && value.every(part => typeof part === 'string');
 export const isFolderRecovery = (value: unknown): value is FolderRecovery => isRecord(value) && typeof value['name'] === 'string' && isSources(value['baseline']) && isStrings(value['excluded']) &&
+  (value['renames'] === undefined || isUnknownArray(value['renames']) && value['renames'].every(choice => isRecord(choice) && typeof choice['id'] === 'string' && typeof choice['to'] === 'string')) &&
   (value['choices'] === undefined || isUnknownArray(value['choices']) && value['choices'].every(isRepositoryChoiceDraft)) &&
   (value['write'] === undefined || isRecord(value['write']) && isSources(value['write']['before']) && isSources(value['write']['after']) && isStrings(value['write']['created']));
 const isInputs = (value: unknown): value is Record<string, string> => isRecord(value) && Object.values(value).every(part => typeof part === 'string');

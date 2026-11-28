@@ -1,5 +1,6 @@
 import { unzipSync, zipSync, strToU8 } from 'fflate';
 import { isJsonObject, parseJson } from './json.ts';
+import { sha256 } from '@noble/hashes/sha2.js';
 
 export const projectFile = 'foundry.project.json';
 export const isProjectFile = (path: string) => path === projectFile || path.endsWith('/' + projectFile);
@@ -7,14 +8,23 @@ export const projectRoot = (sources: readonly ProjectSource[]) => sources.find(f
 export interface ProjectSource { readonly path: string; readonly text: string }
 export interface ProjectManifest {
   format: 'token-foundry/project';
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
   projectId: string;
   name: string;
   files: string[];
+  sourceIds: Record<string, string>;
   entrypoints?: string[];
 }
-const maximumBytes = 8 * 1024 * 1024;
-const maximumFiles = 200;
+export const maximumProjectBytes = 8 * 1024 * 1024;
+export const maximumProjectFiles = 200;
+const maximumBytes = maximumProjectBytes;
+const maximumFiles = maximumProjectFiles;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+function legacySourceId(project: string, path: string) {
+  const bytes = sha256(new TextEncoder().encode(project + '\n' + path));
+  const hex = [...bytes].slice(0, 16).map(byte => byte.toString(16).padStart(2, '0')).join('');
+  return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-8' + hex.slice(13, 16) + '-a' + hex.slice(17, 20) + '-' + hex.slice(20);
+}
 
 export function validProjectPath(path: string): boolean {
   return !!path && !/[\\:?#]/u.test(path) && !path.split('').some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127) &&
@@ -28,18 +38,23 @@ function uniqueSourcePaths(paths: readonly string[]): boolean {
 
 export function parseProject(text: string): ProjectManifest {
   const value = parseJson(text.replace(/^\uFEFF/u, ''));
-  if (!isJsonObject(value) || value['format'] !== 'token-foundry/project' || value['schemaVersion'] !== 1) {
-    throw new Error('Unsupported project format. Open a TokenFoundry project with schema version 1.');
+  if (!isJsonObject(value) || value['format'] !== 'token-foundry/project' || value['schemaVersion'] !== 1 && value['schemaVersion'] !== 2) {
+    throw new Error('Unsupported project format. Open a TokenFoundry project with schema version 1 or 2.');
   }
   const { projectId, name, files, entrypoints } = value;
-  if (typeof projectId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(projectId) ||
+  if (typeof projectId !== 'string' || !uuid.test(projectId) ||
     typeof name !== 'string' || !name.trim() || !Array.isArray(files) || files.length >= maximumFiles ||
     !files.every((path): path is string => typeof path === 'string' && validProjectPath(path) && !isProjectFile(path)) ||
     !uniqueSourcePaths(files) ||
     entrypoints !== undefined && (!Array.isArray(entrypoints) || !entrypoints.every((path): path is string => typeof path === 'string' && files.includes(path)) || new Set(entrypoints).size !== entrypoints.length)) {
     throw new Error('Invalid project manifest. Check its ID, name and relative source paths.');
   }
-  return { format: 'token-foundry/project', schemaVersion: 1, projectId, name, files,
+  const rawIds = value['sourceIds'];
+  if (rawIds !== undefined && (!isJsonObject(rawIds) || Object.entries(rawIds).some(([path, id]) => !validProjectPath(path) || typeof id !== 'string' || !uuid.test(id)))) throw new Error('Invalid project source IDs.');
+  const sourceIds: Record<string, string> = Object.fromEntries(isJsonObject(rawIds) ? Object.entries(rawIds).flatMap(([path, id]) => typeof id === 'string' ? [[path, id]] : []) : []);
+  for (const path of files) sourceIds[path] ??= legacySourceId(projectId, path);
+  if (new Set(files.map(path => sourceIds[path])).size !== files.length) throw new Error('Each project source needs a unique ID.');
+  return { format: 'token-foundry/project', schemaVersion: value['schemaVersion'] === 1 ? 1 : 2, projectId, name, files, sourceIds,
     ...(entrypoints === undefined ? {} : { entrypoints }) };
 }
 
@@ -74,18 +89,25 @@ export function projectMembers(sources: readonly ProjectSource[]): ProjectSource
 
 // Metadata travels as a normal project file through recovery, workers and sync.
 // Re-listing sources never changes identity or adds connection capabilities.
-export function projectSources(name: string, sources: readonly ProjectSource[], root = ''): ProjectSource[] {
+export function projectSources(name: string, sources: readonly ProjectSource[], root = '', move?: { from: string; to: string }): ProjectSource[] {
   const previous = sources.find(file => isProjectFile(file.path));
   const prefix = previous ? previous.path.slice(0, -projectFile.length) : root ? root.replace(/\/$/u, '') + '/' : '';
   const project = previous ? parseProject(previous.text) : {
-    format: 'token-foundry/project' as const, schemaVersion: 1 as const, projectId: crypto.randomUUID(), name, files: [],
+    format: 'token-foundry/project' as const, schemaVersion: 2 as const, projectId: crypto.randomUUID(), name, files: [], sourceIds: {},
   };
   const files = sources.filter(file => !isProjectFile(file.path));
   if (files.some(file => !file.path.startsWith(prefix) || !validProjectPath(file.path.slice(prefix.length))) || !uniqueSourcePaths(files.map(file => file.path))) {
     throw new Error('Project sources need unique relative paths inside the project directory.');
   }
-  const next: ProjectManifest = { ...project, name, files: files.map(file => file.path.slice(prefix.length)).toSorted(),
-    ...(project.entrypoints ? { entrypoints: project.entrypoints.filter(path => files.some(file => file.path === prefix + path)) } : {}) };
+  const ids: Record<string, string> = { ...project.sourceIds };
+  if (move) {
+    const from = move.from.slice(prefix.length), to = move.to.slice(prefix.length);
+    const id = ids[from]; if (id) { delete ids[from]; ids[to] = id; }
+  }
+  const paths = files.map(file => file.path.slice(prefix.length)).toSorted();
+  const next: ProjectManifest = { ...project, schemaVersion: 2, name, files: paths,
+    sourceIds: Object.fromEntries(paths.map(path => [path, ids[path] ?? crypto.randomUUID()])),
+    ...(project.entrypoints ? { entrypoints: project.entrypoints.map(path => move && prefix + path === move.from ? move.to.slice(prefix.length) : path).filter(path => paths.includes(path)) } : {}) };
   const text = previous && JSON.stringify(project) === JSON.stringify(next) ? previous.text : JSON.stringify(next, null, 2) + '\n';
   parseProject(text);
   return [...files, { path: prefix + projectFile, text }];

@@ -1265,7 +1265,7 @@ function reviewFiles(workspace: Workspace, files: readonly WorkspaceFile[], edit
     sourceMove?: { from: string; to: string }; settled?: boolean;
   } = {}): Review {
   if (files.some(file => isProjectFile(file.path))) {
-    const sources = projectSources(workspace.name, files);
+    const sources = projectSources(workspace.name, files, '', sourceMove);
     files = sources.map(source => files.find(file => file.path === source.path && file.text === source.text) ??
       { path: source.path, text: source.text, tree: parseTokenFile(source.text, source.path) });
   }

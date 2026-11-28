@@ -9,7 +9,7 @@ import type { Workspace } from '../../lib/workspace.ts';
 import { mergeRepositorySources } from '../../lib/repository-merge.ts';
 import type { RepositoryChoice } from '../../lib/repository-merge.ts';
 import { projectSources } from '../../lib/project.ts';
-import { reviewSourcePath } from '../../lib/workspace.ts';
+import type { SourceRenameChoice } from '../../lib/source-renames.ts';
 import type { FolderRecovery } from './recovery.ts';
 
 type WritableDirectory = FileSystemDirectoryHandle & {
@@ -250,7 +250,7 @@ export async function openLocalFolder(folder: WritableDirectory, options: {
     }
   }
 
-  async function refresh(next: Workspace, choices: readonly RepositoryChoice[] = []) {
+  async function refresh(next: Workspace, choices: readonly RepositoryChoice[] = [], renames: readonly SourceRenameChoice[] = []) {
     // A partially written manifest may list files not written yet. Resume the
     // reviewed write through save's per-file preflight instead of interpreting
     // our own partial output as a new external project snapshot.
@@ -275,7 +275,6 @@ export async function openLocalFolder(folder: WritableDirectory, options: {
       next.files.some(source => source.path === file.path) && !next.baseline.some(source => source.path === file.path) ||
       !manifest && next.baseline.some(source => source.path === file.path));
     let base = [...next.baseline];
-    let draft = next;
     if (interruptedWrite && pending) {
       for (const file of observed) {
         if (pending.after.some(after => after.path === file.path && after.text === file.text) || file.text === '' && reserved.has(file.path)) {
@@ -283,18 +282,8 @@ export async function openLocalFolder(folder: WritableDirectory, options: {
         }
       }
       for (const file of pending.before) if (!current.has(file.path) && !pending.after.some(after => after.path === file.path)) base = base.filter(source => source.path !== file.path);
-    } else {
-      const missing = base.filter(file => file.path !== projectFile && !current.has(file.path));
-      const added = observed.filter(file => file.path !== projectFile && !base.some(source => source.path === file.path));
-      for (const from of missing) {
-        const matches = added.filter(file => file.text === from.text);
-        if (matches.length !== 1 || missing.filter(file => file.text === from.text).length !== 1) continue;
-        const to = requireValue(matches[0], 'renamed source');
-        if (draft.files.some(file => file.path === from.path)) draft = reviewSourcePath(draft, from.path, to.path).next;
-        base = base.map(file => file.path === from.path ? { path: to.path, text: file.text } : file);
-      }
     }
-    let merged = mergeRepositorySources(base, draft.files, observed, choices);
+    let merged = mergeRepositorySources(base, next.files, observed, choices, renames);
     const ownedManifest = next.files.find(file => file.path === projectFile);
     if (ownedManifest && !merged.some(file => file.path === projectFile)) merged = projectSources(next.name, [...merged, ownedManifest]);
     const name = readProject(merged)?.name ?? next.name;

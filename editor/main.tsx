@@ -98,6 +98,9 @@ import { openLocalFolder } from './lib/local-folder.ts';
 import { attachDestination, destinationSources } from '../lib/destination.ts';
 import type { FolderRecovery } from './lib/recovery.ts';
 import { projectFileDestination } from './lib/project-file.ts';
+import { SourceRenames } from '../lib/source-renames.ts';
+import type { SourceRenameChoice } from '../lib/source-renames.ts';
+import { SourceRenamesDialog } from './source-renames-dialog.tsx';
 import './workspace.css';
 import './components/ui/primitives.css';
 import '@token-catalog/forge-react/styles.css';
@@ -148,7 +151,7 @@ function sameSources(left: Snapshot, right: Snapshot): boolean {
   return left.length === right.length && left.every(file => right.some(other => other.path === file.path && other.text === file.text));
 }
 
-type SaveTarget = { kind: 'folder'; location: FolderRecovery; save: (workspace: Workspace) => Promise<void>; refresh: (workspace: Workspace, choices?: readonly RepositoryChoice[]) => Promise<Workspace & { folderExcluded: string[] }> } |
+type SaveTarget = { kind: 'folder'; location: FolderRecovery; save: (workspace: Workspace) => Promise<void>; refresh: (workspace: Workspace, choices?: readonly RepositoryChoice[], renames?: readonly SourceRenameChoice[]) => Promise<Workspace & { folderExcluded: string[] }> } |
   { kind: 'pull-request'; connection: WorkspaceConnection };
 
 const viewTitles: Record<WorkspaceDestination, string> = {
@@ -260,6 +263,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
   const [archiveTarget, setArchiveTarget] = useState<{ destination: Awaited<ReturnType<typeof projectFileDestination>>; acknowledged: Snapshot; phase: 'saved' | 'saving' | 'failed' | 'checking' | 'changed' }>();
   const [folderState, setFolderState] = useState<'verified' | 'checking' | 'pending' | 'failed'>('pending');
   const [folderReview, setFolderReview] = useState<{ conflicts: RepositoryConflict[]; choices: RepositoryChoiceDraft[] }>();
+  const [sourceMoveReview, setSourceMoveReview] = useState<{ kind: 'folder'; questions: SourceRenames['renames']; choices: SourceRenameChoice[] }>();
   const [revisionReview, setRevisionReview] = useState<'current' | 'stale' | 'refreshed'>('current');
   const [repositoryOperation, setRepositoryOperation] = useState<RepositoryOperation>();
   const [repositoryReview, setRepositoryReview] = useState<{ draft: Review; connection: WorkspaceConnection; conflicts: RepositoryConflict[]; choices: RepositoryChoiceDraft[] }>();
@@ -464,7 +468,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
   }
   const shared = useSharedWorkspace({ client: workspaceId, snapshot: sharedInput, recovery: sharedRecovery.value,
     enabled: !!sharedRecovery.value || sharedWanted.has(workspaceId) || saveTarget?.kind === 'pull-request',
-    canApplyRemote: !busy && !folderReview && !destinationReview && !draft && !preparedIncoming && !bulkEdit && !relocate && !paste && !sourceFileAction && !variantDirty && !sourceDirty && !review && !finalReview && !repositoryReview && !sharedConflictOpen && !sharedChoices.length,
+    canApplyRemote: !busy && !sourceMoveReview && !folderReview && !destinationReview && !draft && !preparedIncoming && !bulkEdit && !relocate && !paste && !sourceFileAction && !variantDirty && !sourceDirty && !review && !finalReview && !repositoryReview && !sharedConflictOpen && !sharedChoices.length,
     replace: replaceShared, remember: rememberShared });
   const ensureShared = useCallback(async () => {
     if (shared.view) return shared.view;
@@ -565,6 +569,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     setArchiveTarget(undefined);
     setFolderState(target?.kind === 'folder' ? 'verified' : 'pending');
     setFolderReview(undefined);
+    setSourceMoveReview(undefined);
     setRevisionReview('current');
     setSubmittedUrl(target?.kind === 'pull-request' ? target.connection.pullRequest ?? '' : '');
     clearSelection();
@@ -602,8 +607,8 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     const local = (work: Workspace) => ({ ...openWorkspace(work.name, destinationSources(work.files)), baseline: folderLocationRef.current?.baseline ?? location.baseline });
     return { kind: 'folder', location,
       save: work => raw.save(local(work)),
-      refresh: async (work, choices) => {
-        const refreshed = await raw.refresh(local(work), choices);
+      refresh: async (work, choices, renames) => {
+        const refreshed = await raw.refresh(local(work), choices, renames ?? folderLocationRef.current?.renames);
         const root = projectRoot(work.files).replace(/\/$/u, '');
         return { ...openWorkspace(refreshed.name, destinationSources(refreshed.files, root)), baseline: destinationSources(refreshed.baseline, root), folderExcluded: [...raw.excluded] };
       },
@@ -658,7 +663,8 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
         if (workspaceChanges(next).length) { setReviewDestination('folder'); setFinalReview(await runWorkspaceReview({ kind: 'save', workspace: next })); }
       } else attachPrepared(target, raw.observed, '');
     } catch (failure) {
-      if (failure instanceof RepositoryConflicts) { setFolderReview({ conflicts: failure.conflicts, choices: folderLocation?.choices ?? [] }); setFolderState('pending'); }
+      if (failure instanceof SourceRenames) { setSourceMoveReview({ kind: 'folder', questions: failure.renames, choices: folderLocation?.renames ?? [] }); setFolderState('pending'); }
+      else if (failure instanceof RepositoryConflicts) { setFolderReview({ conflicts: failure.conflicts, choices: folderLocation?.choices ?? [] }); setFolderState('pending'); }
       else if (!(failure instanceof DOMException && failure.name === 'AbortError')) setError(errorMessage(failure));
     } finally { setBusy(false); }
   }
@@ -1500,6 +1506,9 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
       if (target.kind !== 'folder') setDirty(false);
       setRevisionReview('current');
     } catch (failure) {
+      if (target.kind === 'folder' && failure instanceof SourceRenames) {
+        setSourceMoveReview({ kind: 'folder', questions: failure.renames, choices: folderLocation?.renames ?? [] }); setFolderState('pending'); setFinalReview(null); return;
+      }
       if (target.kind === 'folder' && failure instanceof RepositoryConflicts) {
         setFolderReview({ conflicts: failure.conflicts, choices: folderLocation?.choices ?? [] }); setFolderState('pending'); setFinalReview(null);
         return;
@@ -1629,12 +1638,12 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
   const editingBlocked = busy || !!draft || variantDirty;
   const navigationDisabled = editingBlocked || resolvingVariant;
   const menuDisabled = navigationDisabled || loadingLinked;
-  async function refreshFolder(choices?: readonly RepositoryChoice[]) {
+  async function refreshFolder(choices?: readonly RepositoryChoice[], renames?: readonly SourceRenameChoice[]) {
     if (!folderTarget || menuDisabled || sourceDirty || review || finalReview || folderReview && !choices) return;
     const generation = editingGeneration.current;
     setBusy(true); setError(''); setFolderState('checking');
     try {
-      const refreshed = await folderTarget.refresh(data, choices);
+      const refreshed = await folderTarget.refresh(data, choices, renames);
       const next = { ...refreshed, baseline: saveTarget?.kind === 'pull-request' ? data.baseline : refreshed.baseline };
       if (generation !== editingGeneration.current) { setFolderState('pending'); return; }
       setFolderLocation(previous => previous ? { ...previous, baseline: destinationSources(refreshed.baseline), excluded: refreshed.folderExcluded, choices: [] } : previous);
@@ -1642,10 +1651,12 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
         setHistory(previous => ({ past: [...previous.past, snapshot(data)], future: [] }));
         setData(next); setDirty(workspaceChanges(next).length > 0);
       }
-      setFolderReview(undefined); setRecoveredFolder(false); setFolderState('verified');
+      setSourceMoveReview(undefined); setFolderReview(undefined); setRecoveredFolder(false); setFolderState('verified');
       if (choices) setStatus('Folder changes reconciled. Review your remaining changes before saving.');
     } catch (failure) {
-      if (failure instanceof RepositoryConflicts) {
+      if (failure instanceof SourceRenames) {
+        setSourceMoveReview({ kind: 'folder', questions: failure.renames, choices: folderLocation?.renames ?? [] }); setFolderState('pending');
+      } else if (failure instanceof RepositoryConflicts) {
         setFolderReview(previous => ({ conflicts: failure.conflicts, choices: previous?.choices ?? folderLocation?.choices ?? [] }));
         setFolderState('pending');
       } else { setError(errorMessage(failure)); setFolderState('failed'); }
@@ -2634,6 +2645,10 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
         setAddingSources(undefined); setReview(pending);
       } catch (failure) { setError(errorMessage(failure)); }
     }} />}
+    {sourceMoveReview && <SourceRenamesDialog key={sourceMoveReview.questions.map(question => question.id).join('|')} questions={sourceMoveReview.questions} choices={sourceMoveReview.choices} busy={busy}
+      close={() => setSourceMoveReview(undefined)} change={choices => {
+        setSourceMoveReview({ ...sourceMoveReview, choices }); setFolderLocation(previous => previous ? { ...previous, renames: choices } : previous);
+      }} apply={choices => { setSourceMoveReview(undefined); void refreshFolder(undefined, choices); }} />}
     {folderReview && <RepositoryConflictReview title="Reconcile folder changes" remoteLabel="Folder" busy={busy} conflicts={folderReview.conflicts} drafts={folderReview.choices}
       saveDraft={choice => {
         const choices = [...folderReview.choices.filter(saved => repositoryChoiceKey(saved.id) !== repositoryChoiceKey(choice.id)), choice];

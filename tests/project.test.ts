@@ -64,7 +64,7 @@ await test('archives reject missing files, unsupported versions, duplicate and e
   const manifest = files.find(file => file.path === projectFile);
   assert(manifest);
   assert.throws(() => openProjectArchive(zipSync({ [projectFile]: strToU8(manifest.text) })), /missing/u);
-  assert.throws(() => parseProject(manifest.text.replace('"schemaVersion": 1', '"schemaVersion": 2')), /Unsupported/u);
+  assert.throws(() => parseProject(manifest.text.replace('"schemaVersion": 2', '"schemaVersion": 3')), /Unsupported/u);
   assert.throws(() => projectSources('Invalid', [{ path: '../tokens.json', text: '{}' }]), /relative paths/u);
   assert.throws(() => projectSources('Invalid', [{ path: '.git/config', text: '{}' }]), /relative paths/u);
   assert.throws(() => openProjectArchive(zipSync({ '../escape.json': strToU8('{}') })), /Invalid/u);

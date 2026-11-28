@@ -5,6 +5,8 @@ import type { JsonValue } from './json.ts';
 import { parseTokenFile } from './parse-token-file.ts';
 import { formatOptions } from './structure.ts';
 import { isProjectFile, parseProject, projectSources } from './project.ts';
+import { alignProjectSources } from './source-renames.ts';
+import type { SourceRenameChoice } from './source-renames.ts';
 
 interface Source { readonly path: string; readonly text: string }
 type Value = JsonValue | undefined;
@@ -84,7 +86,7 @@ function patched(text: string, patches: readonly Patch[]) {
 }
 
 /** Merge authored definitions against the pinned repository baseline. */
-export function mergeRepositorySources(baseline: readonly Source[], draftFiles: readonly Source[], repositoryFiles: readonly Source[], choices: readonly RepositoryChoice[] = []): Source[] {
+export function mergeRepositorySources(baseline: readonly Source[], draftFiles: readonly Source[], repositoryFiles: readonly Source[], choices: readonly RepositoryChoice[] = [], renames: readonly SourceRenameChoice[] = []): Source[] {
   const identity = (files: readonly Source[]) => {
     const manifest = files.find(file => isProjectFile(file.path));
     try { return manifest ? parseProject(manifest.text).projectId : undefined; }
@@ -94,9 +96,10 @@ export function mergeRepositorySources(baseline: readonly Source[], draftFiles: 
   if (identity(baseline) === localProject && localProject && remoteProject && localProject !== remoteProject) {
     throw new Error('This location now contains another project. Save your draft to a project file, then open the changed location separately.');
   }
-  const base = new Map(baseline.map(file => [file.path, file.text]));
-  const local = new Map(draftFiles.map(file => [file.path, file.text]));
-  const remote = new Map(repositoryFiles.map(file => [file.path, file.text]));
+  const aligned = alignProjectSources(baseline, draftFiles, repositoryFiles, renames);
+  const base = new Map(aligned.base.map(file => [file.path, file.text]));
+  const local = new Map(aligned.draft.map(file => [file.path, file.text]));
+  const remote = new Map(aligned.external.map(file => [file.path, file.text]));
   const selected = new Map(choices.map(choice => [choice.id, choice]));
   if (selected.size !== choices.length) throw new Error('Choose each repository conflict only once.');
   const conflicts: RepositoryConflict[] = [];
@@ -149,7 +152,7 @@ export function mergeRepositorySources(baseline: readonly Source[], draftFiles: 
         // whitespace/BOM/unknown fields instead of silently discarding them.
         const localExact = patched(before, changes(parsed.before, parsed.ours, [ours])) === ours;
         const remoteExact = patched(before, changes(parsed.before, parsed.theirs, [theirs])) === theirs;
-        if (localExact || remoteExact) {
+        if (isProjectFile(path) || localExact || remoteExact) {
           const merged = merge(path, [], parsed.before, parsed.ours, parsed.theirs);
           const anchor = remoteExact ? ours : theirs;
           text = patched(anchor, changes(remoteExact ? parsed.ours : parsed.theirs, merged, [ours, theirs]));

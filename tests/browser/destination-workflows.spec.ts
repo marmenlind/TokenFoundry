@@ -38,6 +38,42 @@ async function chooseGit(page: Page, root: string, empty: boolean) {
   await expect(page.getByRole('dialog', { name: 'Review changes', exact: true })).toBeVisible();
 }
 
+test('an external rename plus rewrite can be matched and merged with the browser draft', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.showDirectoryPicker = async () => Object.assign(await (await navigator.storage.getDirectory()).getDirectoryHandle('moves', { create: true }), {
+      requestPermission: () => Promise.resolve('granted' as const),
+    });
+  });
+  await load(page); await command(page, 'Save project to folder…');
+  await page.getByRole('button', { name: 'Save to folder', exact: true }).click();
+  await expect(page.locator('[data-service=folder] .workspace-status-light')).toHaveAttribute('data-status', 'good');
+  const before = await page.evaluate(async () => {
+    const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle('moves');
+    return (await (await directory.getFileHandle('foundry.project.json')).getFile()).text();
+  });
+  await edit(page, 8, 12);
+  await page.evaluate(async () => {
+    const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle('moves');
+    const stream = await (await directory.getFileHandle('theme.tokens.json', { create: true })).createWritable();
+    await stream.write('{"gap":{"$type":"number","$value":8},"extra":{"$type":"number","$value":5}}'); await stream.close();
+    await directory.removeEntry('base.tokens.json');
+  });
+  await command(page, 'Refresh folder');
+  const moves = page.getByRole('dialog', { name: 'Review source moves', exact: true });
+  await chooseOption(moves.getByRole('combobox'), { label: 'theme.tokens.json' });
+  await moves.getByRole('button', { name: 'Review changes', exact: true }).click();
+  await expect(moves).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Value for gap', exact: true })).toHaveText('12');
+  await expect(page.getByRole('button', { name: 'Value for extra', exact: true })).toHaveText('5');
+  await command(page, 'Save to folder'); await page.getByRole('button', { name: 'Save to folder', exact: true }).click();
+  await expect(page.locator('[data-service=folder] .workspace-status-light')).toHaveAttribute('data-status', 'good');
+  const after = await page.evaluate(async () => {
+    const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle('moves');
+    return (await (await directory.getFileHandle('foundry.project.json')).getFile()).text();
+  });
+  expect(parseProject(after).sourceIds['theme.tokens.json']).toBe(parseProject(before).sourceIds['base.tokens.json']);
+});
+
 for (const empty of [false, true]) test('save current project to ' + (empty ? 'an initialized empty Git repository' : 'a new Git subfolder') + ' and update its existing merge request', async ({ page }) => {
   const git = githubFixture(empty); await installGitWorker(page, git.transport);
   await load(page); await edit(page, 8, 12);
