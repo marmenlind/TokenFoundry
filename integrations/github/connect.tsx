@@ -12,13 +12,13 @@ import { openWorkspace } from '../../lib/workspace.ts';
 import { baseChanged, commitOid, isSnapshot, proposalBranch, proposalUnavailable, repositoryName } from './contract.ts';
 import type { RepositorySnapshot } from './contract.ts';
 import { isWorkspaceView } from '../workspace/model.ts';
-import { projectMembers, readProject } from '../../lib/project.ts';
+import { isProjectFile, parseProject, projectMembers } from '../../lib/project.ts';
 
 const staleRevision = Symbol('stale revision');
 const unavailableProposal = Symbol('unavailable proposal');
 const sessionKey = ['github', 'session'] as const;
 
-async function post(action: 'open' | 'propose', data: object): Promise<unknown> {
+async function post(action: 'open' | 'propose' | 'initialize', data: object): Promise<unknown> {
   const response = await fetch('/git/' + action, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -36,22 +36,31 @@ async function post(action: 'open' | 'propose', data: object): Promise<unknown> 
   return payload;
 }
 
-async function openConnection(repository: string, root = '', branch?: string): Promise<WorkspaceConnection> {
-  let response = await post('open', { repository, ...(root ? { root } : {}), ...(branch ? { branch } : {}) });
+async function openConnection(repository: string, root = '', branch?: string, destination = false, paths?: readonly string[]): Promise<WorkspaceConnection> {
+  let response = await post('open', { repository, ...(root ? { root } : {}), ...(branch ? { branch } : {}), ...(destination ? { destination: true, ...(paths ? { paths } : {}) } : {}) });
   if (response === unavailableProposal && branch) response = await post('open', { repository, ...(root ? { root } : {}) });
   if (!isSnapshot(response) || response.repository !== repository) throw new Error('The repository snapshot could not be read.');
   return snapshotConnection(response);
 }
 
 export function snapshotConnection(response: RepositorySnapshot): WorkspaceConnection {
+  if (response.destinationPaths && response.files.some(file => !response.destinationPaths?.includes(file.path))) {
+    return snapshotConnection({ ...response, files: response.files.filter(file => response.destinationPaths?.includes(file.path)) });
+  }
   const { repository } = response;
+  const manifest = response.files.find(file => isProjectFile(file.path));
   return {
-    workspace: openWorkspace(readProject(response.files)?.name ?? repository, response.files),
+    workspace: openWorkspace(manifest ? parseProject(manifest.text).name : repository, response.files, false),
     root: response.root,
     snapshot: response,
     ...(response.branch ? { branch: response.branch } : {}),
     ...(response.pullRequest ? { pullRequest: response.pullRequest } : {}),
-    refresh: () => openConnection(repository, response.root, response.branch),
+    refresh: async () => {
+      const prefix = response.root ? response.root + '/' : '';
+      const paths = (response.destinationPaths ?? response.files.map(file => file.path)).map(path => path.slice(prefix.length));
+      const next = await openConnection(repository, response.root, response.branch, true, paths);
+      return response.destinationPaths && next.snapshot ? snapshotConnection({ ...next.snapshot, destinationPaths: response.destinationPaths }) : next;
+    },
     submit: async (changes, workspace) => {
       const result = await post('propose', {
         repository,
@@ -77,7 +86,8 @@ export function snapshotConnection(response: RepositorySnapshot): WorkspaceConne
         else files.set(change.path, change.after);
       }
       if (result['workspace'] !== undefined && !isWorkspaceView(result['workspace'])) throw new Error('The repository result has an invalid shared checkpoint. Retry this reviewed save.');
-      return { status: 'submitted', url: url.href, ...(isWorkspaceView(result['workspace']) ? { shared: result['workspace'] } : {}), connection: snapshotConnection({ ...response, revision: result['revision'], branch: result['branch'], pullRequest: url.href,
+      const { destinationPaths, ...published } = response; void destinationPaths;
+      return { status: 'submitted', url: url.href, ...(isWorkspaceView(result['workspace']) ? { shared: result['workspace'] } : {}), connection: snapshotConnection({ ...published, revision: result['revision'], branch: result['branch'], pullRequest: url.href,
         files: projectMembers([...files].map(([path, text]) => ({ path, text }))) }) };
     },
   };
@@ -126,16 +136,25 @@ export function OpenGitHub(props: WorkspaceConnectorProps) {
   return <GitHubConnector {...props} />;
 }
 
-function GitHubConnector({ disabled, connect, canReplace, presentation = 'menu' }: WorkspaceConnectorProps) {
+function GitHubConnector({ disabled, connect, canReplace, attach, paths, presentation = 'menu' }: WorkspaceConnectorProps) {
   const [open, setOpen] = useState(false);
   const [preferredRepository, setPreferredRepository] = useState('');
   const [root, setRoot] = useState('');
+  const [destination, setDestination] = useState(false);
+  const [empty, setEmpty] = useState(false);
   const [checkingSignIn, setCheckingSignIn] = useState(false);
   const signIn = useRef<Window | null>(null);
   const [opener, setOpener] = useState<HTMLButtonElement | null>(null);
   const { data: session, isPending, error: sessionError } = useGitHubSession();
   const { mutate: connectRepository, reset: resetConnection, isPending: busy, error } = useMutation({
-    mutationFn: (target: { repository: string; root: string }) => openConnection(target.repository, target.root),
+    mutationFn: async (target: { repository: string; root: string; initialize?: boolean }) => {
+      if (target.initialize) {
+        const response = await post('initialize', target);
+        if (!isSnapshot(response)) throw new Error('The initialized repository could not be read.');
+        return snapshotConnection(response);
+      }
+      return openConnection(target.repository, target.root, undefined, destination, paths);
+    },
     networkMode: 'always',
   });
 
@@ -160,12 +179,14 @@ function GitHubConnector({ disabled, connect, canReplace, presentation = 'menu' 
   const repository = repositories.includes(preferredRepository) ? preferredRepository : repositories[0] ?? '';
   function openRepository() {
     if (busy || !repository) return;
-    canReplace(() => {
-      connectRepository({ repository, root }, { onSuccess: (connection) => {
-        connect(connection);
+    const proceed = () => {
+      connectRepository({ repository, root, ...(empty ? { initialize: true } : {}) }, { onSuccess: (connection) => {
+        if (connection.snapshot?.empty) { setEmpty(true); return; }
+        if (destination && attach) attach(connection); else connect(connection);
         setOpen(false);
       } });
-    });
+    };
+    if (destination) proceed(); else canReplace(proceed);
   }
 
   const unavailable = session?.state === 'forbidden' ? 'Your account does not have access to GitHub integration.' : undefined;
@@ -177,16 +198,17 @@ function GitHubConnector({ disabled, connect, canReplace, presentation = 'menu' 
       headline="GitHub"
       headlineAs="h3"
       supporting={isPending ? 'Checking account…' : connected ? 'Connected as @' + connected.login : sessionError ? errorMessage(sessionError) : 'Connect GitHub to open a repository and submit merge requests.'}
-      actions={
-        <Button variant="outlined" size="small" disabled={disabled || Boolean(unavailable)} ref={setOpener} onClick={() => { resetConnection(); setOpen(true); }}>
+      actions={<>
+        {attach && <Button size="small" disabled={disabled || Boolean(unavailable)} onClick={() => { resetConnection(); setDestination(true); setEmpty(false); setOpen(true); }}>Save project to GitHub</Button>}
+        <Button variant="outlined" size="small" disabled={disabled || Boolean(unavailable)} ref={setOpener} onClick={() => { resetConnection(); setDestination(false); setEmpty(false); setOpen(true); }}>
           {connected ? 'Choose repository' : 'Connect account'}
         </Button>
-      }
+      </>}
     /> : <CommandMenu label="Manage integrations" triggerRef={setOpener} status={connected ? 'GitHub connected as @' + connected.login : ''}
       sections={[[{ label: 'Open GitHub repository…', icon: <GitPullRequest aria-hidden="true" />, title: unavailable,
-        disabled: disabled || Boolean(unavailable), run: () => { resetConnection(); setOpen(true); } }]]} />}
+        disabled: disabled || Boolean(unavailable), run: () => { resetConnection(); setDestination(false); setEmpty(false); setOpen(true); } }]]} />}
     <ActionDialog open={open} busy={busy} opener={opener} onOpenChange={(next) => { if (!busy) setOpen(next); }}
-      title="Open GitHub repository" description={connected ? 'Connected as @' + connected.login :
+      title={destination ? 'Save project to GitHub' : 'Open GitHub repository'} description={connected ? 'Connected as @' + connected.login :
         'Sign in to see the repositories available to you.'}>
       <form className="grid gap-space200" onSubmit={(event) => { event.preventDefault(); openRepository(); }}>
         {isPending && <div className="workspace-loading-center"><Loading label="Checking GitHub session" /></div>}
@@ -201,12 +223,12 @@ function GitHubConnector({ disabled, connect, canReplace, presentation = 'menu' 
             }
           }}>{checkingSignIn ? 'Continue in GitHub' : 'Sign in to GitHub'}</ButtonLink>}
         {connected && (repositories.length ? <>
-          <p className="copy-small tone-supporting">Opening a repository starts a new merge request workspace.</p>
-          <Select id="git-repository" label="Repository" value={repository} onChange={(event) => setPreferredRepository(event.target.value)} disabled={busy}>
+          <p className="copy-small tone-supporting">{empty ? 'This repository is empty. Initialize its default branch with an empty .gitkeep file, then review the project files for a merge request.' : destination ? 'Review the current project against this destination before saving.' : 'Opening a repository starts a new merge request workspace.'}</p>
+          <Select id="git-repository" label="Repository" value={repository} onChange={(event) => { setPreferredRepository(event.target.value); setEmpty(false); }} disabled={busy}>
             {repositories.map((name) => <SelectOption key={name} value={name}>{name}</SelectOption>)}
           </Select>
           <TextField label="Token folder" placeholder="Optional, e.g. tokens" value={root} disabled={busy}
-            onChange={(event) => setRoot(event.target.value)} supporting="Leave empty to scan the repository root." />
+            onChange={(event) => { setRoot(event.target.value); setEmpty(false); }} supporting={destination ? 'Leave empty to save at the repository root. A new folder is created when saved.' : 'Leave empty to scan the repository root.'} />
           {connected.appInstallUrl && <ButtonLink variant="text" size="small" className="justify-self-start" href={connected.appInstallUrl} target="_blank" rel="noreferrer">
             Manage repositories on GitHub
           </ButtonLink>}
@@ -218,7 +240,7 @@ function GitHubConnector({ disabled, connect, canReplace, presentation = 'menu' 
         </>)}
         {error && <Alert variant="destructive"><AlertDescription>{errorMessage(error)}</AlertDescription></Alert>}
         {connected && repositories.length > 0 && <div className="flex justify-end">
-          <Button type="submit" loading={busy} disabled={!repository}>Open repository</Button>
+          <Button type="submit" loading={busy} disabled={!repository}>{empty ? 'Initialize repository' : destination ? 'Review destination' : 'Open repository'}</Button>
         </div>}
       </form>
     </ActionDialog>

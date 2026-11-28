@@ -152,8 +152,8 @@ function valueKey(value: JsonValue | undefined): string | undefined {
   return value === undefined ? undefined : JSON.stringify(canonical(value));
 }
 
-export function openWorkspace(name: string, sources: readonly Source[]): Workspace {
-  readProject(sources);
+export function openWorkspace(name: string, sources: readonly Source[], validateProject = true): Workspace {
+  if (validateProject) readProject(sources);
   const paths = new Set<string>();
   const files = sources.map(({ path, text }) => {
     if (/[\\:\r\n]/u.test(path) || path.split('/').some((part) => !part || part === '.' || part === '..') || paths.has(path)) {
@@ -797,12 +797,12 @@ function reviewSavedFiles(original: Workspace, files: readonly WorkspaceFile[]) 
 }
 
 export function reviewWorkspace(workspace: Workspace): Review {
-  const original = openWorkspace(workspace.name, workspace.baseline);
+  const original = openWorkspace(workspace.name, workspace.baseline, false);
   return reviewSavedFiles(original, workspace.files);
 }
 
 export function reviewRepositorySources(name: string, baseline: readonly Source[], sources: readonly Source[]): Review {
-  return reviewSavedFiles(openWorkspace(name, baseline), openWorkspace(name, sources).files);
+  return reviewSavedFiles(openWorkspace(name, baseline, false), openWorkspace(name, sources).files);
 }
 
 export function reviewAgainstLatest(workspace: Workspace, latest: Workspace, choices: readonly RepositoryChoice[] = []): Review | null {

@@ -109,14 +109,16 @@ export function WorkspaceRecovery({ ref, id, work, enabled, open, setOpen, resum
     void listRecovery().then(values => { if (active) { setRecords(values); initialRecovery(values); } return undefined; }, (failure: unknown) => { if (active) { setProblem({ message: errorMessage(failure) }); startup?.done(); } return undefined; });
     return () => { active = false; };
   }, [setOpen, showOnStart, startup]);
-  const persist = useCallback(() => {
+  const persist = useCallback((retry = false) => {
     queue.current = queue.current.then(async () => {
+      if (retry) failed.current.delete(id);
       if (failed.current.has(id) || saved.current.get(id) === serialized) return undefined;
       reportStatus({ id, state: 'saving' });
       try {
         const record = await saveRecovery(id, versions.current.get(id) ?? 0, work);
         if (activeId.current === id) rememberActiveRecovery(id);
         versions.current.set(id, record.revision); saved.current.set(id, serialized);
+        setProblem(previous => previous?.id === id ? undefined : previous);
         setRecords(values => [record, ...values.filter(value => value.id !== id)]);
         reportStatus({ id, state: 'saved' });
         if (!notified.current.has(id)) { notified.current.add(id); setNotice({ id, message: 'Local recovery copy saved in this browser.' }); }
@@ -156,7 +158,7 @@ export function WorkspaceRecovery({ ref, id, work, enabled, open, setOpen, resum
     queue.current = operation.catch(() => undefined);
     return operation;
   }, [eraseRecords]);
-  useImperativeHandle(ref, () => ({ flush: persist, remove, removeShared }), [persist, remove, removeShared]);
+  useImperativeHandle(ref, () => ({ flush: () => persist(true), remove, removeShared }), [persist, remove, removeShared]);
   function restore(record: RecoveryRecord, imported = false) {
     canReplace(() => {
       const next = imported ? { ...record, id: crypto.randomUUID(), revision: 0, updated: Date.now() } : record;
@@ -166,7 +168,7 @@ export function WorkspaceRecovery({ ref, id, work, enabled, open, setOpen, resum
         versions.current.set(next.id, next.revision); failed.current.delete(next.id); setProblem(undefined);
         if (!imported) {
           const signature = JSON.stringify({ name: next.name, files: next.files, baseline: next.baseline, folder: next.folder, ...(next.github ? { github: next.github } : {}), ...(next.editor ? { editor: next.editor } : {}),
-            ...(next.repositoryReview ? { repositoryReview: next.repositoryReview } : {}), ...(next.shared ? { shared: next.shared } : {}) });
+            ...(next.repositoryReview ? { repositoryReview: next.repositoryReview } : {}), ...(next.shared ? { shared: next.shared } : {}), ...(next.folderLocation ? { folderLocation: next.folderLocation } : {}) });
           saved.current.set(next.id, signature); notified.current.add(next.id); reportStatus({ id: next.id, state: 'saved' });
         }
         setOpen(false);

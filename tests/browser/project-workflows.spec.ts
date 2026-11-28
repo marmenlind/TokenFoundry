@@ -218,7 +218,7 @@ test('cloud and Figma acknowledge project revisions independently and retain the
   await expect(figma).toHaveAttribute('data-status', 'good');
 });
 
-test('an interrupted folder write resumes its own partial source and manifest without a false conflict', async ({ page, browserName }) => {
+for (const reload of [false, true]) test('an interrupted folder write resumes ' + (reload ? 'after a browser reload' : 'in the same session') + ' without a false conflict', async ({ page, browserName }) => {
   test.skip(browserName !== 'chromium', 'Writable folder handles require Chromium.');
   await page.addInitScript(() => {
     window.showDirectoryPicker = async () => {
@@ -226,12 +226,13 @@ test('an interrupted folder write resumes its own partial source and manifest wi
       const initial = await (await directory.getFileHandle('z.tokens.json', { create: true })).createWritable();
       await initial.write('{"gap":{"$type":"number","$value":8}}'); await initial.close();
       let failed = false;
+      try { await directory.getFileHandle('.failed'); failed = true; } catch { /* First attempt. */ }
       function wrap(handle: FileSystemFileHandle) {
         const create = handle.createWritable.bind(handle);
         return Object.assign(handle, { createWritable: async (options?: FileSystemCreateWritableOptions) => {
           const stream = await create(options); const close = stream.close.bind(stream);
           return Object.assign(stream, { close: async () => {
-            if (handle.name === 'new.tokens.json' && !failed) { failed = true; throw new Error('Interrupted source write'); }
+            if (handle.name === 'new.tokens.json' && !failed) { failed = true; await directory.getFileHandle('.failed', { create: true }); throw new Error('Interrupted source write'); }
             await close();
           } });
         } });
@@ -262,6 +263,13 @@ test('an interrupted folder write resumes its own partial source and manifest wi
   await page.getByRole('dialog', { name: 'Add token sources', exact: true }).getByRole('button', { name: 'Apply to workspace', exact: true }).click();
   await reviewSave(page);
   await expect(page.getByText(/Saving stopped partway through/u)).toBeVisible();
+  if (reload) {
+    await expect.poll(async () => (await recoveryCopies(page)).some(record => record.folderLocation?.write?.created.includes('new.tokens.json'))).toBe(true);
+    await page.reload();
+    await page.getByRole('dialog', { name: 'Recover local work', exact: true }).getByRole('button', { name: 'Resume', exact: true }).click();
+    await expect(page.locator('.workspace-save-state')).toHaveText('Folder access needed');
+    await command(page, 'Reconnect folder…');
+  }
   const review = page.getByRole('dialog', { name: 'Review changes', exact: true });
   await review.getByRole('button', { name: 'Save to folder', exact: true }).click();
   await expect(review).toBeHidden();

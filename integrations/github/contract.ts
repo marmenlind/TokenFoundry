@@ -8,6 +8,9 @@ export interface RepositorySnapshot {
   files: { path: string; text: string }[];
   branch?: string;
   pullRequest?: string;
+  empty?: boolean;
+  /** First-save read boundary, retained in recovery until the reviewed project is published. */
+  destinationPaths?: string[];
 }
 
 export interface PullRequestProposal {
@@ -44,7 +47,9 @@ export function isSnapshot(value: unknown): value is RepositorySnapshot {
   return isRecord(value) && typeof value['repository'] === 'string' && repositoryName.test(value['repository']) &&
     typeof value['revision'] === 'string' && commitOid.test(value['revision']) && typeof value['root'] === 'string' && isUnknownArray(value['files']) &&
     value['files'].every(sourceFile) && (value['branch'] === undefined || typeof value['branch'] === 'string' && proposalBranch.test(value['branch'])) &&
-    (value['pullRequest'] === undefined || pullRequestUrl(value['pullRequest'], value['repository']));
+    (value['pullRequest'] === undefined || pullRequestUrl(value['pullRequest'], value['repository'])) &&
+    (value['empty'] === undefined || typeof value['empty'] === 'boolean') &&
+    (value['destinationPaths'] === undefined || isUnknownArray(value['destinationPaths']) && value['destinationPaths'].length <= 200 && value['destinationPaths'].every(path => typeof path === 'string'));
 }
 
 export function isProposal(value: unknown): value is PullRequestProposal {

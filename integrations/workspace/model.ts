@@ -56,9 +56,10 @@ export const isRepositoryPin = (value: unknown): value is RepositoryPin => isRec
   typeof value['root'] === 'string' && typeof value['revision'] === 'string' && commitOid.test(value['revision']) &&
   (value['branch'] === undefined || typeof value['branch'] === 'string' && proposalBranch.test(value['branch'])) &&
   (value['pullRequest'] === undefined || typeof value['pullRequest'] === 'string' && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/u.test(value['pullRequest']));
+const checkpointFiles = (value: unknown): value is SourceFile[] => sourceFiles(value) || isUnknownArray(value) && value.length === 0;
 export const isWorkspaceInput = (value: unknown): value is WorkspaceInput => isRecord(value) && typeof value['name'] === 'string' && !!value['name'].trim() &&
-  sourceFiles(value['files']) && sourceFiles(value['baseline']) && (value['repository'] === undefined || isRepositoryPin(value['repository']));
-const isSource = (value: unknown): value is SourceSnapshot => isRecord(value) && isIdentity(value['revision']) && sourceFiles(value['files']);
+  sourceFiles(value['files']) && checkpointFiles(value['baseline']) && (value['repository'] === undefined || isRepositoryPin(value['repository']));
+const isSource = (value: unknown): value is SourceSnapshot => isRecord(value) && isIdentity(value['revision']) && checkpointFiles(value['files']);
 export const isSharedRecovery = (value: unknown): value is SharedRecovery => isRecord(value) && isIdentity(value['id']) && typeof value['origin'] === 'string' && isSource(value['accepted']) &&
   Object.keys(value).every(key => ['id', 'origin', 'accepted', 'checkpoint', 'repository'].includes(key)) &&
   (value['checkpoint'] === undefined || isSource(value['checkpoint'])) && (value['repository'] === undefined || isRepositoryPin(value['repository']));
@@ -106,8 +107,8 @@ export function workspaceSource(state: SharedWorkspace, revision = state.draft):
   if (!source) throw new SourceSnapshotUnavailable('This source revision is unavailable. Retain your draft and review the current workspace.');
   return source;
 }
-async function checkedSource(files: SourceFile[]): Promise<SourceSnapshot> {
-  openWorkspace('Source', files); // Validates paths and duplicates; malformed source remains recoverable.
+async function checkedSource(files: SourceFile[], validateProject = true): Promise<SourceSnapshot> {
+  openWorkspace('Source', files, validateProject); // Only physical checkpoints may have incomplete manifest membership.
   if (new TextEncoder().encode(JSON.stringify(files)).length > 8 * 1024 * 1024) throw new Error('The workspace exceeds the configured 8 MB source limit.');
   return { revision: await sourceRevision(files), files };
 }
@@ -135,7 +136,7 @@ function withSource(state: SharedWorkspace, source: SourceSnapshot): SharedWorks
 }
 export async function createWorkspace(id: string, input: WorkspaceInput): Promise<SharedWorkspace> {
   if (!isIdentity(id) || !isWorkspaceInput(input)) throw new Error('The workspace is incomplete.');
-  const [draft, baseline] = await Promise.all([checkedSource(input.files), checkedSource(input.baseline)]);
+  const [draft, baseline] = await Promise.all([checkedSource(input.files), checkedSource(input.baseline, false)]);
   return { format: 'token-foundry/workspace', schemaVersion: 1, id, version: 1, name: input.name, draft: draft.revision, baseline: baseline.revision,
     sources: draft.revision === baseline.revision ? [draft] : [draft, baseline], ...(input.repository ? { repository: input.repository } : {}),
     documents: [], incoming: [], activity: [{ version: 1, kind: 'created', at: Date.now() }] };
@@ -145,7 +146,7 @@ export async function saveWorkspace(state: SharedWorkspace, before: string, inpu
   if (!isWorkspaceInput(input)) throw new Error('The workspace draft is incomplete.');
   const previous = workspaceSource(state, before);
   const files = before === state.draft ? input.files : mergeWorkspaceSources(state.name, previous.files, input.files, workspaceSource(state).files);
-  const [draft, baseline] = await Promise.all([checkedSource(files), checkedSource(input.baseline)]);
+  const [draft, baseline] = await Promise.all([checkedSource(files), checkedSource(input.baseline, false)]);
   if (state.repositorySave && !state.repositorySave.result && (baseline.revision !== state.baseline || !sameSourceValue(input.repository, state.repository))) throw new Error('Finish the interrupted repository save before changing its checkpoint. Your draft is retained.');
   if (draft.revision === state.draft && baseline.revision === state.baseline && sameSourceValue(input.repository, state.repository)) return state;
   // A stale client cannot silently move the repository checkpoint backwards.
@@ -172,7 +173,7 @@ export async function beginRepositorySave(state: SharedWorkspace, request: PullR
   const files = new Map(workspaceSource(state, state.baseline).files.map(file => [file.path, file.text]));
   const seen = new Set<string>();
   for (const change of request.changes) {
-    if (seen.has(change.path) || !change.path.startsWith(root + '/') || (files.get(change.path) ?? null) !== change.before || change.before === change.after) throw new Error('The reviewed changes do not match the repository baseline.');
+    if (seen.has(change.path) || root && !change.path.startsWith(root + '/') || (files.get(change.path) ?? null) !== change.before || change.before === change.after) throw new Error('The reviewed changes do not match the repository baseline.');
     seen.add(change.path);
     if (change.after === null) files.delete(change.path); else files.set(change.path, change.after);
   }

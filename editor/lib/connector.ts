@@ -17,4 +17,6 @@ export interface WorkspaceConnectorProps {
   disabled: boolean;
   canReplace: (proceed: () => void, cancel?: () => void) => void;
   connect: (connection: WorkspaceConnection) => void;
+  attach?: (connection: WorkspaceConnection) => void;
+  paths?: readonly string[];
 }

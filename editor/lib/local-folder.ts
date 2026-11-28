@@ -9,6 +9,8 @@ import type { Workspace } from '../../lib/workspace.ts';
 import { mergeRepositorySources } from '../../lib/repository-merge.ts';
 import type { RepositoryChoice } from '../../lib/repository-merge.ts';
 import { projectSources } from '../../lib/project.ts';
+import { reviewSourcePath } from '../../lib/workspace.ts';
+import type { FolderRecovery } from './recovery.ts';
 
 type WritableDirectory = FileSystemDirectoryHandle & {
   requestPermission(options: { mode: 'readwrite' }): Promise<PermissionState>;
@@ -97,10 +99,14 @@ export function decodeFolderCandidate(path: string, bytes: ArrayBuffer) {
   }
 }
 
-async function readFolderSources(handles: ReadonlyMap<string, FileSystemFileHandle>) {
+async function readFolderSources(handles: ReadonlyMap<string, FileSystemFileHandle>, extra: readonly string[] = [], scan = false, incomplete = false) {
   const manifest = handles.get(projectFile);
-  const declared = manifest ? parseProject(await readFile(manifest, projectFile)).files : undefined;
-  const sources = await Promise.all([...handles].filter(([path]) => declared ? path === projectFile || declared.includes(path) : isFolderCandidate(path))
+  let declared: string[] | undefined;
+  if (manifest) {
+    try { declared = parseProject(await readFile(manifest, projectFile)).files; }
+    catch (failure) { if (!incomplete) throw failure; }
+  }
+  const sources = await Promise.all([...handles].filter(([path]) => extra.includes(path) || scan && isFolderCandidate(path) || (declared ? path === projectFile || declared.includes(path) : isFolderCandidate(path)))
     .toSorted(([a], [b]) => a.localeCompare(b)).map(async ([path, handle]) => {
     const text = decodeFolderCandidate(path, await (await handle.getFile()).arrayBuffer());
     return text === undefined ? [] : [{ path, text }];
@@ -116,16 +122,32 @@ async function readFile(handle: FileSystemFileHandle, path: string) {
   }
 }
 
-export async function openLocalFolder(folder: WritableDirectory) {
+export async function openLocalFolder(folder: WritableDirectory, options: {
+  destination?: boolean; paths?: readonly string[]; recovery?: FolderRecovery;
+  journal?: (state: FolderRecovery) => Promise<void>;
+} = {}) {
   const handles = await listFiles(folder);
-  const selected = folderTokenSources(await readFolderSources(handles));
-  if (!selected.length) throw new Error(emptyFolder);
+  const raw = await readFolderSources(handles, options.paths, options.destination, !!options.recovery?.write);
+  if (options.recovery && !options.recovery.write && options.recovery.baseline.some(file => file.path === projectFile) && !handles.has(projectFile)) {
+    throw new Error('This folder has no saved project manifest. Choose the original folder or use Save project to folder to save a copy.');
+  }
+  const selected = options.destination ? raw.filter(file => file.path === projectFile || options.paths?.includes(file.path) || folderTokenSources([file]).length) : folderTokenSources(raw);
+  if (!selected.length && !options.destination) throw new Error(emptyFolder);
   const opened = selected.reduce((sum, file) => sum + file.text.length, 0) >= 64_000 ?
-    await openWorkspaceInWorker(folder.name, selected) : openWorkspace(folder.name, selected);
-  const workspace = portableWorkspace({ ...opened, name: readProject(selected)?.name ?? folder.name });
+    !options.destination ? await openWorkspaceInWorker(folder.name, selected) : openWorkspace(folder.name, selected, false) : openWorkspace(folder.name, selected, !options.destination);
+  const workspace = options.destination ? opened : portableWorkspace({ ...opened, name: readProject(selected)?.name ?? folder.name });
+  const excluded = [...(options.recovery?.excluded ?? [...handles.keys()].filter(path => options.destination ? !options.paths?.includes(path) : !selected.some(file => file.path === path)))];
+  let pending = options.recovery?.write;
+  const checkpoint = async (baseline: Workspace['baseline'], write = pending) => {
+    await options.journal?.({ name: folder.name, baseline: [...baseline], excluded,
+      ...(write ? { write } : {}) });
+  };
 
-  const reserved = new Map<string, string>();
-  let interruptedWrite = false;
+  const reserved = new Map((pending?.created ?? []).flatMap(path => {
+    const text = pending?.after.find(file => file.path === path)?.text;
+    return text === undefined ? [] : [[path, text] as const];
+  }));
+  let interruptedWrite = !!pending;
   async function parentHandle(path: string, create: boolean) {
     const parts = path.split('/');
     const name = requireValue(parts.pop(), 'file name');
@@ -137,14 +159,14 @@ export async function openLocalFolder(folder: WritableDirectory) {
 
   async function save(next: Workspace) {
     if (await folder.requestPermission({ mode: 'readwrite' }) !== 'granted') {
-      throw new Error('Write access was declined. Allow access and try again, or download a patch.');
+      throw new Error('Write access was declined. Allow access and try again, or download the project.');
     }
     const current = await listFiles(folder);
     const changes = new Map(workspaceChanges(next).map(change => [change.path, change]));
     const paths = new Set([...next.baseline.map(({ path }) => path), ...changes.keys()]);
-    const additions = new Map([...current].filter(([path]) => !paths.has(path)));
+    const additions = new Map([...current].filter(([path]) => !paths.has(path) && !excluded.includes(path)));
     if (!current.has(projectFile) && ([...additions.keys()].some(isNamedSource) || folderTokenSources(await readFolderSources(additions)).length)) {
-      throw new Error('The set of token files changed on disk. Download the patch or reopen the folder to review the current files.');
+      throw new Error('The set of token files changed on disk. Refresh the folder and review the changes before saving.');
     }
     const checked = await Promise.all([...paths].map(async path => {
       const handle = current.get(path);
@@ -157,6 +179,9 @@ export async function openLocalFolder(folder: WritableDirectory) {
       if (observed !== before && observed !== after && !(observed === '' && reserved.get(path) === after)) throw changedOnDisk(path);
       return { path, handle, observed, after };
     }));
+    const intent = { before: [...next.baseline], after: next.files.map(({ path, text }) => ({ path, text })), created: [...reserved.keys()] };
+    pending = intent;
+    await checkpoint(next.baseline);
     const streams = new Map<string, FileSystemWritableFileStream>();
     let committing = false;
     // Serialize writes and deletes so retries can identify what reached disk.
@@ -183,6 +208,8 @@ export async function openLocalFolder(folder: WritableDirectory) {
           committing = true;
           if (await readFile(file.handle, path) !== '') throw changedOnDisk(path);
           file.observed = '';
+          intent.created = [...reserved.keys()];
+          await checkpoint(next.baseline);
         }
         const stream = await file.handle.createWritable(writeOptions);
         streams.set(path, stream);
@@ -212,6 +239,8 @@ export async function openLocalFolder(folder: WritableDirectory) {
       }
       reserved.clear();
       interruptedWrite = false;
+      pending = undefined;
+      await checkpoint(next.files);
     } catch (failure) {
       await Promise.allSettled([...streams.values()].map(stream => stream.abort()));
       if (!committing) throw failure;
@@ -225,17 +254,57 @@ export async function openLocalFolder(folder: WritableDirectory) {
     // A partially written manifest may list files not written yet. Resume the
     // reviewed write through save's per-file preflight instead of interpreting
     // our own partial output as a new external project snapshot.
-    if (interruptedWrite) return next;
-    const observed = folderTokenSources(await readFolderSources(await listFiles(folder)));
-    const merged = mergeRepositorySources(next.baseline, next.files, observed, choices);
+    if (interruptedWrite && !options.recovery && pending && next.files.length === pending.after.length &&
+      next.files.every(file => pending?.after.some(source => source.path === file.path && source.text === file.text))) return next;
+    const current = await listFiles(folder);
+    const available = await readFolderSources(current, [...next.baseline, ...next.files].map(file => file.path), true, !!pending);
+    const manifest = available.find(file => file.path === projectFile);
+    const declared = manifest && !(manifest.text === '' && reserved.has(projectFile)) ? parseProject(manifest.text).files : [];
+    const previousManifest = next.baseline.find(file => file.path === projectFile);
+    const previous = previousManifest && previousManifest.text !== '' ? parseProject(previousManifest.text).files : [];
+    for (const path of declared) if (!previous.includes(path)) {
+      const index = excluded.indexOf(path);
+      if (index >= 0) excluded.splice(index, 1);
+    }
+    if (manifest) for (const path of previous) {
+      if (!declared.includes(path) && current.has(path) && !excluded.includes(path)) excluded.push(path);
+    }
+    const candidates = new Set(folderTokenSources(available.filter(file => file.path !== projectFile)).map(file => file.path));
+    const observed = available.filter(file => file.path === projectFile || declared.includes(file.path) && !excluded.includes(file.path) ||
+      !excluded.includes(file.path) && !previous.includes(file.path) && candidates.has(file.path) ||
+      next.files.some(source => source.path === file.path) && !next.baseline.some(source => source.path === file.path) ||
+      !manifest && next.baseline.some(source => source.path === file.path));
+    let base = [...next.baseline];
+    let draft = next;
+    if (interruptedWrite && pending) {
+      for (const file of observed) {
+        if (pending.after.some(after => after.path === file.path && after.text === file.text) || file.text === '' && reserved.has(file.path)) {
+          base = [...base.filter(source => source.path !== file.path), file];
+        }
+      }
+      for (const file of pending.before) if (!current.has(file.path) && !pending.after.some(after => after.path === file.path)) base = base.filter(source => source.path !== file.path);
+    } else {
+      const missing = base.filter(file => file.path !== projectFile && !current.has(file.path));
+      const added = observed.filter(file => file.path !== projectFile && !base.some(source => source.path === file.path));
+      for (const from of missing) {
+        const matches = added.filter(file => file.text === from.text);
+        if (matches.length !== 1 || missing.filter(file => file.text === from.text).length !== 1) continue;
+        const to = requireValue(matches[0], 'renamed source');
+        if (draft.files.some(file => file.path === from.path)) draft = reviewSourcePath(draft, from.path, to.path).next;
+        base = base.map(file => file.path === from.path ? { path: to.path, text: file.text } : file);
+      }
+    }
+    let merged = mergeRepositorySources(base, draft.files, observed, choices);
+    const ownedManifest = next.files.find(file => file.path === projectFile);
+    if (ownedManifest && !merged.some(file => file.path === projectFile)) merged = projectSources(next.name, [...merged, ownedManifest]);
     const name = readProject(merged)?.name ?? next.name;
     const sources = merged.some(file => file.path === projectFile) ? projectSources(name, merged) : merged;
     return { ...openWorkspace(name, sources), baseline: observed };
   }
 
-  return { workspace, save, refresh };
+  return { workspace, observed: selected, excluded, save, refresh };
 }
 
 function changedOnDisk(path: string): Error {
-  return new Error(path + ' changed on disk. Download the patch or reopen the folder to review the current files.');
+  return new Error(path + ' changed on disk. Refresh the folder and review the changes before saving.');
 }

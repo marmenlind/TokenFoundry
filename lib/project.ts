@@ -33,7 +33,7 @@ export function parseProject(text: string): ProjectManifest {
   }
   const { projectId, name, files, entrypoints } = value;
   if (typeof projectId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(projectId) ||
-    typeof name !== 'string' || !name.trim() || !Array.isArray(files) || !files.length || files.length >= maximumFiles ||
+    typeof name !== 'string' || !name.trim() || !Array.isArray(files) || files.length >= maximumFiles ||
     !files.every((path): path is string => typeof path === 'string' && validProjectPath(path) && !isProjectFile(path)) ||
     !uniqueSourcePaths(files) ||
     entrypoints !== undefined && (!Array.isArray(entrypoints) || !entrypoints.every((path): path is string => typeof path === 'string' && files.includes(path)) || new Set(entrypoints).size !== entrypoints.length)) {
@@ -81,7 +81,6 @@ export function projectSources(name: string, sources: readonly ProjectSource[], 
     format: 'token-foundry/project' as const, schemaVersion: 1 as const, projectId: crypto.randomUUID(), name, files: [],
   };
   const files = sources.filter(file => !isProjectFile(file.path));
-  if (!files.length) throw new Error('A project needs at least one source file.');
   if (files.some(file => !file.path.startsWith(prefix) || !validProjectPath(file.path.slice(prefix.length))) || !uniqueSourcePaths(files.map(file => file.path))) {
     throw new Error('Project sources need unique relative paths inside the project directory.');
   }

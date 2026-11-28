@@ -25,15 +25,24 @@ export interface RecoveryEditor {
   figmaReviews?: { open: string; entries: IncomingReviewRecovery[] };
   stagedFigmaDraft?: Draft;
 }
+export interface FolderRecovery {
+  name: string; baseline: Source[]; excluded: string[];
+  write?: { before: Source[]; after: Source[]; created: string[] };
+  choices?: RepositoryChoiceDraft[];
+}
 export interface RecoveryWork {
   name: string; files: Source[]; baseline: Source[]; github?: RepositorySnapshot; folder: boolean;
   editor?: RecoveryEditor;
   repositoryReview?: { snapshot: RepositorySnapshot; choices: RepositoryChoiceDraft[] };
   shared?: SharedRecovery;
+  folderLocation?: FolderRecovery;
 }
 export interface RecoveryRecord extends RecoveryWork { id: string; revision: number; updated: number }
 const isSources = (value: unknown): value is Source[] => isUnknownArray(value) && value.every(file => isRecord(file) && typeof file['path'] === 'string' && typeof file['text'] === 'string');
 const isStrings = (value: unknown): value is string[] => isUnknownArray(value) && value.every(part => typeof part === 'string');
+export const isFolderRecovery = (value: unknown): value is FolderRecovery => isRecord(value) && typeof value['name'] === 'string' && isSources(value['baseline']) && isStrings(value['excluded']) &&
+  (value['choices'] === undefined || isUnknownArray(value['choices']) && value['choices'].every(isRepositoryChoiceDraft)) &&
+  (value['write'] === undefined || isRecord(value['write']) && isSources(value['write']['before']) && isSources(value['write']['after']) && isStrings(value['write']['created']));
 const isInputs = (value: unknown): value is Record<string, string> => isRecord(value) && Object.values(value).every(part => typeof part === 'string');
 const isOrigin = (value: unknown): value is ResolverOrigin => isRecord(value) && typeof value['file'] === 'string' && isStrings(value['parts']) &&
   ['set', 'modifier', 'context'].every(key => value[key] === undefined || typeof value[key] === 'string');
@@ -58,6 +67,7 @@ const isEditor = (value: unknown): value is RecoveryEditor => isRecord(value) &&
 export const isRecoveryRecord = (value: unknown): value is RecoveryRecord => isRecord(value) && typeof value['id'] === 'string' &&
   typeof value['revision'] === 'number' && Number.isSafeInteger(value['revision']) && value['revision'] > 0 && typeof value['updated'] === 'number' &&
   typeof value['name'] === 'string' && isSources(value['files']) && isSources(value['baseline']) && typeof value['folder'] === 'boolean' &&
+  (value['folderLocation'] === undefined || isFolderRecovery(value['folderLocation'])) &&
   (value['github'] === undefined || isSnapshot(value['github'])) && (value['editor'] === undefined || isEditor(value['editor'])) &&
   (value['shared'] === undefined || isSharedRecovery(value['shared'])) &&
   (value['repositoryReview'] === undefined || isRecord(value['repositoryReview']) && isSnapshot(value['repositoryReview']['snapshot']) &&

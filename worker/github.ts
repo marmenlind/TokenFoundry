@@ -7,7 +7,7 @@ import type { TokenFile } from '../lib/token-types.ts';
 import { errorMessage, isRecord, isUnknownArray } from '../lib/json.ts';
 import { reviewRepositorySources } from '../lib/workspace.ts';
 import { fail, limitedText } from './http.ts';
-import { parseProject, projectFile, projectMembers } from '../lib/project.ts';
+import { parseProject, projectFile, projectMembers, validProjectPath } from '../lib/project.ts';
 
 export const maximumFileBytes = 512 * 1024;
 export const maximumWorkspaceBytes = 2 * 1024 * 1024;
@@ -15,7 +15,6 @@ export const maximumWorkspaceBytes = 2 * 1024 * 1024;
 const maximumFiles = 40;
 const maximumChanges = 16;
 const apiOrigin = 'https://api.github.com';
-const pathSegment = /^[a-z\d_-][a-z\d_.-]*$/iu;
 const tokenFile = /(?:^|\/)(?:tokens\.json|[^/]+\.tokens(?:\.json)?)$/iu;
 const resolverFile = /\.resolver\.json$/iu;
 const encoder = new TextEncoder();
@@ -25,7 +24,7 @@ function staleBase(): never {
 }
 
 function safePath(path: string): boolean {
-  return path.split('/').every((part) => pathSegment.test(part));
+  return validProjectPath(path);
 }
 
 export function normalizeRoot(value: unknown): string {
@@ -41,7 +40,7 @@ export interface GitProvider {
   login(): Promise<string>;
   availableRepositories(): Promise<string[]>;
   canEdit(): Promise<boolean>;
-  open(repository: string, root: string, branch?: string): Promise<RepositorySnapshot>;
+  open(repository: string, root: string, branch?: string, destination?: boolean): Promise<RepositorySnapshot>;
   propose(root: string, proposal: PullRequestProposal, beforeWrite?: () => Promise<void>): Promise<{ url: string; branch: string; revision: string }>;
   recoverProposal(proposal: PullRequestProposal): Promise<{ url: string; branch: string; revision: string } | undefined>;
 }
@@ -159,15 +158,19 @@ export class GitHub implements GitProvider {
     return response['tree'].map(object);
   }
 
-  async #directoryTree(tree: string, [directory, ...rest]: string[]): Promise<string> {
+  async #directoryTree(tree: string, [directory, ...rest]: string[], create = false): Promise<string | undefined> {
     if (!directory) return tree;
     const entries = await this.#tree(tree);
     const next = entries.find((item) => item['path'] === directory && item['type'] === 'tree');
-    if (!next) fail(422, 'The token folder does not exist on the default branch.');
-    return this.#directoryTree(oid(next['sha']), rest);
+    if (!next) {
+      if (entries.some(item => item['path'] === directory)) fail(422, 'A file blocks the destination folder.');
+      if (create) return undefined;
+      fail(422, 'The token folder does not exist on the default branch.');
+    }
+    return this.#directoryTree(oid(next['sha']), rest, create);
   }
 
-  async #project(root: string, requestedBranch?: string): Promise<Project> {
+  async #project(root: string, requestedBranch?: string, destination = false, requested: readonly string[] = []): Promise<Project> {
     const metadata = object(await this.#json(this.#prefix));
     const baseBranch = metadata['default_branch'];
     if (typeof baseBranch !== 'string' || !baseBranch) fail(422, 'The repository has no default branch.');
@@ -178,12 +181,13 @@ export class GitHub implements GitProvider {
       if (!pullRequest) fail(409, 'This proposal was merged or closed. Review the latest repository version to continue your draft.', proposalUnavailable);
     }
     const branch = requestedBranch ?? baseBranch;
-    const revision = await this.#ref(branch);
+    const revision = await this.#ref(branch, destination && !requestedBranch);
+    if (!revision && destination && !requestedBranch) return { branch, baseBranch, revision: '0'.repeat(40), files: [], size: 0, documents: new Map(), entries: new Map() };
     if (!revision) fail(409, 'This proposal branch is unavailable. Review the latest repository version to continue your draft.', requestedBranch ? proposalUnavailable : baseChanged);
     const commit = object(await this.#json(this.#prefix + '/git/commits/' + revision));
     const rootTree = oid(object(commit['tree'])['sha']);
-    const tree = root ? await this.#directoryTree(rootTree, root.split('/')) : rootTree;
-    const entries = await this.#tree(tree, true);
+    const tree = root ? await this.#directoryTree(rootTree, root.split('/'), destination) : rootTree;
+    const entries = tree ? await this.#tree(tree, true) : [];
     const prefix = root ? root + '/' : '';
     const occupied = new Map(entries.flatMap(({ path, type }) =>
       typeof path === 'string' ? [[prefix + path, type] as const] : []));
@@ -219,7 +223,11 @@ export class GitHub implements GitProvider {
     } else for (const path of candidates.keys()) {
       if (tokenFile.test(path) || resolverFile.test(path)) include(path);
     }
-    if (!files.size) fail(422, 'The token folder contains no token files or Resolver documents.');
+    for (const relative of requested) {
+      if (!safePath(relative)) fail(400, 'Invalid project source path.');
+      include(prefix + relative);
+    }
+    if (!files.size && !destination) fail(422, 'The token folder contains no token files or Resolver documents.');
 
     if ([...files].some(path => resolverFile.test(path))) {
       const expandSources = async (): Promise<void> => {
@@ -233,7 +241,7 @@ export class GitHub implements GitProvider {
         });
         for (const document of parsed.filter(isResolverFile)) {
           for (const path of compileResolver(document, parsed).sourceFiles) {
-            if (path.toLowerCase().endsWith('.json') || tokenFile.test(path)) include(path);
+            include(path);
           }
         }
         await expandSources();
@@ -244,15 +252,28 @@ export class GitHub implements GitProvider {
   }
 
   async #file(path: string, revision: string): Promise<string> {
-    const response = await this.#request(this.#prefix + '/contents/' + path + '?ref=' + revision, undefined, 'application/vnd.github.raw+json');
+    const response = await this.#request(this.#prefix + '/contents/' + path.split('/').map(encodeURIComponent).join('/') + '?ref=' + revision, undefined, 'application/vnd.github.raw+json');
     if (!response.ok) apiError(response);
     return limitedText(response, maximumFileBytes, 422, true);
   }
 
-  async open(repository: string, root: string, branch?: string): Promise<RepositorySnapshot> {
-    const { revision, files, documents, pullRequest } = await this.#project(root, branch);
+  async open(repository: string, root: string, branch?: string, destination = false, paths: readonly string[] = []): Promise<RepositorySnapshot> {
+    const { revision, files, documents, pullRequest } = await this.#project(root, branch, destination, paths);
     const sources = await Promise.all(files.map(async (path) => ({ path, text: documents.get(path) ?? await this.#file(path, revision) })));
-    return { repository, revision, root, files: sources, ...(branch ? { branch } : {}), ...(pullRequest ? { pullRequest } : {}) };
+    return { repository, revision, root, files: sources, ...(revision === '0'.repeat(40) ? { empty: true } : {}), ...(branch ? { branch } : {}), ...(pullRequest ? { pullRequest } : {}) };
+  }
+
+  async initialize(repository: string, root: string): Promise<RepositorySnapshot> {
+    const current = await this.open(repository, root, undefined, true);
+    if (!current.empty) return current;
+    const response = await this.#transport(new URL(this.#prefix + '/contents/.gitkeep', apiOrigin), {
+      method: 'PUT', headers: { ...this.#headers, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' }, redirect: 'manual',
+      body: JSON.stringify({ message: 'Initialize repository', content: '' }),
+    });
+    if (!response.ok && response.status !== 422) apiError(response);
+    const initialized = await this.open(repository, root, undefined, true);
+    if (initialized.empty) fail(409, 'Repository initialization did not complete. Retry initialization.');
+    return initialized;
   }
 
   async #findPull(repository: string, head: string, base: string): Promise<string | undefined> {
@@ -273,9 +294,13 @@ export class GitHub implements GitProvider {
     return 'https://github.com/' + repository + '/pull/' + number;
   }
 
-  async #ref(head: string): Promise<string | undefined> {
+  async #ref(head: string, empty = false): Promise<string | undefined> {
     const response = await this.#request(this.#prefix + '/git/ref/heads/' + encodeURIComponent(head));
     if (response.status === 404) return undefined;
+    if (response.status === 409 && empty) {
+      const error: unknown = await response.json();
+      if (isRecord(error) && error['message'] === 'Git Repository is empty.') return undefined;
+    }
     if (!response.ok) apiError(response);
     const result: unknown = await response.json();
     return oid(object(object(result)['object'])['sha']);
@@ -339,7 +364,9 @@ export class GitHub implements GitProvider {
 
   async propose(root: string, { repository, revision, changes, branch }: PullRequestProposal, beforeWrite?: () => Promise<void>): Promise<{ url: string; branch: string; revision: string }> {
     if (changes.length > maximumChanges) fail(422, 'Review at most ' + maximumChanges + ' changed files at once.');
-    const project = await this.#project(root, branch);
+    const prefix = root ? root + '/' : '';
+    const project = await this.#project(root, branch, true, changes.map(change => change.path.slice(prefix.length)));
+    if (project.revision === '0'.repeat(40)) fail(422, 'Initialize the empty repository before creating a merge request.');
     if (revision !== project.revision) staleBase();
     const paths = new Set(project.files);
     const seen = new Set<string>();
@@ -347,7 +374,6 @@ export class GitHub implements GitProvider {
     const additions = new Set<string>();
     let size = project.size;
     let count = paths.size;
-    const prefix = root ? root + '/' : '';
     const rootDepth = root ? root.split('/').length : 0;
     for (const { path, before, after } of changes) {
       if (seen.has(path) || !safePath(path) || (prefix && !path.startsWith(prefix))) {
@@ -356,7 +382,7 @@ export class GitHub implements GitProvider {
       seen.add(path);
       if (before === null) {
         const parts = path.split('/');
-        if (project.entries.has(path) || (!tokenFile.test(path) && !path.toLowerCase().endsWith('.json')) ||
+        if (project.entries.has(path) ||
           parts.slice(rootDepth, -1).some((_, index) => {
             const type = project.entries.get(parts.slice(0, rootDepth + index + 1).join('/'));
             return type !== undefined && type !== 'tree';

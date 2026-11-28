@@ -87,10 +87,11 @@ function patched(text: string, patches: readonly Patch[]) {
 export function mergeRepositorySources(baseline: readonly Source[], draftFiles: readonly Source[], repositoryFiles: readonly Source[], choices: readonly RepositoryChoice[] = []): Source[] {
   const identity = (files: readonly Source[]) => {
     const manifest = files.find(file => isProjectFile(file.path));
-    return manifest ? parseProject(manifest.text).projectId : undefined;
+    try { return manifest ? parseProject(manifest.text).projectId : undefined; }
+    catch { return undefined; }
   };
   const localProject = identity(draftFiles), remoteProject = identity(repositoryFiles);
-  if (identity(baseline) && localProject && remoteProject && localProject !== remoteProject) {
+  if (identity(baseline) === localProject && localProject && remoteProject && localProject !== remoteProject) {
     throw new Error('This location now contains another project. Save your draft to a project file, then open the changed location separately.');
   }
   const base = new Map(baseline.map(file => [file.path, file.text]));

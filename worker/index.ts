@@ -130,7 +130,7 @@ export function worker(transport: typeof fetch = (input, init) => fetch(input, i
             });
           }
         }
-        if (request.method === 'POST' && (url.pathname === '/git/open' || url.pathname === '/git/propose')) {
+        if (request.method === 'POST' && ['/git/open', '/git/propose', '/git/initialize'].includes(url.pathname)) {
           const { session: active, token } = requireGit();
           const input = await requestJson(request, url.origin, active.transport);
           if (!isRecord(input) || typeof input['repository'] !== 'string' || !repositoryName.test(input['repository'])) {
@@ -139,10 +139,14 @@ export function worker(transport: typeof fetch = (input, init) => fetch(input, i
           const repository = input['repository'];
           const root = normalizeRoot(input['root']);
           const github = new GitHub(repository, token, transport);
-          if (url.pathname === '/git/open') {
+          if (url.pathname === '/git/open' || url.pathname === '/git/initialize') {
+            if ((input['destination'] === true || url.pathname === '/git/initialize') && !await github.canEdit()) fail(403, 'Repository write access is required.');
+            if (url.pathname === '/git/initialize') return json(await github.initialize(repository, root));
             const branch = input['branch'];
             if (branch !== undefined && (typeof branch !== 'string' || !proposalBranch.test(branch))) fail(400, 'Open a proposal created in Foundry.');
-            return json(await github.open(repository, root, branch));
+            const paths = input['paths'];
+            if (paths !== undefined && (!Array.isArray(paths) || paths.length > 200 || !paths.every((path): path is string => typeof path === 'string'))) fail(400, 'Invalid project source paths.');
+            return json(await github.open(repository, root, branch, input['destination'] === true, paths));
           }
           if (!isProposal(input)) fail(400, 'The reviewed proposal is incomplete.');
           if (input['workspace'] !== undefined) {

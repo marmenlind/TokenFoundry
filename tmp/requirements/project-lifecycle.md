@@ -1,6 +1,6 @@
 # TokenFoundry project lifecycle requirements
 
-Updated 2026-11-28. This replaces docs/figma-foundry-requirements.md and the earlier lifecycle proposal. Old checkmarks are not evidence of current behavior. Public Foundry has optional GitHub, cloud workspaces and Figma; no Sevan-specific environment or product assumptions apply. The already revised start screen is out of scope.
+Updated 2026-11-29. This replaces docs/figma-foundry-requirements.md and the earlier lifecycle proposal. Old checkmarks are not evidence of current behavior. Public Foundry has optional GitHub, cloud workspaces and Figma; no Sevan-specific environment or product assumptions apply. The already revised start screen is out of scope.
 
 Checkpoints before implementation: Foundry efc8d5f; Catalog/Forge f922f0f. Work on codex/portable-projects. Keep new documentation under repository tmp/. Do not publish/deploy as part of this implementation unless requested.
 
@@ -55,7 +55,7 @@ Acceptance journeys: repeated source definitions and real Buttons/Cards; shared 
 
 ## Progress
 
-The first implementation covers source identity, portable projects and save states. Verification and its limits are recorded in [implementation-evidence.md](implementation-evidence.md). This is not a completion claim for the whole lifecycle below.
+The foundation and destination/recovery implementation are on codex/portable-projects. Verification and its limits are recorded in [implementation-evidence.md](implementation-evidence.md). Import composition, source transformations and Figma modes remain separate work.
 
 | Requirements | State and evidence |
 | --- | --- |
@@ -63,14 +63,14 @@ The first implementation covers source identity, portable projects and save stat
 | S4 | Implemented for logical value/type/description edits, bulk edits, Figma proposals and shared deletion. Every equivalent origin is retained. Ambiguous logical edits and unsupported shared structural edits require an explicit source edit. |
 | S5 | Data, rendered Foundry and Figma proposal round trips verified. Physical Figma plugin execution remains unverified in this run. |
 | P1–P6 | Implemented. Manifest/directory and .foundry archive round trips, writable archive save/readback, project-root-relative Git packaging, worker transport, undo/recovery/cloud/Figma source preservation. Copies do not inherit live service bindings. |
-| D1–D4 | Implemented. Browser recovery stays yellow; archive/folder receipts are separate from cloud, Git and Figma. Live file/folder verification, pending edits, failures, external changes and recovered-folder reauthorization are represented separately. Permission revocation and every interruption/restart combination have not all been exercised. |
+| D1–D4 | Implemented. Browser recovery stays yellow; archive/folder receipts are separate from cloud, Git and Figma. Both folder-first and Git-first attachment keep independent checkpoints. Verified denied-write retry, external changes, reload/reconnection and partial-write recovery. Native OS permission prompts were not automated. |
 | L1 | Files and .foundry packages can be added as one reviewed undoable edit. Adding a selected directory is pending. |
 | L2 | Exact same-path copies skip. Differing files require Replace, Skip or another path; renamed imports rebase references. Equivalent token dependencies retain separate physical origins. New logical ambiguity is diagnosed and blocks import; an import-time token-definition conflict chooser/dependency reuse workflow is pending. |
 | L3 | Explicit file split/combine UI is pending. Existing token/group moves remain available where their source mapping is unambiguous. |
-| L4 | Saving an existing draft directly to a new directory/GitHub destination, new target folder creation and empty repository initialization are pending. Complete project download and native .foundry Save As already close the standalone editing lifecycle. Existing Git open/review/update paths retain the manifest. |
-| L5 | Focus/manual/pre-save refresh, independent changes, overlapping edits, external project-name changes, readback and same-session partial-write retry verified. Manifest membership defines the project boundary. Unlisted files stay outside it; stale manifests with missing members block reload. Complete add/delete/rename reconciliation and restart after a partial write remain open. |
-| L6 | Ordinary external source changes are verified. A real local Git branch/reset/merge workflow against a native directory handle remains unverified. No native Git commands or watcher companion are implemented. |
+| L4 | Implemented. Save the active project to a folder or an accessible GitHub repository/root without replacing the draft or project ID. Explicit collision review, unrelated-file preservation, missing Git subfolder creation, deliberate empty-repository initialization and repeated saves to one merge request passed. Live private-repository tests created and updated merge requests #7 and #8. Undo/redo continues to use the attached project root. Git service limits remain 16 changed files per save, 40 opened files, 512 KiB/file and 2 MiB/project. GitHub repository creation is outside the app; the repository selector uses repositories accessible to the signed-in account. |
+| L5 | Implemented for connected/recovered folders. Focus/manual/pre-save refresh reconciles additions, deletions, manifest membership changes and exact, unique byte-matching renames while retaining browser edits. Removing the final source retains a manifest-only project. Initially unrelated files stay excluded until explicitly included; removing membership does not delete the physical file. Before-write recovery journaling, same-session/reload partial-write retry, permission retry, saved conflict input and changed-again re-review passed. An independently opened incomplete manifest still requires restoring its files or updating membership; a known recovery checkpoint can reconcile missing members. |
+| L6 | Implemented as external working-tree reconciliation. A real isolated checkout passed shell branch switching, reset, edit/delete conflicts, reload/reconnection and browser save without moving HEAD or creating commits. The browser test uses native writable streams with a test-only filesystem bridge to that checkout; the native OS directory picker is not exercised. No native Git commands or watcher companion are implemented. |
 | L7 | Source-bearing Figma snapshots and shared acknowledgements verified at the data/protocol layer. Native Figma verification and Resolver mode mapping remain open. |
 | L8 | Catalog starter/subset convenience flow is pending. Normal component exports work as project sources. |
 
-Next implementation work is the destination attachment model for L4, followed by the remaining membership/recovery cases in L5. Keep these separate from plugin publication or infrastructure migration.
+Remaining lifecycle work is L1–L3 and the explicitly pending Figma/subset capabilities. No deployment or publication is part of this change.

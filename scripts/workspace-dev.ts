@@ -5,7 +5,7 @@ import { workspaceBrowser } from '../worker/workspace-routes.ts';
 import { pairingPoll, workspaceInviteRedeem, workspacePlugin } from '../worker/figma-relay.ts';
 import { HttpError } from '../worker/http.ts';
 
-function createNamespace(registry = false, index?: WorkspaceNamespace): WorkspaceNamespace {
+export function createNamespace(registry = false, index?: WorkspaceNamespace, transport?: typeof fetch): WorkspaceNamespace {
       const instances = new Map<string, SharedWorkspaceStore | WorkspaceRegistry>();
       return { idFromName: name => name, get: name => {
         if (typeof name !== 'string') throw new Error('Invalid workspace identity.');
@@ -14,7 +14,7 @@ function createNamespace(registry = false, index?: WorkspaceNamespace): Workspac
         const state = { storage: { get: (key: string) => Promise.resolve(structuredClone(values.get(key))), put: (key: string, value: unknown) => { values.set(key, structuredClone(value)); return Promise.resolve(); },
           delete: (key: string) => Promise.resolve(values.delete(key)), deleteAll: () => { values.clear(); return Promise.resolve(); } },
           blockConcurrencyWhile: <T>(action: () => Promise<T>) => { const next = sequence.then(action); sequence = next.then(() => undefined, () => undefined); return next; } };
-        const instance = registry ? new WorkspaceRegistry(state) : new SharedWorkspaceStore(state, index ? { WORKSPACE_INDEX: index } : {}); instances.set(name, instance); return instance;
+        const instance = registry ? new WorkspaceRegistry(state) : new SharedWorkspaceStore(state, index ? { WORKSPACE_INDEX: index } : {}, transport); instances.set(name, instance); return instance;
       } };
 }
 

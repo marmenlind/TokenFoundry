@@ -31,12 +31,13 @@ function ServiceIndicator({ name, kind, icon, status }: { name: string; kind: st
   </span>;
 }
 
-export function WorkspaceFooterStatus({ phase, connected, loading, localState, view, gitEnabled, repository, dirty, stale, operation, folder, folderState, archive }: {
+export function WorkspaceFooterStatus({ phase, connected, loading, localState, view, gitEnabled, repository, dirty, stale, operation, folder, folderState, folderDirty, archive }: {
   phase: WorkspaceClientState['phase']; connected: boolean; loading: boolean;
   localState: RecoveryStatus['state'] | undefined; view: WorkspaceView | undefined;
   gitEnabled: boolean; repository: RepositoryPin | undefined; dirty: boolean; stale: boolean;
   operation: RepositoryOperation | undefined; folder: 'opened' | 'reconnect' | undefined;
   folderState: 'verified' | 'checking' | 'pending' | 'failed';
+  folderDirty: boolean;
   archive: { name: string; state: 'saved' | 'saving' | 'pending' | 'failed' | 'checking' | 'changed' } | undefined;
 }) {
   const online = useSyncExternalStore(subscribeNetwork, onlineSnapshot);
@@ -67,8 +68,8 @@ export function WorkspaceFooterStatus({ phase, connected, loading, localState, v
   const figma = figmaStatus(view, phase, online, now);
   const disk: ServiceStatus = {
     connection: { state: folder === 'opened' ? 'good' : 'pending', label: folder === 'opened' ? 'Folder opened' : 'Reopen the source folder' },
-    sync: { state: folderState === 'failed' ? 'bad' : folder !== 'opened' || folderState !== 'verified' || dirty ? 'pending' : 'good',
-      label: folder !== 'opened' ? 'Reopen the source folder' : folderState === 'failed' ? 'Folder could not be verified. Refresh and try again.' : folderState === 'checking' ? 'Checking folder…' : folderState === 'pending' ? 'Review folder changes' : dirty ? 'Changes waiting to be saved' : 'Verified on disk' },
+    sync: { state: folderState === 'failed' ? 'bad' : folder !== 'opened' || folderState !== 'verified' || folderDirty ? 'pending' : 'good',
+      label: folder !== 'opened' ? 'Reopen the source folder' : folderState === 'failed' ? 'Folder could not be verified. Refresh and try again.' : folderState === 'checking' ? 'Checking folder…' : folderState === 'pending' ? 'Review folder changes' : folderDirty ? 'Changes waiting to be saved' : 'Verified on disk' },
   };
   const archiveLabel = archive?.state === 'saved' ? 'Project file saved' : archive?.state === 'saving' ? 'Saving project file…' : archive?.state === 'checking' ? 'Checking project file…' :
     archive?.state === 'changed' ? 'Project file changed outside Foundry' : archive?.state === 'failed' ? 'Project file needs attention' : 'Project file has unsaved changes';
