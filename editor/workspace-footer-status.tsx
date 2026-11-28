@@ -38,7 +38,7 @@ export function WorkspaceFooterStatus({ phase, connected, loading, localState, v
   operation: RepositoryOperation | undefined; folder: 'opened' | 'reconnect' | undefined;
   folderState: 'verified' | 'checking' | 'pending' | 'failed';
   folderDirty: boolean;
-  archive: { name: string; state: 'saved' | 'saving' | 'pending' | 'failed' | 'checking' | 'changed' } | undefined;
+  archive: { name: string; state: 'saved' | 'saving' | 'pending' | 'failed' | 'checking' | 'changed' | 'permission' } | undefined;
 }) {
   const online = useSyncExternalStore(subscribeNetwork, onlineSnapshot);
   const offline = !online || phase === 'offline';
@@ -72,14 +72,14 @@ export function WorkspaceFooterStatus({ phase, connected, loading, localState, v
       label: folder !== 'opened' ? 'Reopen the source folder' : folderState === 'failed' ? 'Folder could not be verified. Refresh and try again.' : folderState === 'checking' ? 'Checking folder…' : folderState === 'pending' ? 'Review folder changes' : folderDirty ? 'Changes waiting to be saved' : 'Verified on disk' },
   };
   const archiveLabel = archive?.state === 'saved' ? 'Project file saved' : archive?.state === 'saving' ? 'Saving project file…' : archive?.state === 'checking' ? 'Checking project file…' :
-    archive?.state === 'changed' ? 'Project file changed outside Foundry' : archive?.state === 'failed' ? 'Project file needs attention' : 'Project file has unsaved changes';
+    archive?.state === 'permission' ? 'File access needed' : archive?.state === 'changed' ? 'Project file changed outside Foundry' : archive?.state === 'failed' ? 'Project file needs attention' : 'Project file has unsaved changes';
   return <>
     <span className="workspace-save-state copy-small" aria-live="polite">{folder === 'reconnect' ? 'Folder access needed' : folder === 'opened' ? disk.sync.label : repository ? git.sync.label : connected ? syncLabel : archive ? archiveLabel : localLabel}</span>
     <div className="workspace-status-indicators">
       <ServiceIndicator name="Browser copy" kind="local" icon={<Database aria-hidden="true" />} status={local} />
       {folder && <ServiceIndicator name="Source folder" kind="folder" icon={<FolderOpen aria-hidden="true" />} status={disk} />}
       {archive && <ServiceIndicator name={archive.name} kind="project-file" icon={<Archive aria-hidden="true" />} status={{
-        connection: { state: 'good', label: 'Project file opened' },
+        connection: { state: archive.state === 'permission' ? 'pending' : 'good', label: archive.state === 'permission' ? 'File access needed' : 'Project file opened' },
         sync: { state: archive.state === 'failed' ? 'bad' : archive.state === 'saved' ? 'good' : 'pending', label: archiveLabel },
       }} />}
       <ServiceIndicator name="Cloud workspace" kind="workspace" icon={<DesktopCloud />} status={{ connection: { state: connectionState, label: connectionLabel }, sync: { state: syncState, label: syncLabel } }} />

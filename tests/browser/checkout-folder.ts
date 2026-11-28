@@ -2,6 +2,15 @@ import type { Page } from '@playwright/test';
 import { mkdir, open, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, resolve, sep } from 'node:path';
 
+/** The test bridge must be reselected after reload; its OPFS backing handle is not the checkout. */
+export async function forgetCheckoutHandle(page: Page) {
+  await page.evaluate(() => new Promise<void>((accept, reject) => {
+    const request = indexedDB.deleteDatabase('foundry-destinations');
+    request.addEventListener('success', () => accept());
+    request.addEventListener('error', () => reject(request.error));
+  }));
+}
+
 interface Operation { kind: 'list' | 'read' | 'write' | 'file' | 'directory' | 'remove'; path: string; create?: boolean; bytes?: number[] }
 interface Result { entries?: { name: string; kind: 'file' | 'directory' }[]; bytes?: number[]; error?: string }
 declare global { interface Window { checkoutIO: (operation: Operation) => Promise<Result> } }

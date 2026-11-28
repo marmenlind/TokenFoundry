@@ -47,14 +47,15 @@ interface IncomingRecoveryProps {
 }
 
 type Shared = ReturnType<typeof useSharedWorkspace>;
-export type WorkspaceSaveMode = 'pull-request' | 'pull-request-update' | 'folder' | 'patch';
+export type WorkspaceSaveMode = 'pull-request' | 'pull-request-update' | 'folder' | 'project-file' | 'patch';
 
 function targetSummary(saveMode: WorkspaceSaveMode, repository?: { repository: string; branch?: string }) {
   if ((saveMode === 'pull-request' || saveMode === 'pull-request-update') && repository) {
     return `GitHub merge request · ${repository.repository} · ${repository.branch ?? 'new branch on save'}`;
   }
   if (saveMode === 'folder') return 'Local folder · saves directly to disk.';
-  return 'Download the complete project from File → Download project to keep an independent editable copy.';
+  if (saveMode === 'project-file') return 'Project file · saves directly to disk.';
+  return 'Use File → Save to choose a destination, or Download a copy for an independent project.';
 }
 
 function fileStatus(file: WorkspaceView['documents'][number], revision: string) {
@@ -974,6 +975,7 @@ const changesCopy: Record<WorkspaceSaveMode, { subtitle: (repo?: string) => stri
     subtitle: () => 'Download the complete project to keep an independent editable copy.',
     button: 'Review and download',
   },
+  'project-file': { subtitle: () => 'Review draft changes before saving the project file.', button: 'Review and save' },
 };
 
 export function WorkspaceChanges({ shared, saveMode, repositoryName, files, tokens, totalFiles, review, discard, discardFile, discardToken, disabled, reconcile, resumeSave, hasReview = false, incoming, setIncoming, retained, remember, forget, prepareInput }: IncomingRecoveryProps & {

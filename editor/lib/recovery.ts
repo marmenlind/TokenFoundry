@@ -32,12 +32,14 @@ export interface FolderRecovery {
   choices?: RepositoryChoiceDraft[];
   renames?: SourceRenameChoice[];
 }
+export interface ArchiveRecovery { name: string; baseline: Source[]; choices?: RepositoryChoiceDraft[]; renames?: SourceRenameChoice[] }
 export interface RecoveryWork {
   name: string; files: Source[]; baseline: Source[]; github?: RepositorySnapshot; folder: boolean;
   editor?: RecoveryEditor;
   repositoryReview?: { snapshot: RepositorySnapshot; choices: RepositoryChoiceDraft[] };
   shared?: SharedRecovery;
   folderLocation?: FolderRecovery;
+  archiveLocation?: ArchiveRecovery;
 }
 export interface RecoveryRecord extends RecoveryWork { id: string; revision: number; updated: number }
 const isSources = (value: unknown): value is Source[] => isUnknownArray(value) && value.every(file => isRecord(file) && typeof file['path'] === 'string' && typeof file['text'] === 'string');
@@ -71,6 +73,7 @@ export const isRecoveryRecord = (value: unknown): value is RecoveryRecord => isR
   typeof value['revision'] === 'number' && Number.isSafeInteger(value['revision']) && value['revision'] > 0 && typeof value['updated'] === 'number' &&
   typeof value['name'] === 'string' && isSources(value['files']) && isSources(value['baseline']) && typeof value['folder'] === 'boolean' &&
   (value['folderLocation'] === undefined || isFolderRecovery(value['folderLocation'])) &&
+  (value['archiveLocation'] === undefined || isRecord(value['archiveLocation']) && isFolderRecovery({ ...value['archiveLocation'], excluded: [] })) &&
   (value['github'] === undefined || isSnapshot(value['github'])) && (value['editor'] === undefined || isEditor(value['editor'])) &&
   (value['shared'] === undefined || isSharedRecovery(value['shared'])) &&
   (value['repositoryReview'] === undefined || isRecord(value['repositoryReview']) && isSnapshot(value['repositoryReview']['snapshot']) &&

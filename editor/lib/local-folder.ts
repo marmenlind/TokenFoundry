@@ -11,10 +11,9 @@ import type { RepositoryChoice } from '../../lib/repository-merge.ts';
 import { projectSources } from '../../lib/project.ts';
 import type { SourceRenameChoice } from '../../lib/source-renames.ts';
 import type { FolderRecovery } from './recovery.ts';
+import { handleAccess } from './saved-destinations.ts';
 
-type WritableDirectory = FileSystemDirectoryHandle & {
-  requestPermission(options: { mode: 'readwrite' }): Promise<PermissionState>;
-};
+type WritableDirectory = FileSystemDirectoryHandle;
 
 declare global {
   interface Window {
@@ -129,7 +128,7 @@ export async function openLocalFolder(folder: WritableDirectory, options: {
   const handles = await listFiles(folder);
   const raw = await readFolderSources(handles, options.paths, options.destination, !!options.recovery?.write);
   if (options.recovery && !options.recovery.write && options.recovery.baseline.some(file => file.path === projectFile) && !handles.has(projectFile)) {
-    throw new Error('This folder has no saved project manifest. Choose the original folder or use Save project to folder to save a copy.');
+    throw new Error('This folder has no saved project manifest. Choose the original folder or use Save as to save a copy.');
   }
   const selected = options.destination ? raw.filter(file => file.path === projectFile || options.paths?.includes(file.path) || folderTokenSources([file]).length) : folderTokenSources(raw);
   if (!selected.length && !options.destination) throw new Error(emptyFolder);
@@ -158,7 +157,7 @@ export async function openLocalFolder(folder: WritableDirectory, options: {
   }
 
   async function save(next: Workspace) {
-    if (await folder.requestPermission({ mode: 'readwrite' }) !== 'granted') {
+    if (await handleAccess(folder, true) !== 'granted') {
       throw new Error('Write access was declined. Allow access and try again, or download the project.');
     }
     const current = await listFiles(folder);
@@ -291,7 +290,7 @@ export async function openLocalFolder(folder: WritableDirectory, options: {
     return { ...openWorkspace(name, sources), baseline: observed };
   }
 
-  return { workspace, observed: selected, excluded, save, refresh };
+  return { workspace, observed: selected, excluded, save, refresh, handle: folder };
 }
 
 function changedOnDisk(path: string): Error {

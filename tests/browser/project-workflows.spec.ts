@@ -17,6 +17,10 @@ async function command(page: Page, label: string) {
   await page.getByRole('banner').getByRole('button', { name: 'File', exact: true }).click();
   await page.getByRole('menuitem', { name: label, exact: true }).click();
 }
+async function saveArchive(page: Page) {
+  await command(page, 'Save as…');
+  await page.getByRole('dialog', { name: 'Save as', exact: true }).getByRole('button', { name: 'Project file', exact: true }).click();
+}
 async function change(page: Page, before: number, after: number) {
   await command(page, 'Import token changes…');
   const chooser = page.waitForEvent('filechooser');
@@ -38,7 +42,7 @@ test('multi-file download survives a fresh browser and keeps pending edits and p
   await expect(page.locator('.workspace-save-state')).toHaveText('Browser copy only');
   await expect(page.locator('[data-service=local] .workspace-status-light')).toHaveAttribute('data-status', 'pending');
   const downloading = page.waitForEvent('download');
-  await command(page, 'Download project (.foundry)');
+  await command(page, 'Download a copy…');
   const file = await downloading;
   const bytes = await readFile(await file.path());
   const downloaded = openProjectArchive(bytes);
@@ -58,7 +62,7 @@ test('multi-file download survives a fresh browser and keeps pending edits and p
   await expect(fresh.locator('[data-service=figma] .workspace-status-light')).toHaveAttribute('data-status', 'bad');
   expect(new URL(fresh.url()).searchParams.has('workspace')).toBe(false);
   const again = fresh.waitForEvent('download');
-  await command(fresh, 'Download project (.foundry)');
+  await command(fresh, 'Download a copy…');
   expect(readProject(openProjectArchive(await readFile(await (await again).path())))?.projectId).toBe(id);
   await clean.close();
 });
@@ -82,7 +86,7 @@ test('live folder saves, loads external edits and reconciles overlapping changes
   await reviewSave(page);
   await expect(page.locator('[data-service=folder] .workspace-status-light')).toHaveAttribute('data-status', 'good');
   await change(page, 8, 12);
-  await command(page, 'Save project file as…');
+  await saveArchive(page);
   await expect(page.locator('[data-service=project-file] .workspace-status-light')).toHaveAttribute('data-status', 'good');
   await expect(page.locator('[data-service=folder] .workspace-status-light')).toHaveAttribute('data-status', 'pending');
   const diskWrite = (text: string) => page.evaluate(async content => {
@@ -146,7 +150,7 @@ test('adding sources reviews collisions, preserves the project and can be undone
   await expect.poll(async () => (await recoveryCopies(page)).some(record => readProject(record.files)?.projectId === id && record.files.length === 3)).toBe(true);
 });
 
-test('a writable project file has its own receipt and refuses an external overwrite', async ({ page, browserName }) => {
+test('a writable project file has its own receipt and preserves drafts when external bytes are invalid', async ({ page, browserName }) => {
   test.skip(browserName !== 'chromium', 'Writable file handles require Chromium.');
   await page.addInitScript(() => {
     window.showSaveFilePicker = async () => (await navigator.storage.getDirectory()).getFileHandle('playground.foundry', { create: true });
@@ -154,7 +158,7 @@ test('a writable project file has its own receipt and refuses an external overwr
   await page.goto('/');
   await page.locator('input[type=file][multiple]').setInputFiles(sources.map(file => ({ name: file.path, mimeType: 'application/json', buffer: Buffer.from(file.text) })));
   await expect(page.getByRole('button', { name: 'Value for gap', exact: true })).toHaveText('8');
-  await command(page, 'Save project file as…');
+  await saveArchive(page);
   const status = page.locator('[data-service=project-file] .workspace-status-light');
   await expect(status).toHaveAttribute('data-status', 'good');
   const saved = await page.evaluate(async () => Array.from(new Uint8Array(await (await (await (await navigator.storage.getDirectory()).getFileHandle('playground.foundry')).getFile()).arrayBuffer())));
@@ -162,7 +166,7 @@ test('a writable project file has its own receipt and refuses an external overwr
   expect(id).toBeTruthy();
   await change(page, 8, 12);
   await expect(status).toHaveAttribute('data-status', 'pending');
-  await command(page, 'Save project file');
+  await command(page, 'Save');
   await expect(status).toHaveAttribute('data-status', 'good');
   const updated = await page.evaluate(async () => Array.from(new Uint8Array(await (await (await (await navigator.storage.getDirectory()).getFileHandle('playground.foundry')).getFile()).arrayBuffer())));
   const project = openProjectArchive(Uint8Array.from(updated));
@@ -173,11 +177,9 @@ test('a writable project file has its own receipt and refuses an external overwr
     const stream = await handle.createWritable(); await stream.write('external work'); await stream.close();
   });
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-  await expect(status).toHaveAttribute('data-status', 'pending');
-  await expect(page.locator('.workspace-save-state')).toHaveText('Project file changed outside Foundry');
-  await command(page, 'Save project file');
   await expect(status).toHaveAttribute('data-status', 'bad');
-  await expect(page.getByText(/changed outside Foundry/u)).toBeVisible();
+  await command(page, 'Save');
+  await expect(page.getByRole('alert')).toBeVisible();
   expect(await page.evaluate(async () => {
     const handle = await (await navigator.storage.getDirectory()).getFileHandle('playground.foundry');
     return (await handle.getFile()).text();
@@ -269,8 +271,7 @@ for (const reload of [false, true]) test('an interrupted folder write resumes ' 
     await expect.poll(async () => (await recoveryCopies(page)).some(record => record.folderLocation?.write?.created.includes('new.tokens.json'))).toBe(true);
     await page.reload();
     await page.getByRole('dialog', { name: 'Recover local work', exact: true }).getByRole('button', { name: 'Resume', exact: true }).click();
-    await expect(page.locator('.workspace-save-state')).toHaveText('Folder access needed');
-    await command(page, 'Reconnect folder…');
+    await expect(page.getByRole('dialog', { name: 'Review changes', exact: true })).toBeVisible();
   }
   const review = page.getByRole('dialog', { name: 'Review changes', exact: true });
   await review.getByRole('button', { name: 'Save to folder', exact: true }).click();

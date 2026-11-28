@@ -6,7 +6,7 @@ import { githubFixture, installGitWorker, liveGitTransport } from './git-worker-
 import { isRecord, requireValue } from '../../lib/json.ts';
 import { parseProject, projectSources, readProject } from '../../lib/project.ts';
 import { chooseOption } from './select-field.ts';
-import { checkoutFolder } from './checkout-folder.ts';
+import { checkoutFolder, forgetCheckoutHandle } from './checkout-folder.ts';
 import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -15,6 +15,10 @@ const original = '\uFEFF{\r\n "gap":{"$type":"number","$value":8}\r\n}\r\n';
 async function command(page: Page, label: string) {
   await page.getByRole('banner').getByRole('button', { name: 'File', exact: true }).click();
   await page.getByRole('menuitem', { name: label, exact: true }).click();
+}
+async function saveFolder(page: Page) {
+  await command(page, 'Save as…');
+  await page.getByRole('dialog', { name: 'Save as', exact: true }).getByRole('button', { name: 'Folder', exact: true }).click();
 }
 async function load(page: Page) {
   await page.goto('/');
@@ -44,7 +48,7 @@ test('an external rename plus rewrite can be matched and merged with the browser
       requestPermission: () => Promise.resolve('granted' as const),
     });
   });
-  await load(page); await command(page, 'Save project to folder…');
+  await load(page); await saveFolder(page);
   await page.getByRole('button', { name: 'Save to folder', exact: true }).click();
   await expect(page.locator('[data-service=folder] .workspace-status-light')).toHaveAttribute('data-status', 'good');
   const before = await page.evaluate(async () => {
@@ -115,7 +119,7 @@ test('save current project to a folder, keep unrelated files, reconcile external
   });
   await load(page); await edit(page, 8, 12);
   const id = readProject(requireValue((await recoveryCopies(page)).find(record => record.files.some(file => file.path === 'base.tokens.json')), 'recovery').files)?.projectId;
-  await command(page, 'Save project to folder…');
+  await saveFolder(page);
   await page.getByRole('dialog', { name: 'Review changes', exact: true }).getByRole('button', { name: 'Save to folder', exact: true }).click();
   await expect(page.locator('[data-service=folder] .workspace-status-light')).toHaveAttribute('data-status', 'good');
   await edit(page, 12, 13);
@@ -136,8 +140,7 @@ test('save current project to a folder, keep unrelated files, reconcile external
   await page.reload();
   const recover = page.getByRole('dialog', { name: 'Recover local work', exact: true });
   await recover.getByRole('button', { name: 'Resume', exact: true }).click();
-  await expect(page.locator('.workspace-save-state')).toHaveText('Folder access needed');
-  await command(page, 'Reconnect folder…');
+  await expect(page.getByRole('dialog', { name: 'Review changes', exact: true })).toBeVisible();
   await page.getByRole('dialog', { name: 'Review changes', exact: true }).getByRole('button', { name: 'Save to folder', exact: true }).click();
   await expect(page.locator('[data-service=folder] .workspace-status-light')).toHaveAttribute('data-status', 'good');
   const files = await page.evaluate(async () => {
@@ -188,7 +191,7 @@ for (const gitFirst of [false, true]) test('folder and Git saves keep independen
     await page.getByRole('button', { name: 'Create merge request', exact: true }).click();
     await expect(page.locator('[data-service=github] .workspace-status-light')).toHaveAttribute('data-status', 'good');
   }
-  await command(page, 'Save project to folder…');
+  await saveFolder(page);
   await page.getByRole('dialog', { name: 'Review changes', exact: true }).getByRole('button', { name: 'Save to folder', exact: true }).click();
   const folder = page.locator('[data-service=folder] .workspace-status-light');
   const github = page.locator('[data-service=github] .workspace-status-light');
@@ -267,6 +270,7 @@ test('real shell branch switches, resets, member removal and browser saves recon
   await command(page, 'Refresh folder'); await command(page, 'Refresh folder');
   await expect(page.getByRole('button', { name: 'Value for gap', exact: true })).toHaveCount(0);
   await expect.poll(async () => (await recoveryCopies(page)).some(record => record.folderLocation?.excluded.includes('base.tokens.json'))).toBe(true);
+  await forgetCheckoutHandle(page);
   await page.reload();
   await page.getByRole('dialog', { name: 'Recover local work', exact: true }).getByRole('button', { name: 'Resume', exact: true }).click();
   await command(page, 'Reconnect folder…');
@@ -280,6 +284,7 @@ test('real shell branch switches, resets, member removal and browser saves recon
   await command(page, 'Refresh folder');
   await chooseOption(conflict.getByRole('combobox'), { label: 'Keep your draft' });
   await expect.poll(async () => (await recoveryCopies(page)).some(record => record.folderLocation?.choices?.some(choice => choice.keep === 'draft'))).toBe(true);
+  await forgetCheckoutHandle(page);
   await page.reload();
   await page.getByRole('dialog', { name: 'Recover local work', exact: true }).getByRole('button', { name: 'Resume', exact: true }).click();
   await command(page, 'Reconnect folder…');
@@ -359,7 +364,7 @@ test('a folder destination with another manifest retains its unrelated physical 
   await chooseGit(page, 'design/tokens', false);
   await page.getByRole('button', { name: 'Create merge request', exact: true }).click();
   await expect(page.locator('[data-service=github] .workspace-status-light')).toHaveAttribute('data-status', 'good');
-  await command(page, 'Save project to folder…');
+  await saveFolder(page);
   const conflict = page.getByRole('dialog', { name: 'Review destination files', exact: true });
   await expect(conflict).toBeVisible();
   await (await conflict.getByRole('combobox').all()).reduce(async (before, field) => {
@@ -394,7 +399,7 @@ test('declined folder permission and unavailable recovery storage block writes a
     });
   });
   await load(page); await edit(page, 8, 12);
-  await command(page, 'Save project to folder…');
+  await saveFolder(page);
   const review = page.getByRole('dialog', { name: 'Review changes', exact: true });
   await page.evaluate(() => localStorage.setItem('deny-write', 'yes'));
   await review.getByRole('button', { name: 'Save to folder', exact: true }).click();
