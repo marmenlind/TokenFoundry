@@ -11,6 +11,22 @@ async function listing(page: Page) {
   return region;
 }
 
+test('a failed workspace open is dismissible without discarding the current tokens or repeating on navigation', async ({ page }) => {
+  await page.route('**/git/workspaces/' + 'a'.repeat(64), route => route.fulfill({ status: 503, json: { message: 'The shared workspace is unavailable. Your local draft is retained.' } }));
+  await page.goto('/?workspace=' + 'a'.repeat(64));
+  const notice = page.getByRole('status').filter({ hasText: 'The shared workspace is unavailable. Your local draft is retained.' });
+  await expect(notice).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await notice.getByRole('button', { name: 'Dismiss notification', exact: true }).click();
+  await expect(notice).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Value for reference.space.small', exact: true })).toHaveText('8 px');
+  const rail = page.getByRole('navigation', { name: 'Foundry' });
+  await rail.getByRole('button', { name: 'Workspace', exact: true }).click();
+  await rail.getByRole('button', { name: 'Tokens', exact: true }).click();
+  await expect(notice).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Value for reference.space.small', exact: true })).toBeEnabled();
+});
+
 test('global Review changes opens Changes without opening a save dialog or submitting', async ({ page }) => {
   let writes = 0;
   await page.route('**/git/propose', route => { writes++; return route.fulfill({ status: 500, json: {} }); });

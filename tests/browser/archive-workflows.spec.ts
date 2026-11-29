@@ -89,7 +89,7 @@ test('another project in a remembered archive cannot be overwritten and Save as 
   const id = readProject(openProjectArchive(await disk(page)))?.projectId;
   const other = projectArchive('Other', [{ path: 'tokens.json', text: '{"other":{"$type":"number","$value":99}}' }]);
   await external(page, other); await command(page, 'Save');
-  await expect(page.getByRole('alert')).toContainText('another project');
+  await expect(page.getByRole('status').filter({ hasText: 'another project' })).toBeVisible();
   expect(await disk(page)).toEqual(other);
   await page.evaluate(() => localStorage.setItem('save-path', 'copy.foundry')); await saveAs(page);
   await expect(status).toHaveAttribute('data-status', 'good');

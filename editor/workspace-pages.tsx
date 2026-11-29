@@ -19,7 +19,7 @@ import { download } from './lib/sources.ts';
 import { isProjectFile } from '../lib/project.ts';
 import { CommandMenu } from './command-bar.tsx';
 import { ActionDialog } from './components/ui/dialog.tsx';
-import { Alert, AlertDescription } from './components/ui/alert.tsx';
+import { Notification } from './components/ui/notification.tsx';
 import type { FileChange, TokenBaselineChange, Workspace } from '../lib/workspace.ts';
 import type { SourceFileAction } from './source-file-dialog.tsx';
 import type { useSharedWorkspace } from './lib/shared-workspace.ts';
@@ -209,7 +209,7 @@ export function WorkspaceStatus({ shared, saveMode, repository, start, remove, d
     </>}
   >
     <p className="copy-small tone-supporting">{targetSummary(saveMode, repository)}</p>
-    {shared.problem && <Alert variant="destructive"><AlertDescription>{shared.problem}</AlertDescription></Alert>}
+    {shared.problem && <p className="copy-small tone-error">{shared.problem}</p>}
     {shared.view?.repository && <p className="copy-small tone-supporting">Shared with write contributors to {shared.view.repository.repository} on GitHub.</p>}
     {!shared.hosted && <p className="copy-small tone-supporting">Shared workspaces are available in the hosted editor.</p>}
     {confirming && remove && (
@@ -406,8 +406,8 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
 
       {!shared.view && shared.hosted && <WorkspaceList framed open={resume} onDelete={onDelete} current={undefined} />}
 
-      {approved && <Alert><AlertDescription>Connected. Return to Figma to continue.</AlertDescription></Alert>}
-      {problem && <Alert variant="destructive"><AlertDescription>{problem}</AlertDescription></Alert>}
+      <Notification message={approved ? 'Connected. Return to Figma to continue.' : ''} />
+      <Notification message={problem} />
 
       {shared.view && <>
         <Card
@@ -568,7 +568,7 @@ export function WorkspaceName({ shared, disabled }: { shared: Shared; disabled: 
           .finally(() => setBusy(false));
       }}>
         <TextField label="Workspace name" value={name} maxLength={120} required disabled={busy} onChange={event => setName(event.target.value)} supporting="Use a distinct name for each branch or experiment." />
-        {problem && <Alert variant="destructive"><AlertDescription>{problem}</AlertDescription></Alert>}
+        <Notification message={problem} />
         <div className="flex justify-end gap-space100">
           <Button variant="text" disabled={busy} data-dialog-close="">Cancel</Button>
           <Button type="submit" loading={busy} disabled={!name.trim()}>Save name</Button>
@@ -758,7 +758,7 @@ export function WorkspaceList({ current, repository, open, onDelete, framed = fa
       </Button>
     )}
     {loaded && !entries.length && !problem && !discovery && <p className="copy-body tone-supporting">Saved shared workspaces appear here.</p>}
-    {problem && <Alert variant="destructive"><AlertDescription>{problem}</AlertDescription></Alert>}
+    <Notification message={problem} />
   </div>;
 
   return framed ? (
@@ -910,7 +910,7 @@ function IncomingReview({ workspace, document, replica, revision, done, retained
         cancel={done}
       />
     ) : <div className="workspace-loading-center"><Loading label="Loading conflicting changes" /></div>}
-    {problem && <Alert variant="destructive"><AlertDescription>{problem}</AlertDescription></Alert>}
+    <Notification message={problem} />
   </div>;
 }
 
@@ -954,7 +954,7 @@ function EarlierIncomingInput({ entry, remember, forget, prepareInput }: Omit<In
         </div>
       </div>;
     })}
-    {problem && <Alert variant="destructive"><AlertDescription>{problem}</AlertDescription></Alert>}
+    <Notification message={problem} />
   </Card>;
 }
 
@@ -1037,7 +1037,7 @@ export function WorkspaceChanges({ shared, saveMode, repositoryName, files, toke
 
       {shared.phase === 'invalid' && (
         <Card variant="outlined" as="section" headline="Combined changes need attention" headlineAs="h3" supporting="Your local draft stays intact. Repair affected definitions in Tokens, then check for updates.">
-          <Alert variant="destructive"><AlertDescription className="whitespace-pre-wrap">{shared.problem}</AlertDescription></Alert>
+          <p className="copy-body tone-error whitespace-pre-wrap">{shared.problem}</p>
         </Card>
       )}
 
@@ -1072,7 +1072,7 @@ export function WorkspaceChanges({ shared, saveMode, repositoryName, files, toke
             )}
           </>}
         >
-          {saveProblem && <Alert variant="destructive"><AlertDescription>{saveProblem}</AlertDescription></Alert>}
+          <Notification message={saveProblem} />
         </Card>
       )}
 

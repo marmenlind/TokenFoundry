@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider, useMutation, useQuery } from '@tanstack/react-query';
 import { GitPullRequest } from '../../editor/icons.tsx';
-import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Notification } from '../../editor/components/ui/notification.tsx';
 import { Button, ButtonLink, Card, Loading, Select, SelectOption, TextField } from '@token-catalog/forge-react';
 import { ActionDialog } from '@/components/ui/dialog';
 import type { WorkspaceConnection, WorkspaceConnectorProps } from '../../editor/lib/connector.ts';
@@ -212,7 +212,7 @@ function GitHubConnector({ disabled, connect, canReplace, attach, paths, present
         'Sign in to see the repositories available to you.'}>
       <form className="grid gap-space200" onSubmit={(event) => { event.preventDefault(); openRepository(); }}>
         {isPending && <div className="workspace-loading-center"><Loading label="Checking GitHub session" /></div>}
-        {sessionError && <Alert variant="destructive"><AlertDescription>{errorMessage(sessionError)}</AlertDescription></Alert>}
+        <Notification message={sessionError ? errorMessage(sessionError) : ''} />
         {!sessionError && session?.state === 'signed-out' && <ButtonLink variant="outlined" className="justify-self-start" href="/git/sign-in" target="_blank" rel="noreferrer" onClick={(event) => {
             const popup = window.open('/git/sign-in', 'token-foundry-sign-in', 'popup,width=620,height=720');
             if (popup) {
@@ -238,7 +238,7 @@ function GitHubConnector({ disabled, connect, canReplace, attach, paths, present
             Configure repositories on GitHub
           </ButtonLink>}
         </>)}
-        {error && <Alert variant="destructive"><AlertDescription>{errorMessage(error)}</AlertDescription></Alert>}
+        <Notification message={error ? errorMessage(error) : ''} />
         {connected && repositories.length > 0 && <div className="flex justify-end">
           <Button type="submit" loading={busy} disabled={!repository}>{empty ? 'Initialize repository' : destination ? 'Review destination' : 'Open repository'}</Button>
         </div>}

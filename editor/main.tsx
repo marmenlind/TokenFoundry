@@ -2170,7 +2170,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
           <Progress className="workspace-progress" label={loadingLinked ? 'Opening workspace' : resolvingVariant ? 'Resolving variants' : 'Working'} />
         )}
       </div>
-      <WorkspaceRecovery ref={recoveryHandle} id={workspaceId} startup={startup} showOnStart={showRecoveryAtStartup} work={recoveryWork} enabled={projectOpened || dirty || saveTarget !== null || !!recoveryEditor || !!sharedRecovery.value} open={recoveryOpen} setOpen={setRecoveryOpen} reportStatus={setLocalSave} statusNotice={status} clearStatusNotice={() => setStatus('')}
+      <WorkspaceRecovery ref={recoveryHandle} id={workspaceId} startup={startup} showOnStart={showRecoveryAtStartup} work={recoveryWork} enabled={projectOpened || dirty || saveTarget !== null || !!recoveryEditor || !!sharedRecovery.value} open={recoveryOpen} setOpen={setRecoveryOpen} reportStatus={setLocalSave} statusNotice={status} errorNotice={!draft && !review && !finalReview && !importChanges && !folderReview && !archiveReview && !repositoryReview ? error || shared.problem || '' : ''} clearStatusNotice={() => setStatus('')}
         canReplace={confirmReplace} resume={record => {
           const restored = { ...openWorkspace(record.name, record.files), baseline: record.baseline };
           const connection = record.github && Connector ? snapshotConnection(record.github) : undefined;
@@ -2219,9 +2219,6 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
         <Button variant="text" disabled={busy} onClick={() => setLinkedProposal('')}>Dismiss</Button>
         <Button size="small" disabled={busy || !!draft} onClick={() => { void reviewLinkedProposal(); }}>Review linked changes</Button>
       </div>}
-      {error && !draft && !review && !finalReview && !importChanges && <Alert variant="destructive" className="shrink-0 rounded-none border-x-0">
-        <AlertDescription className="scroll-list-sm overflow-auto whitespace-pre-wrap">{error}</AlertDescription>
-      </Alert>}
     </div>
     {desktop ? <NavigationRail label="Foundry" className="workspace-rail" width="default"
       footer={<IconButton label={themeLabel} title={themeLabel} onClick={toggleTheme}>

@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { AppBar, IconButton, NavigationBar, NavigationItem, Progress, Snackbar } from '@token-catalog/forge-react';
-import { Alert, AlertDescription } from '../editor/components/ui/alert.tsx';
+import { AppBar, IconButton, NavigationBar, NavigationItem, Progress } from '@token-catalog/forge-react';
+import { Notification } from '../editor/components/ui/notification.tsx';
 import { DesktopCloud, GitCompareArrows, RefreshCw, Tokens } from '../editor/icons.tsx';
 import { isBundle, isFigmaValue, isTokenProposal, maximumBytes, sameLocalValue, sameSourceValue } from '../integrations/figma/contract.ts';
 import { parseEasingInput } from '../integrations/figma/easing.ts';
@@ -437,6 +437,7 @@ function App() {
     const text = error instanceof Error ? error.message : String(error);
     setMessage(text);
     setAlertMessage(text);
+    setNotice('');
     if (retryableConnectionError(error)) {
       const failures = Math.min(5, retry.current.failures + 1);
       retry.current = { failures, after: Date.now() + Math.min(60_000, 3000 * 2 ** failures) };
@@ -1279,7 +1280,7 @@ function App() {
   const changesBadgeText = changed > 0 ? changed : formPaths.length > 0 ? formPaths.length : undefined;
 
   return <div className="plugin-shell" data-component-assets="">
-    <Snackbar open={!!notice} message={notice} duration={6000} onOpenChange={open => { if (!open) setNotice(''); }} />
+    <Notification message={connectionProblem || alertMessage || notice} onDismiss={() => setNotice('')} />
 
     <AppBar
       className="plugin-appbar"
@@ -1303,11 +1304,6 @@ function App() {
     </div>
 
     <main className="plugin-main">
-      {(connectionProblem || alertMessage) && (
-        <Alert variant="destructive">
-          <AlertDescription>{connectionProblem || alertMessage}</AlertDescription>
-        </Alert>
-      )}
       <output className="sr-only" aria-live="polite">{message}</output>
 
       {view === 'tokens' && (

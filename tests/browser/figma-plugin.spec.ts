@@ -111,6 +111,12 @@ test('plugin status icons separate native Figma from workspace acknowledgement, 
   await page.clock.runFor(3500);
   await expect(workspace).toHaveAttribute('data-status', 'bad');
   await expect(native).toHaveAttribute('data-status', 'good');
+  const problem = page.getByRole('status').filter({ hasText: 'Workspace temporarily unavailable.', has: page.getByRole('button', { name: 'Dismiss notification', exact: true }) });
+  await expect(problem).toBeVisible();
+  await problem.getByRole('button', { name: 'Dismiss notification', exact: true }).click();
+  await page.clock.runFor(7000);
+  await expect(problem).toBeHidden();
+  await expect(workspace).toHaveAttribute('data-status', 'bad');
   mode = 'online';
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await expect(workspace).toHaveAttribute('data-status', 'good');

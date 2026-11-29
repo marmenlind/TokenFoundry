@@ -60,7 +60,7 @@ function RecoveryDraft({ record, restore, remove, reportProblem }: {
   </Card>;
 }
 
-export function WorkspaceRecovery({ ref, id, work, enabled, open, setOpen, resume, canReplace, reportStatus, showOnStart = true, startup, statusNotice = '', clearStatusNotice }: {
+export function WorkspaceRecovery({ ref, id, work, enabled, open, setOpen, resume, canReplace, reportStatus, showOnStart = true, startup, statusNotice = '', errorNotice = '', clearStatusNotice }: {
   ref?: Ref<RecoveryHandle>;
   id: string; work: RecoveryWork; enabled: boolean; open: boolean; setOpen: (value: boolean) => void;
   resume: (record: RecoveryRecord) => void; canReplace: (proceed: () => void, cancel?: () => void) => void;
@@ -68,6 +68,7 @@ export function WorkspaceRecovery({ ref, id, work, enabled, open, setOpen, resum
   showOnStart?: boolean;
   startup?: StartupWorkspace | undefined;
   statusNotice?: string;
+  errorNotice?: string;
   clearStatusNotice?: () => void;
 }) {
   const activeId = useRef(id);
@@ -85,6 +86,8 @@ export function WorkspaceRecovery({ ref, id, work, enabled, open, setOpen, resum
   const [problem, setProblem] = useState<{ id?: string; message: string }>();
   const [notice, setNotice] = useState<{ id: string; message: string }>();
   const [dismissedError, setDismissedError] = useState('');
+  const [noticeDismissal, setNoticeDismissal] = useState({ message: errorNotice, dismissed: false });
+  if (noticeDismissal.message !== errorNotice) setNoticeDismissal({ message: errorNotice, dismissed: false });
   const [confirmClear, setConfirmClear] = useState(false);
   const error = problem && (problem.id === undefined || problem.id === id) ? problem.message : '';
   const visibleRecords = useMemo(
@@ -177,14 +180,16 @@ export function WorkspaceRecovery({ ref, id, work, enabled, open, setOpen, resum
     }, () => { if (startup?.valid()) startup.cancel(); });
   }
   const hasRecoveryError = !!error && dismissedError !== error;
+  const hasErrorNotice = !!errorNotice && !noticeDismissal.dismissed;
   const hasRecoveryNotice = notice?.id === id;
-  const snackbarMessage = hasRecoveryError ? error : statusNotice || (hasRecoveryNotice ? notice.message : '');
-  const snackbarOpen = hasRecoveryError || !!statusNotice || hasRecoveryNotice;
-  const snackbarPersistent = hasRecoveryError || (!hasRecoveryError && statusNotice.includes('Reopen the original folder'));
+  const snackbarMessage = hasRecoveryError ? error : hasErrorNotice ? errorNotice : statusNotice || (hasRecoveryNotice ? notice.message : '');
+  const snackbarOpen = hasRecoveryError || hasErrorNotice || !!statusNotice || hasRecoveryNotice;
+  const snackbarPersistent = hasRecoveryError || (!hasErrorNotice && statusNotice.includes('Reopen the original folder'));
   const snackbar = <Snackbar open={snackbarOpen} message={snackbarMessage} duration={snackbarPersistent ? 0 : 6000}
       onOpenChange={shown => {
         if (shown) return;
         if (hasRecoveryError) setDismissedError(error);
+        else if (hasErrorNotice) setNoticeDismissal({ message: errorNotice, dismissed: true });
         else {
           clearStatusNotice?.();
           if (hasRecoveryNotice) setNotice(undefined);

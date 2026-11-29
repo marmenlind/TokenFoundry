@@ -7,14 +7,3 @@
 .action-dialog > .md-basic-header h2 { overflow-wrap: anywhere; }
 .action-dialog .md-dialog-content { scrollbar-width: thin; }
 .action-dialog .md-dialog-content :focus-visible { outline-offset: 0; }
-
-.surface-message {
-  padding: 10px 14px;
-  border-radius: 12px;
-  background: var(--md-sys-color-secondary-container);
-  color: var(--md-sys-color-on-secondary-container);
-}
-.surface-message[data-tone="destructive"] {
-  background: var(--md-sys-color-error-container);
-  color: var(--md-sys-color-on-error-container);
-}
