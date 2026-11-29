@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { gzipSync, gunzipSync } from 'node:zlib';
 import { base64url } from 'jose';
 import { worker } from '../worker/index.ts';
 import { createAnonymousSession } from '../worker/auth.ts';
@@ -196,12 +197,13 @@ await test('anonymous sessions enforce workspace caps and alarm eviction expires
   // Simulate an old activity timestamp beyond the 30-day TTL and trigger alarm().
   const bank = firstEntry.values.get('workspace-head');
   const count = Number(firstEntry.values.get('workspace:' + String(bank) + ':count'));
-  const parts = Array.from({ length: count }, (_, idx) => String(firstEntry.values.get('workspace:' + String(bank) + ':' + idx)));
-  const parsed: unknown = JSON.parse(parts.join(''));
+  const parts = Array.from({ length: count }, (_, idx) => firstEntry.values.get('workspace:' + String(bank) + ':' + idx));
+  assert(parts.every((part): part is Uint8Array => part instanceof Uint8Array));
+  const parsed: unknown = JSON.parse(gunzipSync(Buffer.concat(parts)).toString('utf8'));
   assert(isRecord(parsed) && isRecord(parsed['workspace']) && Array.isArray(parsed['workspace']['activity']) && isRecord(parsed['workspace']['activity'][0]));
   parsed['workspace']['activity'][0]['at'] = Date.now() - anonymousWorkspaceTtlMs - 1000;
   firstEntry.values.set('workspace:' + String(bank) + ':count', 1);
-  firstEntry.values.set('workspace:' + String(bank) + ':0', JSON.stringify(parsed));
+  firstEntry.values.set('workspace:' + String(bank) + ':0', gzipSync(JSON.stringify(parsed)));
   await firstEntry.store.alarm();
   assert.equal(firstEntry.values.size, 0);
 });

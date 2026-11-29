@@ -6,11 +6,11 @@ import { isRecord } from '../lib/json.ts';
 
 await test('save recovery rejects divergent or additional commits even when the compared file names match', async () => {
   const repository = 'org/tokens'; const revision = '1'.repeat(40); const committed = '2'.repeat(40); const branch = 'token-editor/' + 'A'.repeat(43);
-  await Promise.all([{ status: 'diverged', ahead_by: 1, behind_by: 1, total_commits: 1 }, { status: 'ahead', ahead_by: 1, behind_by: 1, total_commits: 1 }, { status: 'ahead', ahead_by: 2, behind_by: 0, total_commits: 2 }].map(async comparison => {
+  await Promise.all([[], [{ sha: '3'.repeat(40) }], [{ sha: revision }, { sha: '3'.repeat(40) }]].map(async parents => {
     const transport: typeof fetch = input => {
       const url = new URL(input instanceof Request ? input.url : input);
       if (decodeURIComponent(url.pathname).endsWith('/git/ref/heads/' + branch)) return Promise.resolve(Response.json({ object: { sha: committed } }));
-      if (url.pathname.endsWith('/compare/' + revision + '...' + committed)) return Promise.resolve(Response.json({ ...comparison, files: [{ filename: 'tokens/base.tokens.json', status: 'modified' }] }));
+      if (url.pathname.endsWith('/commits/' + committed)) return Promise.resolve(Response.json({ parents, files: [{ filename: 'tokens/base.tokens.json', status: 'modified' }] }));
       throw new Error('Unverified history must not reach another Git operation.');
     };
     await assert.rejects(new GitHub(repository, 'fixture', transport).recoverProposal({ repository, revision, branch, changes: [{ path: 'tokens/base.tokens.json', before: 'before', after: 'after' }] }), (error: unknown) => error instanceof HttpError && error.status === 409);

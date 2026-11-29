@@ -1,11 +1,11 @@
 import { readFile, writeFile } from 'node:fs/promises';
-import { chromium } from 'playwright';
+import { chromium } from '@playwright/test';
 
 const here = new URL('.', import.meta.url);
-const png = async (name) => 'data:image/png;base64,' + (await readFile(new URL(name, here))).toString('base64');
-const vector = async (name) => 'data:image/svg+xml;base64,' + (await readFile(new URL(name, here))).toString('base64');
+const png = async (/** @type {string} */ name) => 'data:image/png;base64,' + (await readFile(new URL(name, here))).toString('base64');
+const vector = async (/** @type {string} */ name) => 'data:image/svg+xml;base64,' + (await readFile(new URL(name, here))).toString('base64');
 
-function makeScallopPath(cx, cy, outerR, innerR, petals = 12, steps = 360) {
+function makeScallopPath(/** @type {number} */ cx, /** @type {number} */ cy, /** @type {number} */ outerR, /** @type {number} */ innerR, petals = 12, steps = 360) {
   const mid = (outerR + innerR) / 2;
   const amp = (outerR - innerR) / 2;
   const pts = [];
@@ -21,11 +21,9 @@ function makeScallopPath(cx, cy, outerR, innerR, petals = 12, steps = 360) {
 }
 
 const weights = [400, 500, 700];
-const [editor, plugin, github, ...fonts] = await Promise.all([
-  png('foundry-editor.png'),
-  png('plugin-tokens.png'),
-  vector('github.svg'),
-  ...['Regular', 'Medium', 'Bold'].map((weight) => readFile(new URL('fonts/NotoSans-' + weight + '.woff2', here))),
+const [[editor, plugin, github], fonts] = await Promise.all([
+  Promise.all([png('foundry-editor.png'), png('plugin-tokens.png'), vector('github.svg')]),
+  Promise.all(['Regular', 'Medium', 'Bold'].map((weight) => readFile(new URL('fonts/NotoSans-' + weight + '.woff2', here)))),
 ]);
 
 const fontFaces = fonts

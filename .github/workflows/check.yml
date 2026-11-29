@@ -18,7 +18,7 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm run build
-      - run: npm run build:hosted
+      - run: npm run build:figma
       - run: npm run build:worker
         env:
           CLOUDFLARE_SEND_METRICS: 'false'
