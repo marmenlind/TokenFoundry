@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { PreviewValue } from './preview-value.tsx';
 import { Button, Card, ConnectedButtonGroup, Disclosure, FilterChip, IconButton, List, ListItemButton, Loading, Select, SelectOption, TextField } from '@token-catalog/forge-react';
 import { ArrowLeft, Check, FileInput, RefreshCw, Search, Tokens, X } from '../../editor/icons.tsx';
 import { isFigmaColor, type FigmaBundle, type VariableRow } from '../../integrations/figma/contract.ts';
@@ -22,15 +23,6 @@ import {
   type ResolvedPreview,
 } from '../ui-types.ts';
 
-function PreviewValue({ preview, prefix }: { preview: ResolvedPreview; prefix?: string }) {
-  return (
-    <span className="token-value-inline">
-      {prefix && <span>{prefix}{' '}</span>}
-      {preview.colorHex && <span className="token-swatch" style={{ backgroundColor: preview.colorHex }} aria-hidden="true" />}
-      <span className="token-value">{preview.aliasTarget ? `→ ${preview.text}` : preview.text}</span>
-    </span>
-  );
-}
 
 function parseBoundedNumber(text: string, min: number, max: number): number | undefined {
   const trimmed = text.trim();

@@ -1,3 +1,4 @@
+import { PreviewValue as PreviewInline } from './preview-value.tsx';
 import { Button, Card, Disclosure, List, ListItemButton } from '@token-catalog/forge-react';
 import { ConflictReview } from '../../integrations/figma/conflict-review.tsx';
 import { type FigmaBundle, type TokenProposal } from '../../integrations/figma/contract.ts';
@@ -9,14 +10,6 @@ import { displayValue, formatColorSummary, formatResolvedPreview, parseColor, ty
 
 type LocalChangeItem = TokenProposal['changes'][number];
 
-function PreviewInline({ preview }: { preview: ResolvedPreview }) {
-  return (
-    <span className="token-value-inline">
-      {preview.colorHex && <span className="token-swatch" style={{ backgroundColor: preview.colorHex }} aria-hidden="true" />}
-      <span className="token-value">{preview.aliasTarget ? `→ ${preview.text}` : preview.text}</span>
-    </span>
-  );
-}
 
 function draftTargetPreview(form: TokenForm, local: ReadonlyMap<string, unknown>): ResolvedPreview {
   if (form.kind === 'alias') {
