@@ -849,7 +849,7 @@
   display: grid;
   gap: var(--md-sys-measurement-space200);
 }
-.projects-header, .project-copies {
+.projects-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -864,6 +864,7 @@
   letter-spacing: var(--md-sys-typescale-headline-large-tracking);
 }
 .project-locations { display: flex; flex-wrap: wrap; gap: var(--md-sys-measurement-space150); }
+.project-summary, .project-copy-summary { display: grid; gap: var(--md-sys-measurement-space50); }
 .project-locations > span { display: inline-flex; align-items: center; gap: var(--md-sys-measurement-space50); }
 .project-locations svg { inline-size: 1rem; block-size: 1rem; }
 .project-locations > span::after {

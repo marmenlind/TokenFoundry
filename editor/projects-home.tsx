@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ComponentType } from 'react';
-import { Button, ButtonLink, Card, Checkbox, Disclosure, IconButton, List, ListItemButton, Progress, Snackbar, TextField } from '@token-catalog/forge-react';
+import { Button, ButtonLink, Card, Checkbox, IconButton, List, ListItemButton, Progress, Snackbar, TextField } from '@token-catalog/forge-react';
 import { FigmaIcon } from './service-icons.tsx';
 import { ActionDialog } from './components/ui/dialog.tsx';
 import { CommandMenu } from './command-bar.tsx';
-import { ChevronLeft, ChevronRight, Database, DesktopCloud, FolderOpen, GitBranch, MoreHorizontal, Plus, Search, Trash2 } from './icons.tsx';
+import { ChevronDown, ChevronLeft, ChevronRight, Database, DesktopCloud, FolderOpen, GitBranch, MoreHorizontal, Plus, Search, Trash2 } from './icons.tsx';
 import { deleteRecovery, listRecovery, saveRecovery } from './lib/recovery.ts';
 import type { RecoveryRecord } from './lib/recovery.ts';
 import type { WorkspaceConnection, WorkspaceConnectorProps } from './lib/connector.ts';
@@ -67,6 +67,7 @@ export function ProjectsHome({ busy, initialAction, create, openRecord, openShar
   const [example, setExample] = useState(false);
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(0);
+  const [expanded, setExpanded] = useState<string>();
   const [pendingDelete, setPendingDelete] = useState<string>();
   const [deleteCloud, setDeleteCloud] = useState(false);
   const [working, setWorking] = useState(false);
@@ -152,8 +153,8 @@ export function ProjectsHome({ busy, initialAction, create, openRecord, openShar
     {pairing && <p className="copy-body">Choose a project for {pairing.name} in Figma.</p>}
     {loading && <Progress label="Loading projects" style={{ inlineSize: '100%' }} />}
     {!!entries.length && <TextField ref={search} type="search" label="Find project" leading={<Search aria-hidden="true" />} value={query} onChange={event => { setQuery(event.target.value); setPage(0); setPendingDelete(undefined); }} />}
-    <List data-variant="segmented" data-actions-layout="inline" aria-label="Projects">
-      {found.slice(currentPage * 6, currentPage * 6 + 6).map(entry => <li key={entry.id}>
+    <List data-variant="segmented" data-control="expand" data-actions-layout="inline" aria-label="Projects">
+      {found.slice(currentPage * 6, currentPage * 6 + 6).map(entry => <li key={entry.id} data-list-row="" data-list-expanded={expanded === entry.id}>
         {pendingDelete === entry.id ? <Card variant="filled" as="section" headline={entry.name} headlineAs="h2">
           <p className="copy-body">{!deleteCloud ? 'Remove the browser copies? Saved folders, GitHub and cloud projects stay available.' : 'Delete this cloud copy? Browser copies and GitHub files stay available. Linked Figma files will lose access.'}</p>
           <div className="flex justify-end gap-space100"><Button ref={cancelButton} variant="text" disabled={working} onClick={cancelDelete}>Cancel</Button>
@@ -170,13 +171,25 @@ export function ProjectsHome({ busy, initialAction, create, openRecord, openShar
               }
               setPendingDelete(undefined); setRefresh(value => value + 1); search.current?.focus();
             })}>{!deleteCloud ? 'Remove' : 'Delete'}</Button></div>
-        </Card> : entry.copies.length > 1 ? <div className="project-copies">
-          <Disclosure label={entry.name}><Locations project={entry} />
-            <p className="copy-small tone-supporting">{entry.copies.length} browser copies. Choose the work to resume.</p>
-            {entry.copies.map(copy => <Button key={copy.id} variant="text" disabled={busy || working} onClick={() => openRecord(copy)}>{new Date(copy.updated).toLocaleString()}{copy.editor ? ' · Unfinished form' : ''}</Button>)}
-          </Disclosure>
-          {entryActions(entry)}
-        </div> : <ListItemButton aria-label={entry.name} disabled={busy || working} supporting={<Locations project={entry} />}
+        </Card> : entry.copies.length > 1 ? <>
+          <ListItemButton id={`project-${entry.id}`} aria-label={entry.name} data-list-label={entry.name}
+            aria-expanded={expanded === entry.id} aria-controls={`copies-${entry.id}`} disabled={busy || working}
+            onClick={() => setExpanded(value => value === entry.id ? undefined : entry.id)}
+            supporting={<span className="project-summary"><Locations project={entry} /><span>{entry.copies.length} browser copies</span></span>}
+            trailing={<span className="md-list-expand-icon"><ChevronDown aria-hidden="true" /></span>}
+            actions={entryActions(entry)}>{entry.name}</ListItemButton>
+          <section id={`copies-${entry.id}`} className="md-list-expand-content" aria-labelledby={`project-${entry.id}`} hidden={expanded !== entry.id}>
+            <List data-variant="standard" aria-label={`Browser copies of ${entry.name}`}>
+              {entry.copies.map((copy, index) => <li key={copy.id} data-list-row="">
+                <ListItemButton aria-label={`Resume ${entry.name} from ${new Date(copy.updated).toLocaleString()}`}
+                  disabled={busy || working} onClick={() => openRecord(copy)}
+                  supporting={<span className="project-copy-summary"><time dateTime={new Date(copy.updated).toISOString()}>{new Date(copy.updated).toLocaleString()}</time><span>{copy.editor ? 'Unfinished form' : copy.repositoryReview ? 'Repository review' : sameSourceValue(copy.files, copy.baseline) ? 'No source changes' : 'Source changes'}</span></span>}>
+                  {index === 0 ? 'Latest browser copy' : 'Browser copy'}
+                </ListItemButton>
+              </li>)}
+            </List>
+          </section>
+        </> : <ListItemButton aria-label={entry.name} disabled={busy || working} supporting={<Locations project={entry} />}
           actions={entryActions(entry)}
           onClick={() => open(entry)}>{entry.name}</ListItemButton>}
       </li>)}
