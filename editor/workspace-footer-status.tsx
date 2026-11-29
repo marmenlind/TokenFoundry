@@ -45,8 +45,8 @@ export function WorkspaceFooterStatus({ phase, connected, loading, localState, v
   const connectionLabel = offline ? 'Offline' : connecting ? 'Connecting…' : connected ? 'Connected' : 'Not connected';
   const connectionState = connecting ? 'pending' : connected && !offline ? 'good' : 'bad';
   const localLabel = localState === 'failed' ? 'Browser recovery failed' : 'Browser copy only';
-  const syncLabel = loading ? 'Opening workspace…' : offline ? (connected ? 'Workspace sync unavailable' : localLabel) :
-    connected && phase === 'saved' ? 'Saved to workspace' : connected && phase === 'saving' ? 'Saving to workspace…' :
+  const syncLabel = loading ? 'Opening project…' : offline ? (connected ? 'Cloud sync unavailable' : localLabel) :
+    connected && phase === 'saved' ? 'Saved to cloud' : connected && phase === 'saving' ? 'Saving to cloud…' :
       phase === 'conflict' ? 'Conflicts need review' : phase === 'invalid' ? 'Draft needs attention' : phase === 'updates' ? 'Updates available' : localLabel;
   const syncState = loading ? 'pending' : offline && connected ? 'bad' : phase === 'saved' ? 'good' : phase === 'invalid' ? 'bad' : 'pending';
   const session = useGitHubSession(gitEnabled);
@@ -75,7 +75,7 @@ export function WorkspaceFooterStatus({ phase, connected, loading, localState, v
     <div className="workspace-status-indicators">
       <ServiceIndicator name="Browser copy" kind="local" icon={<Database aria-hidden="true" />} status={local} />
       {folder && <ServiceIndicator name="Source folder" kind="folder" icon={<FolderOpen aria-hidden="true" />} status={disk} />}
-      <ServiceIndicator name="Cloud workspace" kind="workspace" icon={<DesktopCloud />} status={{ connection: { state: connectionState, label: connectionLabel }, sync: { state: syncState, label: syncLabel } }} />
+      <ServiceIndicator name="Cloud" kind="workspace" icon={<DesktopCloud />} status={{ connection: { state: connectionState, label: connectionLabel }, sync: { state: syncState, label: syncLabel } }} />
       <ServiceIndicator name="GitHub" kind="github" icon={<GitBranch aria-hidden="true" />} status={git} />
       <ServiceIndicator name="Figma" kind="figma" icon={<FigmaIcon />} status={figma} />
     </div>

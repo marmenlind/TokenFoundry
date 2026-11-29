@@ -194,6 +194,10 @@ await test('anonymous sessions enforce workspace caps and alarm eviction expires
   assert(firstEntry && firstEntry.alarms.length > 0);
   const rawStored = await firstEntry.store.fetch(new Request('https://workspace/workspace', { headers: { 'X-Foundry-Subject': session.subject } }));
   assert.equal(rawStored.status, 200);
+  const cloud: unknown = await rawStored.json();
+  assert(isRecord(cloud) && isRecord(cloud['access']));
+  assert.equal(cloud['access']['kind'], 'anonymous');
+  assert(typeof cloud['access']['expiresAt'] === 'number' && cloud['access']['expiresAt'] > Date.now());
   // Simulate an old activity timestamp beyond the 30-day TTL and trigger alarm().
   const bank = firstEntry.values.get('workspace-head');
   const count = Number(firstEntry.values.get('workspace:' + String(bank) + ':count'));

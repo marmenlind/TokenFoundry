@@ -32,14 +32,12 @@ export interface FolderRecovery {
   choices?: RepositoryChoiceDraft[];
   renames?: SourceRenameChoice[];
 }
-export interface ArchiveRecovery { name: string; baseline: Source[]; choices?: RepositoryChoiceDraft[]; renames?: SourceRenameChoice[] }
 export interface RecoveryWork {
   name: string; files: Source[]; baseline: Source[]; github?: RepositorySnapshot; folder: boolean;
   editor?: RecoveryEditor;
   repositoryReview?: { snapshot: RepositorySnapshot; choices: RepositoryChoiceDraft[]; renames?: SourceRenameChoice[] };
   shared?: SharedRecovery;
   folderLocation?: FolderRecovery;
-  archiveLocation?: ArchiveRecovery;
   figmaDocuments?: number;
 }
 export interface RecoveryRecord extends RecoveryWork { id: string; revision: number; updated: number }
@@ -74,7 +72,6 @@ export const isRecoveryRecord = (value: unknown): value is RecoveryRecord => isR
   typeof value['revision'] === 'number' && Number.isSafeInteger(value['revision']) && value['revision'] > 0 && typeof value['updated'] === 'number' &&
   typeof value['name'] === 'string' && isSources(value['files']) && isSources(value['baseline']) && typeof value['folder'] === 'boolean' &&
   (value['folderLocation'] === undefined || isFolderRecovery(value['folderLocation'])) &&
-  (value['archiveLocation'] === undefined || isRecord(value['archiveLocation']) && isFolderRecovery({ ...value['archiveLocation'], excluded: [] })) &&
   (value['figmaDocuments'] === undefined || typeof value['figmaDocuments'] === 'number' && Number.isSafeInteger(value['figmaDocuments']) && value['figmaDocuments'] >= 0) &&
   (value['github'] === undefined || isSnapshot(value['github'])) && (value['editor'] === undefined || isEditor(value['editor'])) &&
   (value['shared'] === undefined || isSharedRecovery(value['shared'])) &&

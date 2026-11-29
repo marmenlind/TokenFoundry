@@ -73,7 +73,7 @@ export class WorkspaceClient {
       const input = context.current();
       let checked: string | undefined;
       try {
-        if (input.recovery && input.recovery.origin !== input.origin) throw new Error('This shared workspace belongs to ' + input.recovery.origin + '. Your local draft is retained.');
+        if (input.recovery && input.recovery.origin !== input.origin) throw new Error('This cloud copy belongs to ' + input.recovery.origin + '. Your local draft is retained.');
         const previous = this.get(client);
         const basis = previous.accepted ?? input.recovery?.accepted ?? { revision: await sourceRevision(input.snapshot.baseline), files: input.snapshot.baseline };
         const checkpoint = previous.checkpoint ?? input.recovery?.checkpoint ?? { revision: await sourceRevision(input.snapshot.baseline), files: input.snapshot.baseline };
@@ -115,7 +115,7 @@ export class WorkspaceClient {
         if (superseded()) return;
         this.#set(client, { phase: error instanceof RepositoryConflicts ? 'conflict' : error instanceof WorkspaceMergeInvalid || error instanceof SharedWorkspaceError && error.status === 422 ? 'invalid' : 'offline', ...(view ? { view } : {}),
           ...(this.get(client).accepted ? { accepted: this.get(client).accepted } : {}),
-          problem: error instanceof Error ? error.message : 'The shared workspace is unavailable. Your local draft is retained.',
+          problem: error instanceof Error ? error.message : 'Cloud sync is unavailable. Your local draft is retained.',
           ...(error instanceof RepositoryConflicts || error instanceof WorkspaceMergeInvalid ? { conflicts: error.conflicts } : {}) });
       } finally {
         if (!superseded()) {

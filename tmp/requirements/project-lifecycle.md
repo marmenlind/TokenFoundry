@@ -16,18 +16,19 @@ Updated 2026-11-29. Replaces the previous lifecycle requirements and completion 
 - Show all known locations and states: browser, folder, cloud, GitHub and Figma. Browser-only recovery is yellow, never a durable save.
 - Resume token/source/bulk/variant forms, conflict choices and interrupted operations from the same entry. Remove the separate recovery list and workspace picker.
 - Removing browser copies never deletes disk or Git files. Hosted deletion is explicit and never deletes its repository.
-- Legacy recovery exports remain readable. Native handles stay browser-local; portable exports contain no credentials, live capabilities or device paths.
+- Native handles stay browser-local; portable exports contain no credentials, live capabilities or device paths. Do not add migration or compatibility paths for nonexistent users.
 
 ## Save and export
 
 - Project directories contain foundry.project.json and sources. Git tracks the same representation. Preserve stable source IDs, bytes and Resolver semantics.
 - Folder, hosted draft and Git are independent locations with independent acknowledgements. Saving one never clears another location's pending work.
 - Connection actions belong on the project page. Save uses an attached folder/Git/hosted destination; unconnected projects choose a location there. Download exports a complete independent copy.
-- Remove writable .foundry destinations, watchers, reconnect/reconciliation state and Save as format chooser. Retain archive import/export compatibility.
+- Download a standard .zip containing one named project folder with foundry.project.json and the original source hierarchy. Opening the ZIP restores project-relative paths and stable identity. Extracting it produces an ordinary usable project directory.
+- Remove the .foundry extension and file recognition. No dual-format import, nested archive, README requirement or writable archive destination. Writable archive watchers, reconnect/reconciliation state and Save as format chooser remain removed.
 - Remove duplicate destination-specific File-menu commands. External folder updates, permission and conflict actions belong to the folder connection.
 - Firefox can open directory uploads and download projects. Show writable-folder capability at the connection rather than hiding the location.
 
-## Cloud storage and access (pending)
+## Cloud storage and access
 
 - Keep one Project model. Cloud storage is a project location, not a second object users must create as a "shared workspace". Replace the conflicting cloud draft/shared workspace framing in the app and plugin.
 - Show actual ownership and access alongside the cloud connection: owning account for standalone projects; repository writers for repository-linked projects. Authorized Figma devices have separate access. A shared Figma file alone grants no Foundry web access.
@@ -35,7 +36,7 @@ Updated 2026-11-29. Replaces the previous lifecycle requirements and completion 
 - Expose retention and access rules where they affect creating, connecting or deleting a cloud copy. Do not imply that server storage is browser-local or that "draft" means a disposable session.
 - Eight-hour Figma authorization and anonymous retention are application policies. Changing or renewing them needs an explicit policy decision; these requirements do not silently change either lifetime.
 
-## Figma connections (pending)
+## Figma connections
 
 - /figma manages the current project's linked Figma files and synchronization. Remove its full-width Open another project action; project switching belongs to Home and File/Open.
 - Use Connect Figma as the entry action. Enable the required cloud copy within that flow, with ownership/access visible, rather than requiring users to create another workspace first.
@@ -43,7 +44,7 @@ Updated 2026-11-29. Replaces the previous lifecycle requirements and completion 
 - Expired or revoked authorization offers Reconnect and retains file tokens and project data. Closing the plugin pauses live synchronization and does not delete the connection's project or file contents.
 - Preserve offline snapshot import/export as an independent workflow. A snapshot is a transfer copy, not evidence of a live connection.
 
-## Folder connections (pending)
+## Folder connections
 
 - Add Disconnect folder alongside Change folder. Disconnect forgets the handle/connection and its active save receipt, retains the current sources and other locations, and never deletes files or .git. Recompute save state from remaining destinations.
 - A project folder may already contain .git or have Git initialized later. Leave Git metadata untouched. Folder access does not imply a GitHub connection or remote publication.
@@ -68,4 +69,4 @@ Exercise Create/edit/Close/resume, unfinished forms, reload, independent imports
 
 ## Status
 
-Core project lifecycle and Git lifecycle implemented; earlier verified workflows and boundaries are recorded in implementation-evidence.md. The cloud terminology/access presentation, Figma entry flow and folder disconnection requirements above remain pending. DTCG/patch changes are tracked separately in dtcg-patch-consolidation-1.md. Automatic browser-suite removal and bounded checks are implemented in this requirements update. Native plugin execution was not part of this web lifecycle change. Community publication remains unauthorized.
+Core project lifecycle, Git lifecycle, standard ZIP export/import, cloud access presentation, Figma connection flow and folder disconnection are implemented. Earlier evidence is in implementation-evidence.md; the current changes and verification are recorded in zip-connections.md. DTCG/patch consolidation remains a separate item in dtcg-patch-consolidation-1.md. Browser tests remain local/manual and bounded by testing-policy.md. Native plugin execution is not certified by browser or simulated controller checks. Community publication remains unauthorized.

@@ -115,12 +115,15 @@ export function projectSources(name: string, sources: readonly ProjectSource[], 
   return [...files, { path: prefix + projectFile, text }];
 }
 
+export const projectDirectory = (name: string) => name.replace(/[^\p{L}\p{N}._ -]/gu, '-').replace(/^[. ]+|[. ]+$/gu, '') || 'Project';
+
 export function projectArchive(name: string, sources: readonly ProjectSource[]): Uint8Array<ArrayBuffer> {
   const files = projectSources(name, sources);
   readProject(files);
   if (files.reduce((size, file) => size + strToU8(file.text).byteLength, 0) > maximumBytes) throw new Error('Project sources exceed 8 MB.');
   const prefix = projectRoot(files);
-  const archive = Uint8Array.from(zipSync(Object.fromEntries(files.map(file => [file.path.slice(prefix.length), strToU8(file.text)]))));
+  const directory = projectDirectory(name) + '/';
+  const archive = Uint8Array.from(zipSync(Object.fromEntries(files.map(file => [directory + file.path.slice(prefix.length), strToU8(file.text)]))));
   if (archive.byteLength > maximumBytes) throw new Error('Project archive exceeds 8 MB.');
   return archive;
 }
@@ -142,5 +145,6 @@ export function openProjectArchive(bytes: Uint8Array): ProjectSource[] {
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   const sources = Object.entries(files).map(([path, content]) => ({ path, text: decoder.decode(content) }));
   if (!readProject(sources)) throw new Error('No ' + projectFile + ' found in this archive.');
-  return sources;
+  const prefix = projectRoot(sources);
+  return sources.map(file => ({ path: file.path.slice(prefix.length), text: file.text }));
 }

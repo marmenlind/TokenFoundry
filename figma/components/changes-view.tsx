@@ -109,12 +109,12 @@ export function ChangesView({
             : busy
               ? 'Syncing changes…'
               : !connected || !workspace
-                ? 'Local Figma snapshot. Connect a workspace to save and share edits.'
+                ? 'Local Figma snapshot. Connect to Foundry to sync edits.'
                 : changed
                   ? `${changed} local ${changed === 1 ? 'change' : 'changes'} waiting to sync.`
                   : formPaths.length > 0
-                    ? 'All local changes are saved to the workspace. Unfinished drafts stay in this plugin until applied.'
-                    : 'All local changes are saved to the workspace.';
+                    ? 'All local changes are saved to cloud. Unfinished drafts stay in this plugin until applied.'
+                    : 'All local changes are saved to cloud.';
 
   const repoLine = workspace?.repository
     ? `${workspace.repository} · ${
@@ -173,7 +173,7 @@ export function ChangesView({
         variant="outlined"
         aria-label="Review current source"
         headline="Review source updates"
-        supporting="The workspace source moved ahead. Review the updated baseline before syncing local edits."
+        supporting="The project source moved ahead. Review the updated baseline before syncing local edits."
         actions={<Button loading={busy && activeAction === 'review-source'} disabled={busy || !connected} onClick={onReviewSourceUpdates}>Review source updates</Button>}
       />
     )}
@@ -184,7 +184,7 @@ export function ChangesView({
         variant="outlined"
         aria-label="Review source connection"
         headline="Switch source for this file?"
-        supporting={`Current snapshot: ${bundle?.name ?? 'Local'} (${bundle?.variables.length ?? 0} tokens). New workspace: ${sourceConnection.name} (${sourceConnection.count} tokens).`}
+        supporting={`Current snapshot: ${bundle?.name ?? 'Local'} (${bundle?.variables.length ?? 0} tokens). New project: ${sourceConnection.name} (${sourceConnection.count} tokens).`}
         actions={<>
           <Button loading={busy && activeAction === 'confirm-source'} disabled={busy} onClick={onConfirmSourceConnection}>Connect this source</Button>
           <Button variant="text" onClick={onCancelSourceConnection}>Keep current source</Button>
@@ -324,7 +324,7 @@ export function ChangesView({
       headline="Sync status"
       supporting={statusCopy}
       actions={<>
-        {workspace && <Button variant="tonal" onClick={onOpenWorkspace}>Open workspace in Foundry</Button>}
+        {workspace && <Button variant="tonal" onClick={onOpenWorkspace}>Open in Foundry</Button>}
         {bundle && (
           <Button
             variant="text"

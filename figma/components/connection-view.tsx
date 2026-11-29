@@ -46,32 +46,37 @@ export function ConnectionView({
   const [originDraft, setOriginDraft] = useState(foundryOrigin);
   const canOpenSnapshot = !busy && !recovery && !unitConflictCount && !savedConcept && workspace?.role !== 'concept';
 
-  return <section className="plugin-section" aria-label="Workspace">
+  return <section className="plugin-section" aria-label="Project">
     <Card
       as="section"
-      aria-label="Workspace connection"
+      aria-label="Foundry connection"
       variant="outlined"
-      headline={workspace ? 'Connected workspace' : 'Connect to Foundry'}
+      headline={workspace ? 'Foundry project' : 'Connect to Foundry'}
       supporting={
         workspace
           ? `${workspace.name} · ${workspace.role === 'library' ? 'Library' : 'Concept'} · ${connected ? 'Connected' : 'Paused'}`
           : savedConnection
             ? `Saved link to ${savedConnection}. Reconnect to resume syncing.`
-            : 'Link this Figma file to a Foundry workspace to sync token edits.'
+            : 'Link this Figma file to a Foundry project to sync token edits.'
       }
       actions={<>
         {!connected && (
           pairing
             ? <Button variant="text" onClick={onCancelPairing}>Cancel pairing</Button>
-            : <Button disabled={!fileContext.id || nativeBusy} onClick={onStartPairing}>Connect workspace</Button>
+            : <Button disabled={!fileContext.id || nativeBusy} onClick={onStartPairing}>{savedConnection || workspace ? 'Reconnect' : 'Connect'}</Button>
         )}
-        {workspace && <Button variant="outlined" onClick={onOpenWorkspace}>Open workspace in Foundry</Button>}
+        {workspace && <Button variant="outlined" onClick={onOpenWorkspace}>Open in Foundry</Button>}
         {savedConnection && (
-          <Button variant="text" disabled={nativeBusy} onClick={onForgetConnection}>Forget connection</Button>
+          <Button variant="text" disabled={nativeBusy} onClick={onForgetConnection}>Forget this device</Button>
         )}
       </>}
     >
       {pairing && <p className="copy-small tone-supporting">Approve the pairing request in Foundry to finish connecting.</p>}
+      {workspace?.expires !== undefined && connected && <p className="copy-small tone-supporting">Device access until {new Date(workspace.expires).toLocaleString()}.</p>}
+      <p className="copy-small tone-supporting">Each device connects separately. Closing the plugin pauses sync; the linked file and project remain.</p>
+      {workspace?.repository ? <p className="copy-small tone-supporting">Shared with writers to {workspace.repository} on GitHub.</p> :
+        workspace?.access?.kind === 'account' ? <p className="copy-small tone-supporting">Private to the project owner and authorized Figma devices.</p> :
+          workspace?.access?.kind === 'anonymous' ? <p className="copy-small tone-supporting">Anonymous cloud copy. Deleted after 30 days without activity; browser sign-in is required to retain access.</p> : null}
     </Card>
 
     <section className="plugin-group" aria-label="Manual link and files">
@@ -94,7 +99,7 @@ export function ConnectionView({
                 setOriginDraft(event.target.value);
                 onFoundryOriginChange(event.target.value);
               }}
-              supporting="Origin opened by Connect workspace."
+              supporting="Used when connecting to Foundry."
             />
             <div className="plugin-actions">
               <Button

@@ -134,10 +134,10 @@ export function ProjectsHome({ busy, initialAction, create, openRecord, openShar
     if (entry.hosted && entry.copies.length) return <CommandMenu label={`Actions for ${entry.name}`} icon={<MoreHorizontal aria-hidden="true" />} disabled={busy || working}
       triggerRef={element => { if (element) deleteButtons.current.set(entry.id, element); else deleteButtons.current.delete(entry.id); }} sections={[[
       { label: 'Remove browser copies', icon: <Database aria-hidden="true" />, run: () => { setDeleteCloud(false); setPendingDelete(entry.id); } },
-      { label: 'Delete cloud draft', icon: <DesktopCloud aria-hidden="true" />, destructive: true, run: () => { setDeleteCloud(true); setPendingDelete(entry.id); } },
+      { label: 'Delete cloud copy', icon: <DesktopCloud aria-hidden="true" />, destructive: true, run: () => { setDeleteCloud(true); setPendingDelete(entry.id); } },
     ]]} />;
     return <IconButton ref={element => { if (element) deleteButtons.current.set(entry.id, element); else deleteButtons.current.delete(entry.id); }} size="xsmall"
-      label={`${entry.copies.length ? 'Remove browser copy of' : 'Delete cloud draft of'} ${entry.name}`} disabled={busy || working}
+      label={`${entry.copies.length ? 'Remove browser copy of' : 'Delete cloud copy of'} ${entry.name}`} disabled={busy || working}
       onClick={() => { setDeleteCloud(!!entry.hosted); setPendingDelete(entry.id); }}><Trash2 aria-hidden="true" /></IconButton>;
   }
   return <main data-component-assets className="projects-home" aria-label="Projects" aria-busy={loading}>
@@ -155,7 +155,7 @@ export function ProjectsHome({ busy, initialAction, create, openRecord, openShar
     <List data-variant="segmented" data-actions-layout="inline" aria-label="Projects">
       {found.slice(currentPage * 6, currentPage * 6 + 6).map(entry => <li key={entry.id}>
         {pendingDelete === entry.id ? <Card variant="filled" as="section" headline={entry.name} headlineAs="h2">
-          <p className="copy-body">{!deleteCloud ? 'Remove the browser copies? Saved folders, GitHub and cloud projects stay available.' : 'Delete this cloud draft? Browser copies and GitHub files stay available. Linked Figma files will lose access.'}</p>
+          <p className="copy-body">{!deleteCloud ? 'Remove the browser copies? Saved folders, GitHub and cloud projects stay available.' : 'Delete this cloud copy? Browser copies and GitHub files stay available. Linked Figma files will lose access.'}</p>
           <div className="flex justify-end gap-space100"><Button ref={cancelButton} variant="text" disabled={working} onClick={cancelDelete}>Cancel</Button>
             <Button color="error" disabled={working} onClick={() => run(async () => {
               if (!deleteCloud) await Promise.all(entry.copies.map(copy => deleteRecovery(copy.id)));

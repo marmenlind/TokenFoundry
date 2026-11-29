@@ -48,7 +48,7 @@ type Shared = ReturnType<typeof useSharedWorkspace>;
 export type WorkspaceSaveMode = 'pull-request' | 'pull-request-update' | 'folder' | 'patch';
 
 function fileStatus(file: WorkspaceView['documents'][number], revision: string) {
-  if (!file.expires) return 'No connected device';
+  if (!file.expires || file.expires <= Date.now()) return 'File linked · reconnect a device to sync';
   const connections = file.connections;
   if (!connections?.length) return file.acknowledged && file.baseline === revision ? 'Up to date' : 'Waiting for device sync';
   const current = connections.filter(item => item.acknowledged && item.baseline === revision).length;
@@ -135,27 +135,29 @@ export function WorkspaceStatus({ shared, start, disabled }: {
   shared: Shared; start: () => void; disabled: boolean;
 }) {
   const [checking, setChecking] = useState(false);
-  const summary = shared.view ? shared.phase === 'saved' ? 'Saved to workspace. Linked Figma files use this draft.' :
-    shared.phase === 'saving' ? 'Saving changes to workspace…' : shared.phase === 'offline' ? 'Offline. Browser copy retained.' : 'Review pending updates.' :
+  const summary = shared.view ? shared.phase === 'saved' ? 'Saved to cloud' :
+    shared.phase === 'saving' ? 'Saving to cloud…' : shared.phase === 'offline' ? 'Offline. Browser copy retained.' : 'Review pending updates.' :
     'Not connected';
-  return <ProjectConnection name="Cloud draft" label="Workspace storage" summary={summary} actions={
+  return <ProjectConnection name="Cloud" label="Cloud storage" summary={summary} actions={
     <Button size="small" variant="outlined" loading={checking || (!shared.view && shared.phase === 'saving')} disabled={disabled || !shared.hosted || shared.phase === 'saving'}
       onClick={shared.view ? () => { setChecking(true); void shared.sync().finally(() => setChecking(false)); } : start}>
-      {shared.view ? 'Refresh cloud draft' : 'Start shared workspace'}
+      {shared.view ? 'Check for updates' : 'Enable cloud sync'}
     </Button>
   }>
-    {shared.view?.repository && <p className="copy-small tone-supporting">Shared with write contributors to {shared.view.repository.repository} on GitHub.</p>}
+    {shared.view?.repository ? <p className="copy-small tone-supporting">Shared with writers to {shared.view.repository.repository} on GitHub. Figma devices are authorized separately.</p> :
+      shared.view?.access?.kind === 'account' ? <p className="copy-small tone-supporting">Private to your account and authorized Figma devices. No automatic expiry.</p> :
+        <p className="copy-small tone-supporting">{shared.view ? 'Anonymous cloud copy. Access uses this browser’s sign-in; clearing it can lose access. Deleted after 30 days without activity.' : 'Signed-in copies belong to your account. Anonymous copies use this browser’s sign-in and expire after 30 days without activity.'}</p>}
+    {shared.view?.access?.kind === 'anonymous' && shared.view.access.expiresAt !== undefined && <p className="copy-small tone-supporting">Retained until {new Date(shared.view.access.expiresAt).toLocaleDateString()} without further activity.</p>}
     {!shared.hosted && <p className="copy-small tone-supporting">Available in the hosted editor.</p>}
   </ProjectConnection>;
 }
 
-export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downloadSnapshot, projects }: {
+export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downloadSnapshot }: {
   shared: Shared;
   ensureShared: () => Promise<WorkspaceView>;
   disabled: boolean;
   changes: () => void;
   downloadSnapshot: () => Promise<void>;
-  projects: () => void;
 }) {
   const lifetime = useRef({ active: true });
   const [role, setRole] = useState('library');
@@ -163,7 +165,7 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
   const [copied, setCopied] = useState(false);
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
-  const [action, setAction] = useState<'approve' | 'start' | 'invite' | 'snapshot' | 'revoke'>();
+  const [action, setAction] = useState<'approve' | 'invite' | 'snapshot' | 'revoke'>();
   const [pairing, setPairing] = useState(() => readPairing(window.location.hash));
   const [approved, setApproved] = useState(false);
 
@@ -202,21 +204,6 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
     return () => window.removeEventListener('hashchange', update);
   }, []);
 
-  async function startWorkspace() {
-    const operation = lifetime.current;
-    const active = () => operation === lifetime.current && operation.active;
-    setAction('start');
-    setBusy(true);
-    setProblem('');
-    try {
-      await ensureShared();
-    } catch (error) {
-      if (active()) setProblem(errorMessage(error));
-    } finally {
-      if (active()) { setBusy(false); setAction(undefined); }
-    }
-  }
-
   async function approve() {
     if (!pairing) return;
     const operation = lifetime.current;
@@ -240,7 +227,6 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
   }
 
   async function createInvite() {
-    if (!shared.view) return;
     const operation = lifetime.current;
     const active = () => operation === lifetime.current && operation.active;
     setAction('invite');
@@ -249,7 +235,8 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
     setCode('');
     setCopied(false);
     try {
-      const result = await workspaceRequest(`/${shared.view.id}/invites`, 'POST', { role });
+      const target = shared.view ?? await ensureShared();
+      const result = await workspaceRequest(`/${target.id}/invites`, 'POST', { role });
       if (!active()) return;
       if (typeof result['code'] !== 'string') throw new Error('The pairing code could not be created.');
       setCode(result['code']);
@@ -297,11 +284,11 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
           supporting={shared.view
             ? `Allow access to ${shared.view.name} and pick how this file uses shared tokens.`
             : shared.hosted
-              ? 'Creates a shared workspace from this draft and links this Figma file.'
+              ? 'Enables cloud sync for this project and authorizes this Figma device.'
               : 'Live Figma pairing is available in the hosted editor.'}
           actions={
             <Button loading={busy && action === 'approve'} disabled={!shared.hosted || busy || disabled} onClick={() => { void approve(); }}>
-              Connect to this workspace
+              Connect
             </Button>
           }
         >
@@ -311,23 +298,6 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
           </Select>
         </Card>
       )}
-
-      {!shared.view && !pairing && (
-        <Card
-          variant="outlined"
-          headline={shared.hosted ? 'Connect Figma to a shared workspace' : 'Hosted editor required for live sync'}
-          supporting={shared.hosted
-            ? 'Connect this project to a shared draft for Figma editing.'
-            : 'Live Figma pairing is available in the hosted editor. Figma snapshots remain available.'}
-          actions={shared.hosted ? (
-            <Button size="small" loading={busy && action === 'start'} disabled={busy || disabled || shared.phase === 'saving'} onClick={() => { void startWorkspace(); }}>
-              Create shared workspace
-            </Button>
-          ) : undefined}
-        />
-      )}
-
-      {!shared.view && shared.hosted && <Button variant="text" onClick={projects}>Open another project</Button>}
 
       <Notification message={approved ? 'Connected. Return to Figma to continue.' : ''} />
       <Notification message={problem} />
@@ -341,12 +311,12 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
           headlineAs="h3"
           actions={
             <Button variant="text" size="small" onClick={changes}>
-              Review workspace changes{shared.view.incoming.length ? ` (${shared.view.incoming.length})` : ''}
+              Review changes{shared.view.incoming.length ? ` (${shared.view.incoming.length})` : ''}
             </Button>
           }
         >
           {!shared.view.documents.length && (
-            <p className="copy-body tone-supporting">No Figma files linked yet. Open the Foundry plugin in a Figma file and choose Connect workspace.</p>
+            <p className="copy-body tone-supporting">No Figma files linked yet. Open TokenFoundry in Figma and choose Connect.</p>
           )}
           {!!shared.view.documents.length && (
             <div className="grid gap-space150">
@@ -370,7 +340,7 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
                           <li key={connection.id}>
                             <ListItemButton
                               disabled={busy}
-                              supporting={`Expires ${new Date(connection.expires).toLocaleTimeString()}`}
+                              supporting={`Device access until ${new Date(connection.expires).toLocaleString()}`}
                               actions={
                                 <Button variant="text" size="xsmall" disabled={busy} onClick={() => { void revoke(file.id, connection.id); }}>
                                   Revoke connection
@@ -389,23 +359,23 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
             </div>
           )}
         </Card>
+      </>}
 
-        <Card
+      {!pairing && <Card
           variant="outlined"
           as="section"
           aria-label="Connect Figma file"
-          headline="Connect a file"
+          headline="Connect Figma"
           headlineAs="h3"
-          supporting="Open the Foundry plugin in Figma and choose Connect workspace. Use a pairing code when browser pairing is unavailable."
+          supporting={shared.hosted ? 'Open TokenFoundry in Figma and choose Connect, or create a code below. Connecting enables cloud sync for this project.' : 'Live sync requires the hosted editor. Offline snapshots remain available.'}
         >
-          <Disclosure label="Manual connection">
             <form className="margin-top-space150 grid gap-space150" onSubmit={event => { event.preventDefault(); void createInvite(); }}>
               <Select id="figma-file-role" label="File role" value={role} onChange={event => setRole(event.target.value)}>
                 <SelectOption value="library">Library — edit shared tokens</SelectOption>
                 <SelectOption value="concept">Concept — use shared tokens</SelectOption>
               </Select>
               <div>
-                <Button type="submit" loading={busy && action === 'invite'} disabled={busy || disabled}>Create pairing code</Button>
+                <Button type="submit" loading={busy && action === 'invite'} disabled={!shared.hosted || busy || disabled}>Connect Figma</Button>
               </div>
               {code && (
                 <div className="grid gap-space100">
@@ -414,7 +384,7 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
                     value={code}
                     readOnly
                     rows={3}
-                    supporting="Paste into the plugin under Workspace → Connect with a code. Expires in 10 minutes."
+                    supporting="Paste into the plugin under Project → Connect with a code. Expires in 10 minutes."
                   />
                   <div>
                     <Button
@@ -434,9 +404,9 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
                 </div>
               )}
             </form>
-          </Disclosure>
-        </Card>
-      </>}
+          <p className="copy-small tone-supporting">Device access lasts eight hours. File links and project data remain after it expires.</p>
+          {!shared.view && <p className="copy-small tone-supporting">Cloud copies use your account when signed in. Anonymous copies use this browser's sign-in and expire after 30 days without activity.</p>}
+        </Card>}
 
       <Card
         variant="outlined"
@@ -444,7 +414,7 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
         aria-label="Figma snapshot"
         headline="Figma snapshot"
         headlineAs="h3"
-        supporting="Download a snapshot file to import into the Figma plugin without a live workspace connection."
+        supporting="Transfer a copy into Figma without cloud sync."
         actions={
           <Button
             variant="outlined"

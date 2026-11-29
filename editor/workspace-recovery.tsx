@@ -73,7 +73,7 @@ export function WorkspaceRecovery({ ref, id, work, enabled, resume, canReplace, 
         versions.current.set(next.id, next.revision); failed.current.delete(next.id); setProblem(undefined);
         if (next.revision > 0) {
           const signature = JSON.stringify({ name: next.name, files: next.files, baseline: next.baseline, folder: next.folder, ...(next.figmaDocuments ? { figmaDocuments: next.figmaDocuments } : {}), ...(next.github ? { github: next.github } : {}), ...(next.editor ? { editor: next.editor } : {}),
-            ...(next.repositoryReview ? { repositoryReview: next.repositoryReview } : {}), ...(next.shared ? { shared: next.shared } : {}), ...(next.folderLocation ? { folderLocation: next.folderLocation } : {}), ...(next.archiveLocation ? { archiveLocation: next.archiveLocation } : {}) });
+            ...(next.repositoryReview ? { repositoryReview: next.repositoryReview } : {}), ...(next.shared ? { shared: next.shared } : {}), ...(next.folderLocation ? { folderLocation: next.folderLocation } : {}) });
           saved.current.set(next.id, signature); notified.current.add(next.id); reportStatus({ id: next.id, state: 'saved' });
         }
         startup?.done();

@@ -5,6 +5,8 @@ import { easingPoints, isCubicEasing } from '../integrations/figma/easing.ts';
 import { isFigmaColor, type FigmaBundle, type FigmaValue, type TokenProposal, type VariableRow } from '../integrations/figma/contract.ts';
 import type { parseConnection } from '../integrations/figma/transport.ts';
 import { isRecord, isUnknownArray } from '../lib/json.ts';
+import { isCloudAccess } from '../integrations/workspace/model.ts';
+import type { CloudAccess } from '../integrations/workspace/model.ts';
 
 export const DEFAULT_FOUNDRY_ORIGIN = 'https://foundry.lindstruct.com';
 
@@ -43,6 +45,8 @@ export interface NativeSnapshot {
 }
 
 export interface PluginWorkspace {
+  access?: CloudAccess;
+  expires?: number;
   id: string;
   name: string;
   role: 'library' | 'concept';
@@ -125,6 +129,8 @@ export function workspaceIdentity(summary: unknown, documentId: string): PluginW
     id: summary['id'],
     name: summary['name'],
     role: summary['role'] === 'concept' ? 'concept' : 'library',
+    ...(isCloudAccess(summary['access']) ? { access: summary['access'] } : {}),
+    ...(typeof summary['expires'] === 'number' && Number.isFinite(summary['expires']) ? { expires: summary['expires'] } : {}),
     ...(typeof summary['version'] === 'number' && Number.isSafeInteger(summary['version']) && summary['version'] >= 0 ? { version: summary['version'] } : {}),
     ...(typeof summary['repository'] === 'string' ? { repository: summary['repository'] } : {}),
     ...(typeof summary['pullRequest'] === 'string' && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/u.test(summary['pullRequest']) ? { pullRequest: summary['pullRequest'] } : {}),

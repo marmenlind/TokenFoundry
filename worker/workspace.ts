@@ -8,7 +8,7 @@ import { beginRepositorySave, cancelRepositorySave, finishRepositorySave, startR
 import { pruneReplicas, registerReplica, resumeReplica } from '../integrations/workspace/model.ts';
 import { baseChanged, isProposal, proposalUnavailable } from '../integrations/github/contract.ts';
 import { GitHub } from './github.ts';
-import type { RepositorySaveResult, SharedWorkspace } from '../integrations/workspace/model.ts';
+import type { CloudAccess, RepositorySaveResult, SharedWorkspace } from '../integrations/workspace/model.ts';
 import { RepositoryConflicts } from '../lib/repository-merge.ts';
 import { WorkspaceMergeInvalid } from '../integrations/workspace/merge.ts';
 import { fail, HttpError, json, limitedText } from './http.ts';
@@ -51,8 +51,13 @@ function claimOwner(record: Record, subject: string | null, headers: Headers): R
   }
   return record;
 }
+function cloudAccess(record: Record): CloudAccess {
+  return record.workspace.repository ? { kind: 'repository' } : record.owner.startsWith('anon:')
+    ? { kind: 'anonymous', expiresAt: (record.workspace.activity.at(-1)?.at ?? Date.now()) + anonymousWorkspaceTtlMs } : { kind: 'account' };
+}
 function privateView(record: Record) {
   const view = workspaceView(record.workspace);
+  view.access = cloudAccess(record);
   for (const file of view.documents) {
     const grants = record.grants.filter(item => item.document === file.id && item.expires > Date.now());
     file.connections = grants.map(grant => {
@@ -309,7 +314,7 @@ export class SharedWorkspaceStore {
     let replica: string | undefined;
     if (grantPath?.[1]) {
       const grant = record.grants.find(item => item.id === grantPath[1]);
-      if (!grant || grant.expires <= Date.now()) fail(410, 'The Figma connection expired or was revoked. The workspace draft is retained.');
+      if (!grant || grant.expires <= Date.now()) fail(410, 'Figma device access expired or was revoked. The cloud project is retained.');
       const secret = request.headers.get('Authorization')?.replace(/^Bearer /u, '') ?? '';
       if (!isIdentity(secret) || await digest(secret) !== grant.hash) fail(403, 'The Figma connection code is invalid.');
       document = grant.document;
@@ -324,13 +329,13 @@ export class SharedWorkspaceStore {
       if (request.method === 'GET' || resuming) {
         if (url.searchParams.get('since') === record.workspace.draft && !record.workspace.incoming.some(item => item.document === document && item.replica === replica)) {
           const cursor = record.workspace.replicas?.find(item => item.id === replica);
-          if (!cursor?.receipt || cursor.receipt.id === url.searchParams.get('receipt')) return json({ unchanged: true, workspace: { ...workspaceSummary(record.workspace), document, role: record.workspace.documents.find(file => file.id === document)?.role } });
+          if (!cursor?.receipt || cursor.receipt.id === url.searchParams.get('receipt')) return json({ unchanged: true, workspace: { ...workspaceSummary(record.workspace), access: cloudAccess(record), expires: grant.expires, document, role: record.workspace.documents.find(file => file.id === document)?.role } });
         }
         const offered = await offerWorkspace(record.workspace, document, replica);
         const pending = record.workspace.incoming.some(item => item.document === document && item.replica === replica) ? await inspectIncoming(record.workspace, document, replica) : undefined;
         if (offered.state !== record.workspace) await this.#commit({ ...record, workspace: offered.state });
         return json({ ...offered.bundle, ...(pending ? { pending } : {}), ...(offered.acknowledgement ? { acknowledgement: offered.acknowledgement } : {}), expires: grant.expires,
-          workspace: { ...workspaceSummary(offered.state), document, role: offered.state.documents.find(file => file.id === document)?.role } });
+          workspace: { ...workspaceSummary(offered.state), access: cloudAccess({ ...record, workspace: offered.state }), expires: grant.expires, document, role: offered.state.documents.find(file => file.id === document)?.role } });
       }
       if (request.method !== 'POST') fail(404, 'Route not found.');
       if (isRecord(body) && body['action'] === 'acknowledge' && typeof body['revision'] === 'string') {
@@ -396,7 +401,10 @@ export class SharedWorkspaceStore {
       await save({ ...record, workspace: next });
       return json({ saved: true });
     }
-    if (!document && url.pathname === '/workspace' && request.method === 'GET') return json(url.searchParams.get('summary') === '1' ? workspaceSummary(previous) : privateView(record));
+    if (!document && url.pathname === '/workspace' && request.method === 'GET') {
+      if (record.owner !== previousOwner) await save(record);
+      return json(url.searchParams.get('summary') === '1' ? workspaceSummary(previous) : privateView(record));
+    }
     if (!document && url.pathname === '/workspace' && request.method === 'DELETE') {
       if (this.saving.size > 0) fail(409, 'Wait for the repository save to finish before deleting this workspace.');
       const { id, repository } = previous;

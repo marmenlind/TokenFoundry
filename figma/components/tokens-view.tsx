@@ -623,7 +623,7 @@ export function TokensView({
         variant="outlined"
         headline="Connect to Foundry"
         supporting="Sync this Figma file live with a DTCG token workspace and GitHub pull requests."
-        actions={<Button variant="filled" onClick={onGoToConnect}>Connect workspace</Button>}
+        actions={<Button variant="filled" onClick={onGoToConnect}>Connect</Button>}
       />
       <section className="plugin-group" aria-label="Local options">
         <h3 className="plugin-section-heading">Or start locally</h3>

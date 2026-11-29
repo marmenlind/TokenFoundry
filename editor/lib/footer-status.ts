@@ -30,7 +30,7 @@ export function githubStatus({ enabled, online, session, error, repository, dirt
 }
 
 export function figmaStatus(view: WorkspaceView | undefined, phase: WorkspaceClientState['phase'], online: boolean, now: number): ServiceStatus {
-  if (!view) return { connection: light('bad', 'Not connected'), sync: light('pending', 'Start a shared workspace to connect') };
+  if (!view) return { connection: light('bad', 'Not connected'), sync: light('pending', 'Connect Figma from the Figma page') };
   const connections = view.documents.flatMap(file => file.connections ?? (file.expires ? [{ id: file.id, offered: file.offered, expires: file.expires, baseline: file.baseline, acknowledged: file.acknowledged === true }] : []))
     .filter(connection => connection.expires > now);
   const count = connections.length;
@@ -39,9 +39,9 @@ export function figmaStatus(view: WorkspaceView | undefined, phase: WorkspaceCli
   const connection = light(count ? 'good' : 'bad', count ? paired : 'Not connected');
   const current = connections.filter(device => device.acknowledged && device.baseline === view.draft.revision).length;
   const sync = view.incoming.length ? light('pending', 'Changes need review') :
-    phase === 'conflict' || phase === 'invalid' ? light('pending', 'Review workspace changes to sync') :
+    phase === 'conflict' || phase === 'invalid' ? light('pending', 'Review project changes to sync') :
       !count ? light('pending', 'No paired devices') :
-        phase === 'saving' || phase === 'updates' ? light('pending', 'Waiting for workspace updates') :
+        phase === 'saving' || phase === 'updates' ? light('pending', 'Waiting for cloud updates') :
           current === count ? light('good', count === 1 ? 'Up to date' : 'Up to date on all devices') :
             light('pending', current ? `${current} of ${count} devices up to date` : 'Waiting for updates');
   return { connection, sync };

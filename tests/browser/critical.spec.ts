@@ -1,6 +1,7 @@
 import { expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
+import { unzipSync } from 'fflate';
 import { test } from './runtime-test.ts';
 import { recoveryCopies } from './recovery-helpers.ts';
 import { closeProject, folderAction, openProject, projectPage, tokensPage } from './project-actions.ts';
@@ -68,6 +69,8 @@ test('a portable download opens in a fresh browser with source bytes and identit
   const downloading = page.waitForEvent('download');
   await command(page, 'Download project…');
   const download = await downloading, bytes = await readFile(await download.path());
+  expect(download.suggestedFilename()).toBe('base.tokens.json.zip');
+  expect(Object.keys(unzipSync(bytes)).every(path => path.startsWith('base.tokens.json/'))).toBe(true);
   const files = openProjectArchive(bytes), identity = readProject(files)?.projectId;
   expect(identity).toBeTruthy();
   expect(files.find(file => file.path === 'base.tokens.json')?.text).toBe(changed(12));
@@ -91,6 +94,9 @@ test('folder conflict review preserves disk changes until the chosen draft is sa
         const stream = await (await directory.getFileHandle(file.path, { create: true })).createWritable();
         await stream.write(file.text); await stream.close();
       }));
+      const git = await directory.getDirectoryHandle('.git', { create: true });
+      const config = await (await git.getFileHandle('config', { create: true })).createWritable();
+      await config.write('[core]\nrepositoryformatversion = 0\n'); await config.close();
       return Object.assign(directory, { requestPermission: () => Promise.resolve('granted' as const) });
     };
   }, sources);
@@ -114,15 +120,36 @@ test('folder conflict review preserves disk changes until the chosen draft is sa
   await expect(conflict).toBeHidden();
   await saveFolder(page);
   await expect.poll(disk).toBe(changed(12));
+  await projectPage(page);
+  await page.getByRole('button', { name: 'Enable cloud sync', exact: true }).click();
+  await expect.poll(() => new URL(page.url()).searchParams.get('workspace')).toBeTruthy();
+  const cloud = new URL(page.url()).searchParams.get('workspace');
+  await page.getByRole('region', { name: 'Project folder', exact: true }).getByRole('button', { name: 'Disconnect', exact: true }).click();
+  await expect.poll(async () => (await recoveryCopies(page))[0]?.folder).toBe(false);
+  expect((await recoveryCopies(page))[0]?.folderLocation).toBeUndefined();
+  await page.reload(); await tokensPage(page);
+  await expect(page.getByRole('button', { name: 'Value for gap', exact: true })).toHaveText('12');
+  expect(new URL(page.url()).searchParams.get('workspace')).toBe(cloud);
+  expect(await disk()).toBe(changed(12));
+  expect(await page.evaluate(async () => {
+    const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('critical-folder');
+    return (await (await (await folder.getDirectoryHandle('.git')).getFileHandle('config')).getFile()).text();
+  })).toBe('[core]\nrepositoryformatversion = 0\n');
+  await projectPage(page);
+  await expect(page.getByRole('region', { name: 'Project folder', exact: true })).toContainText('Not connected');
 });
 
 test('cloud edits reach an authorized Figma connection without flattening sources', async ({ page, request }) => {
-  await openSources(page); await projectPage(page);
-  await page.getByRole('button', { name: 'Start shared workspace', exact: true }).click();
+  await openSources(page);
+  await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Figma', exact: true }).click();
+  await page.getByRole('button', { name: 'Connect Figma', exact: true }).click();
   await expect.poll(() => new URL(page.url()).searchParams.get('workspace')).toBeTruthy();
   const id = new URL(page.url()).searchParams.get('workspace');
-  const paired: unknown = await (await request.post(`/git/workspaces/${id}/documents`, { headers: { Origin: 'http://127.0.0.1:4319' },
-    data: { document: 'critical-library', name: 'Critical library', role: 'library' } })).json();
+  const code = page.getByRole('textbox', { name: 'One-time pairing code', exact: true });
+  await expect(code).not.toHaveValue('');
+  const invite = new URL(await code.inputValue()), secret = invite.hash.slice(1); invite.hash = '';
+  const paired: unknown = await (await request.post(invite.href, { headers: { Authorization: 'Bearer ' + secret },
+    data: { document: 'critical-library', name: 'Critical library' } })).json();
   if (!isRecord(paired) || typeof paired['connection'] !== 'string') throw new Error('Missing Figma connection');
   const connection = new URL(paired['connection']), headers = { Authorization: 'Bearer ' + connection.hash.slice(1) }; connection.hash = '';
   const snapshot: unknown = await (await request.get(connection.href, { headers })).json();
@@ -130,6 +157,8 @@ test('cloud edits reach an authorized Figma connection without flattening source
   expect(snapshot.files.find(file => file.path === 'base.tokens.json')?.text).toBe(original);
   const identity = readProject(snapshot.files)?.projectId;
   expect(identity).toBeTruthy();
+  const cloudView: unknown = await (await request.get('/git/workspaces/' + id)).json();
+  expect(isRecord(cloudView) && isRecord(cloudView['access']) && cloudView['access']['kind']).toBe('account');
   await tokensPage(page); await edit(page, 12);
   await expect.poll(async () => {
     const next: unknown = await (await request.get(connection.href, { headers })).json();

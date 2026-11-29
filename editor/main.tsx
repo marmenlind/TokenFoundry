@@ -98,7 +98,7 @@ import { discardWorkspaceChanges, portableWorkspace, reviewAddSources } from '..
 import { openLocalFolder } from './lib/local-folder.ts';
 import { attachDestination, destinationSources } from '../lib/destination.ts';
 import type { FolderRecovery } from './lib/recovery.ts';
-import { handleAccess, rememberDestination, savedDestinations } from './lib/saved-destinations.ts';
+import { disconnectFolder, handleAccess, rememberDestination, savedDestinations } from './lib/saved-destinations.ts';
 import { ProjectConnection } from './project-connection.tsx';
 import { ProjectsHome } from './projects-home.tsx';
 import { SourceRenames } from '../lib/source-renames.ts';
@@ -688,6 +688,22 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
       return;
     }
     confirmReplace(() => { void pickFolder(); });
+  }
+
+  async function removeFolder() {
+    setBusy(true); setError('');
+    try {
+      await disconnectFolder(workspaceId);
+      flushSync(() => {
+        setFolderTarget(null); setFolderLocation(undefined); setRecoveredFolder(false); setRestoreLocations(undefined);
+        rememberedLocations.current = {};
+        setFolderReview(undefined); setFolderState('pending'); setReviewDestination('primary');
+        setSourceMoveReview(previous => previous?.kind === 'folder' ? undefined : previous);
+        setSaveTarget(previous => previous?.kind === 'folder' ? null : previous);
+      });
+      if (!await recoveryHandle.current?.flush()) throw new Error('Folder disconnected. Keep this project open: the browser could not save the connection change.');
+    } catch (failure) { setError(errorMessage(failure)); }
+    finally { setBusy(false); }
   }
 
   async function openSelectedFiles(files: File[], isFolder: boolean) {
@@ -2096,7 +2112,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
           setStatus('');
         }} />
   );
-  const inputs = <>        <input ref={fileInput} type="file" accept=".foundry,.json,.tokens,application/json" hidden multiple onChange={(event) => {
+  const inputs = <>        <input ref={fileInput} type="file" accept=".zip,.json,.tokens,application/zip,application/json" hidden multiple onChange={(event) => {
           const files = Array.from(event.target.files ?? []);
           if (fileIntent.current === 'add') void addFiles(files);
           else load(files, false);
@@ -2185,7 +2201,9 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
             actions={window.showDirectoryPicker ? <>
               {folderTarget && <><Button variant="outlined" size="small" disabled={menuDisabled} onClick={() => { void refreshFolder(); }}>Check for updates</Button><Button size="small" disabled={menuDisabled} onClick={saveCurrentProject}>Save</Button></>}
               <Button variant="text" size="small" disabled={menuDisabled} onClick={() => { void chooseFolderDestination(recoveredFolder, recoveredFolder ? rememberedLocations.current.folder : undefined); }}>{recoveredFolder ? 'Reconnect' : folderTarget ? 'Change folder' : 'Connect folder'}</Button>
+              {(folderTarget || recoveredFolder) && <Button variant="text" size="small" disabled={menuDisabled} onClick={() => { void removeFolder(); }}>Disconnect</Button>}
             </> : <Button variant="text" size="small" disabled={menuDisabled} onClick={() => downloadProject(data)}>Download project</Button>}>
+            <p className="copy-small tone-supporting">Reads and writes project files. Git metadata stays untouched; GitHub connects separately.</p>
             {!window.showDirectoryPicker && <p className="copy-small tone-supporting">This browser can open folder copies. Updating a folder directly requires a browser with writable folder access.</p>}
           </ProjectConnection>
           {Connector
@@ -2197,7 +2215,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
         </div>
       </div>
     </main>}
-    {view === 'figma' && !loadingLinked && <FigmaWorkspace key={'figma:' + workspaceId} shared={shared} projects={() => { void closeProject(); }} disabled={menuDisabled} ensureShared={ensureShared} changes={() => setView('changes')} downloadSnapshot={async () => {
+    {view === 'figma' && !loadingLinked && <FigmaWorkspace key={'figma:' + workspaceId} shared={shared} disabled={menuDisabled} ensureShared={ensureShared} changes={() => setView('changes')} downloadSnapshot={async () => {
       setBusy(true);
       try {
         await nextFrame();

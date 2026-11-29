@@ -91,7 +91,7 @@ function App() {
   );
   const [changed, setChanged] = useState(0);
   const [nativeIssue, setNativeIssue] = useState('');
-  const [message, setMessage] = useState('Connect a workspace or open a snapshot to begin.');
+  const [message, setMessage] = useState('Connect to Foundry or open a snapshot to begin.');
   const [alertMessage, setAlertMessage] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusyState] = useState(false);
@@ -854,7 +854,7 @@ function App() {
       if (!settleNative(data)) return;
       if (!conflictApplication.current && [...conflictForms.current.values()].some(entry => forms.current.some(form => sameSourceValue(form, entry.form)))) setView('changes');
       setPullDrafts([]);
-      setMessage(workspace ? 'Saved to workspace.' : 'Source snapshot applied.');
+      setMessage(workspace ? 'Saved to cloud.' : 'Source snapshot applied.');
       setNotice(workspace ? 'Workspace synced.' : 'Snapshot applied.');
       setConflicts([]);
       setPullReview(undefined);
@@ -1072,7 +1072,7 @@ function App() {
     if (pairing) {
       if (Date.now() - pairing.started > 10 * 60 * 1000) {
         setPairing(undefined);
-        setMessage('Pairing timed out. Connect workspace again to continue.');
+        setMessage('Pairing timed out. Connect again to continue.');
         return;
       }
       syncing.current = true;
@@ -1640,7 +1640,7 @@ function App() {
         onClick={() => setView('changes')}
       />
       <NavigationItem
-        label="Workspace"
+        label="Project"
         icon={<DesktopCloud />}
         {...(!connection && pairing ? { badge: 'small' as const } : {})}
         aria-current={view === 'workspace' ? 'page' : undefined}

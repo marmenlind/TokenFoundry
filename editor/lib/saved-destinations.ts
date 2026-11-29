@@ -49,3 +49,16 @@ export async function rememberDestination(id: string, kind: keyof Destinations, 
     });
   } finally { db.close(); }
 }
+
+export async function disconnectFolder(id: string) {
+  const db = await database();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction('locations', 'readwrite');
+      transaction.objectStore('locations').delete(id);
+      transaction.addEventListener('complete', () => resolve());
+      transaction.addEventListener('error', () => reject(transaction.error ?? new Error('The folder connection could not be removed.')));
+      transaction.addEventListener('abort', () => reject(transaction.error ?? new Error('The folder connection could not be removed.')));
+    });
+  } finally { db.close(); }
+}

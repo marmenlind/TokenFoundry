@@ -45,7 +45,12 @@ export interface SharedWorkspace {
   replicas?: DocumentReplica[];
 }
 export interface DocumentConnection { id: string; expires: number; created?: number; baseline: string; offered: string; acknowledged?: boolean }
+export interface CloudAccess { kind: 'anonymous' | 'account' | 'repository'; expiresAt?: number }
+export const isCloudAccess = (value: unknown): value is CloudAccess => isRecord(value) &&
+  ['anonymous', 'account', 'repository'].includes(String(value['kind'])) &&
+  (value['expiresAt'] === undefined || typeof value['expiresAt'] === 'number' && Number.isFinite(value['expiresAt']));
 export interface WorkspaceView {
+  access?: CloudAccess;
   id: string; name: string; version: number; draft: SourceSnapshot; baseline: SourceSnapshot; repository?: RepositoryPin;
   documents: (Omit<LinkedDocument, 'receipt' | 'submitted' | 'submissions'> & { expires?: number; connections?: DocumentConnection[] })[]; incoming: IncomingChange[]; activity: WorkspaceEvent[];
   repositorySave?: RepositorySave;
@@ -90,6 +95,7 @@ export const isSharedWorkspace = (value: unknown): value is SharedWorkspace => i
     ['created', 'edited', 'paired', 'received', 'resolved', 'disconnected'].includes(String(row['kind'])) && (row['document'] === undefined || typeof row['document'] === 'string'));
 
 export const isWorkspaceView = (value: unknown): value is WorkspaceView => isRecord(value) && isIdentity(value['id']) && typeof value['name'] === 'string' &&
+  (value['access'] === undefined || isCloudAccess(value['access'])) &&
   Number.isSafeInteger(value['version']) && isSource(value['draft']) && isSource(value['baseline']) &&
   (value['repositorySave'] === undefined || isRepositorySave(value['repositorySave'])) &&
   (value['repository'] === undefined || isRepositoryPin(value['repository'])) && isUnknownArray(value['documents']) && value['documents'].every(isDocumentView) &&

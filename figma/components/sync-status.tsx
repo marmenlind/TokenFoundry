@@ -23,6 +23,6 @@ export function SyncStatus({ hasFigma, hasSnapshot, connected, offline, busy, ch
   const remoteState = offline || !connected ? 'bad' : nativeAttention || sourceAttention || busy || local ? 'pending' : 'good';
   return <output className="plugin-sync-indicators" aria-live="polite">
     <Indicator service="figma" label="Figma" message={nativeMessage} state={nativeState} icon={<FigmaIcon filled />} />
-    <Indicator service="workspace" label="Workspace" message={remoteMessage} state={remoteState} icon={<DesktopCloud aria-hidden="true" />} />
+    <Indicator service="workspace" label="Cloud" message={remoteMessage} state={remoteState} icon={<DesktopCloud aria-hidden="true" />} />
   </output>;
 }
