@@ -2,7 +2,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { isProjectFile, parseProject, projectSources } from './project.ts';
 import type { ProjectSource } from './project.ts';
 import { parseTokenFile } from './parse-token-file.ts';
-import { rewriteSourcePointers } from './structure.ts';
+import { rewriteSourceMoves } from './structure.ts';
 
 export interface SourceRenameChoice { id: string; to: string }
 export interface SourceRename { id: string; from: string; candidates: string[]; separate: boolean }
@@ -21,25 +21,30 @@ function identities(files: readonly ProjectSource[]) {
   const project = declaration(files);
   return new Map(project ? Object.entries(project.sourceIds).flatMap(([path, id]) => files.some(file => file.path === project.prefix + path) ? [[id, project.prefix + path]] : []) : []);
 }
+export function sourceIdentities(files: readonly ProjectSource[]) { return new Map([...identities(files)].map(([id, path]) => [path, id])); }
 
 /** Rebase all owners and references simultaneously, including path swaps. */
-export function relocateProjectSources(sources: readonly ProjectSource[], moves: readonly { from: string; to: string }[]): ProjectSource[] {
+export function relocateProjectSources(sources: readonly ProjectSource[], moves: readonly { from: string; to: string }[], knownIds: ReadonlyMap<string, string> = new Map(), canonical = false): ProjectSource[] {
   if (!moves.length) return [...sources];
   const project = declaration(sources);
-  const temporary = moves.map((move, index) => ({ ...move, temporary: '.__foundry_move_' + index + '_' + crypto.randomUUID() + '.json' }));
-  let files = sources.filter(file => !isProjectFile(file.path)).map(file => ({ path: file.path, text: file.text, tree: parseTokenFile(file.text, file.path) }));
-  for (const pass of [temporary.map(move => ({ from: move.from, to: move.temporary })), temporary.map(move => ({ from: move.temporary, to: move.to }))]) {
-    for (const move of pass) files = files.map(file => {
-      const text = rewriteSourcePointers(file, move.from, move.to).text;
-      return { path: file.path === move.from ? move.to : file.path, text, tree: parseTokenFile(text, file.path === move.from ? move.to : file.path) };
-    });
-  }
+  const mapping = new Map(moves.map(move => [move.from, move.to]));
+  if (mapping.size !== moves.length) throw new Error('Move each source only once.');
+  const files = sources.filter(file => !isProjectFile(file.path)).map(file => {
+    const path = mapping.get(file.path) ?? file.path;
+    const text = rewriteSourceMoves({ path: file.path, text: file.text, tree: parseTokenFile(file.text, file.path) }, mapping).text;
+    return { path, text };
+  });
   if (new Set(files.map(file => file.path.toLowerCase())).size !== files.length) throw new Error('A source move would overwrite another file.');
   if (!project) return files.map(({ path, text }) => ({ path, text }));
   const moved = (path: string) => (moves.find(move => move.from === project.prefix + path)?.to ?? project.prefix + path).slice(project.prefix.length);
   const metadata = { format: project.format, schemaVersion: 2, projectId: project.projectId, name: project.name,
     files: project.files.map(moved), sourceIds: Object.fromEntries(Object.entries(project.sourceIds).map(([path, id]) => [moved(path), id])),
     ...(project.entrypoints ? { entrypoints: project.entrypoints.map(moved) } : {}) };
+  for (const move of moves) {
+    const authored = project.sourceIds[move.from.slice(project.prefix.length)];
+    const id = canonical || !sources.some(file => file.path === move.from) ? knownIds.get(move.from) ?? authored : authored ?? knownIds.get(move.from);
+    if (id) metadata.sourceIds[move.to.slice(project.prefix.length)] = id;
+  }
   return projectSources(project.name, [...files, { path: project.path, text: JSON.stringify(metadata, null, 2) + '\n' }]);
 }
 
@@ -47,6 +52,14 @@ export function alignProjectSources(base: readonly ProjectSource[], draft: reado
   const before = declaration(base), local = declaration(draft), remote = declaration(external);
   if (!before || before.projectId !== local?.projectId || remote && remote.projectId !== before.projectId) return { base, draft, external };
   const baselineIds = identities(base), draftIds = identities(draft), externalIds = identities(external);
+  const draftOwners = sourceIdentities(draft);
+  for (const file of base) {
+    const id = draftOwners.get(file.path);
+    const previous = [...baselineIds].find(([, path]) => path === file.path);
+    if (id && !baselineIds.has(id) && (!previous || Object.values(before.sourceIds).includes(id))) {
+      if (previous) baselineIds.delete(previous[0]); baselineIds.set(id, file.path);
+    }
+  }
   const removed = base.filter(file => !isProjectFile(file.path) && !external.some(next => next.path === file.path));
   const added = external.filter(file => !isProjectFile(file.path) && !base.some(previous => previous.path === file.path));
   const digest = [...sha256(new TextEncoder().encode(JSON.stringify([base, draft, external].map(files => [...files].toSorted((a, b) => a.path.localeCompare(b.path))))))].map(byte => byte.toString(16).padStart(2, '0')).join('');
@@ -79,5 +92,6 @@ export function alignProjectSources(base: readonly ProjectSource[], draft: reado
     else if (!theirs && from !== target) externalMoves.push({ from, to: target });
   }
   if (questions.length) throw new SourceRenames(questions);
-  return { base: relocateProjectSources(base, baseMoves), draft: relocateProjectSources(draft, draftMoves), external: relocateProjectSources(external, externalMoves) };
+  const known = new Map([...baselineIds].map(([id, path]) => [path, id]));
+  return { base: relocateProjectSources(base, baseMoves, known, true), draft: relocateProjectSources(draft, draftMoves, known), external: relocateProjectSources(external, externalMoves, known) };
 }

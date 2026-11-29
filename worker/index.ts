@@ -10,6 +10,7 @@ import { workspaceBrowser, workspaceHeaders } from './workspace-routes.ts';
 import { digest } from './workspace.ts';
 import type { WorkspaceNamespace } from './workspace.ts';
 import { isIdentity } from '../integrations/workspace/model.ts';
+import { maximumProjectPayloadBytes } from '../lib/project.ts';
 
 export { SharedWorkspaceStore, WorkspaceRegistry } from './workspace.ts';
 
@@ -20,7 +21,7 @@ interface Config extends AuthConfig {
   WORKSPACE_INDEX?: WorkspaceNamespace;
 }
 
-const maxRequestBytes = 4 * 1024 * 1024;
+const maxRequestBytes = maximumProjectPayloadBytes;
 
 async function requestJson(request: Request, origin: string, transport: 'cookie' | 'bearer'): Promise<unknown> {
   if ((transport === 'cookie' && request.headers.get('Origin') !== origin) ||
@@ -146,7 +147,9 @@ export function worker(transport: typeof fetch = (input, init) => fetch(input, i
             if (branch !== undefined && (typeof branch !== 'string' || !proposalBranch.test(branch))) fail(400, 'Open a proposal created in Foundry.');
             const paths = input['paths'];
             if (paths !== undefined && (!Array.isArray(paths) || paths.length > 200 || !paths.every((path): path is string => typeof path === 'string'))) fail(400, 'Invalid project source paths.');
-            return json(await github.open(repository, root, branch, input['destination'] === true, paths));
+            const excluded = input['excluded'];
+            if (excluded !== undefined && (!Array.isArray(excluded) || excluded.length > 100_000 || !excluded.every((path): path is string => typeof path === 'string'))) fail(400, 'Invalid source boundary.');
+            return json(await github.open(repository, root, branch, input['destination'] === true, paths, excluded));
           }
           if (!isProposal(input)) fail(400, 'The reviewed proposal is incomplete.');
           if (input['workspace'] !== undefined) {

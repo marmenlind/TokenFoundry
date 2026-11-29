@@ -12,6 +12,7 @@ import type { RepositorySaveResult, SharedWorkspace } from '../integrations/work
 import { RepositoryConflicts } from '../lib/repository-merge.ts';
 import { WorkspaceMergeInvalid } from '../integrations/workspace/merge.ts';
 import { fail, HttpError, json, limitedText } from './http.ts';
+import { maximumProjectBytes, maximumProjectPayloadBytes } from '../lib/project.ts';
 
 export interface WorkspaceStorage {
   get(key: string): Promise<unknown>;
@@ -27,8 +28,9 @@ interface Grant { id: string; document: string; hash: string; expires: number; c
 interface WorkspaceInvite { id: string; hash: string; role: 'library' | 'concept'; expires: number }
 interface Record { owner: string; workspace: SharedWorkspace; grants: Grant[]; invites?: WorkspaceInvite[] }
 export const anonymousWorkspaceTtlMs = 30 * 24 * 60 * 60 * 1000;
-const maxWorkspacePayloadBytes = 4 * 1024 * 1024;
-const maxWorkspaceRecordBytes = 8 * 1024 * 1024;
+const maxWorkspacePayloadBytes = maximumProjectPayloadBytes;
+const maxWorkspaceRecordBytes = maximumProjectBytes * 8;
+const maxCompressedRecordBytes = maximumProjectBytes * 2;
 
 function isOwnerSubject(record: Record, subject: string | null, headers: Headers): boolean {
   if (!subject) return false;
@@ -87,16 +89,40 @@ export async function readWorkspaceRecord(storage: WorkspaceStorage): Promise<un
   const count = await storage.get('workspace:' + head + ':count');
   if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 1 || count > 4096) fail(503, 'The workspace source is incomplete. Your local draft is retained.');
   const parts = await Promise.all(Array.from({ length: count }, (_, index) => storage.get('workspace:' + head + ':' + index)));
-  if (!parts.every((part): part is string => typeof part === 'string')) fail(503, 'The workspace source is incomplete. Your local draft is retained.');
-  return JSON.parse(parts.join(''));
+  const encoding = await storage.get('workspace:' + head + ':encoding');
+  if (encoding === undefined && parts.every((part): part is string => typeof part === 'string')) return JSON.parse(parts.join(''));
+  if (encoding !== 'gzip' || !parts.every((part): part is Uint8Array => part instanceof Uint8Array) || parts.reduce((size, part) => size + part.byteLength, 0) > maxCompressedRecordBytes) fail(503, 'The workspace source is incomplete. Your local draft is retained.');
+  let index = 0;
+  let expanded = 0;
+  const stream = new ReadableStream<Uint8Array<ArrayBuffer>>({ pull(controller) {
+    const part = parts[index++]; if (part) controller.enqueue(Uint8Array.from(part)); else controller.close();
+  } }).pipeThrough(new DecompressionStream('gzip')).pipeThrough(new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({ transform(part, controller) {
+    expanded += part.byteLength; if (expanded > maxWorkspaceRecordBytes) fail(503, 'The workspace record exceeds its recovery limit.'); controller.enqueue(part);
+  } })).pipeThrough(new TextDecoderStream('utf-8', { fatal: true }));
+  let text = '';
+  for await (const part of stream) text += part;
+  return JSON.parse(text);
 }
 export async function writeWorkspaceRecord(storage: WorkspaceStorage, value: unknown): Promise<void> {
   const head = await storage.get('workspace-head');
   if (head !== undefined && head !== null && head !== 0 && head !== 1) fail(503, 'The workspace record is damaged.');
   const bank = head === 0 ? 1 : 0;
-  const text = JSON.stringify(value); const count = Math.ceil(text.length / 32_000);
-  if (text.length > maxWorkspaceRecordBytes) fail(413, 'The shared workspace exceeds its configured 8 MB record limit. Your local draft is retained.');
-  await Promise.all(Array.from({ length: count }, (_, index) => storage.put('workspace:' + bank + ':' + index, text.slice(index * 32_000, (index + 1) * 32_000))));
+  const text = JSON.stringify(value);
+  if (text.length > maxWorkspaceRecordBytes) fail(413, 'The shared workspace history exceeds its 64 MB recovery limit. Your local draft is retained.');
+  let offset = 0, expanded = 0;
+  const stream = new ReadableStream<string>({ pull(controller) {
+    if (offset >= text.length) { controller.close(); return; }
+    controller.enqueue(text.slice(offset, offset + 32_000)); offset += 32_000;
+  } }).pipeThrough(new TextEncoderStream()).pipeThrough(new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({ transform(part, controller) {
+    expanded += part.byteLength; if (expanded > maxWorkspaceRecordBytes) fail(413, 'The shared workspace history exceeds its 64 MB recovery limit. Your local draft is retained.'); controller.enqueue(part);
+  } })).pipeThrough(new CompressionStream('gzip'));
+  const compressed: Uint8Array[] = []; let length = 0;
+  for await (const part of stream) { length += part.byteLength; if (length > maxCompressedRecordBytes) fail(413, 'The shared workspace history exceeds its storage limit. Your local draft is retained.'); compressed.push(part); }
+  const bytes = new Uint8Array(length); let position = 0;
+  for (const part of compressed) { bytes.set(part, position); position += part.byteLength; }
+  const count = Math.ceil(bytes.length / 64_000);
+  await Promise.all(Array.from({ length: count }, (_, index) => storage.put('workspace:' + bank + ':' + index, bytes.slice(index * 64_000, (index + 1) * 64_000))));
+  await storage.put('workspace:' + bank + ':encoding', 'gzip');
   await storage.put('workspace:' + bank + ':count', count);
   await storage.put('workspace-head', bank);
 }
@@ -107,7 +133,7 @@ export async function deleteWorkspaceRecord(storage: WorkspaceStorage): Promise<
   const counts = await Promise.all([0, 1].map(bank => storage.get('workspace:' + bank + ':count')));
   const keys = ['workspace-head'];
   for (const [bank, count] of counts.entries()) {
-    keys.push('workspace:' + bank + ':count');
+    keys.push('workspace:' + bank + ':count', 'workspace:' + bank + ':encoding');
     if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 1 && count <= 4096) {
       for (let index = 0; index < count; index++) keys.push('workspace:' + bank + ':' + index);
     }

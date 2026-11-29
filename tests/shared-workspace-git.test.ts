@@ -66,7 +66,7 @@ await test('a lost GitHub commit response resumes after a server restart and che
       return Response.json({}, { status: 201 });
     }
     if (endpoint === '/graphql') { commits++; head = committed; entered?.(); await waiting; throw new Error('Injected lost GitHub commit response'); }
-    if (endpoint === prefix + '/compare/' + base + '...' + committed) return Response.json({ status: 'ahead', ahead_by: 1, behind_by: 0, total_commits: 1, files: [{ filename: path, status: 'modified' }] });
+    if (endpoint === prefix + '/commits/' + committed) return Response.json({ parents: [{ sha: base }], files: [{ filename: path, status: 'modified' }] });
     if (endpoint === prefix + '/pulls') return Response.json([{ number: 7 }]);
     throw new Error('Unexpected Git request: ' + endpoint);
   };

@@ -4,16 +4,17 @@ import type { PullRequestProposal, RepositorySnapshot } from '../integrations/gi
 import { compileResolver, isResolverFile } from '../lib/resolver.ts';
 import { parseTokenFile } from '../lib/parse-token-file.ts';
 import type { TokenFile } from '../lib/token-types.ts';
-import { errorMessage, isRecord, isUnknownArray } from '../lib/json.ts';
+import { errorMessage, isRecord, isUnknownArray, requireValue } from '../lib/json.ts';
 import { reviewRepositorySources } from '../lib/workspace.ts';
-import { fail, limitedText } from './http.ts';
-import { parseProject, projectFile, projectMembers, validProjectPath } from '../lib/project.ts';
+import { fail, HttpError, limitedText } from './http.ts';
+import { maximumProjectBytes, maximumProjectFiles, maximumProjectPayloadBytes, parseProject, projectFile, projectMembers, validProjectPath } from '../lib/project.ts';
+import { discoverSource } from '../lib/source-discovery.ts';
 
-export const maximumFileBytes = 512 * 1024;
-export const maximumWorkspaceBytes = 2 * 1024 * 1024;
-// Opening a workspace fetches each file plus authentication and Git metadata.
-const maximumFiles = 40;
-const maximumChanges = 16;
+export const maximumFileBytes = maximumProjectBytes;
+export const maximumWorkspaceBytes = maximumProjectBytes;
+const maximumFiles = maximumProjectFiles;
+const maximumChanges = maximumProjectFiles * 2;
+const batchBytes = 512 * 1024;
 const apiOrigin = 'https://api.github.com';
 const tokenFile = /(?:^|\/)(?:tokens\.json|[^/]+\.tokens(?:\.json)?)$/iu;
 const resolverFile = /\.resolver\.json$/iu;
@@ -86,6 +87,7 @@ interface Project {
   size: number;
   documents: Map<string, string>;
   entries: Map<string, unknown>;
+  excluded: string[];
 }
 
 export class GitHub implements GitProvider {
@@ -93,6 +95,8 @@ export class GitHub implements GitProvider {
   readonly #prefix: string;
   readonly #headers: Record<string, string>;
   readonly #transport: typeof fetch;
+  readonly #contents = new Map<string, string>();
+  #requests = 0;
 
   constructor(repository: string, token: string, transport: typeof fetch) {
     this.#repository = repository;
@@ -102,6 +106,7 @@ export class GitHub implements GitProvider {
   }
 
   async #request(path: string, body?: Record<string, unknown>, accept = 'application/vnd.github+json') {
+    if (this.#repository && ++this.#requests > 42) fail(422, 'This source layout needs too many GitHub requests. Add a Foundry project manifest listing its sources and retry.');
     return this.#transport(new URL(path, apiOrigin), {
       method: body ? 'POST' : 'GET',
       headers: { ...this.#headers, Accept: accept, ...(body ? { 'Content-Type': 'application/json' } : {}) },
@@ -113,7 +118,7 @@ export class GitHub implements GitProvider {
   async #json(path: string, body?: Record<string, unknown>): Promise<unknown> {
     const response = await this.#request(path, body);
     if (!response.ok) apiError(response);
-    const value: unknown = JSON.parse(await limitedText(response, maximumWorkspaceBytes, 502));
+    const value: unknown = JSON.parse(await limitedText(response, maximumProjectPayloadBytes, 502));
     return value;
   }
 
@@ -170,7 +175,7 @@ export class GitHub implements GitProvider {
     return this.#directoryTree(oid(next['sha']), rest, create);
   }
 
-  async #project(root: string, requestedBranch?: string, destination = false, requested: readonly string[] = []): Promise<Project> {
+  async #project(root: string, requestedBranch?: string, destination = false, requested: readonly string[] = [], excluded?: readonly string[]): Promise<Project> {
     const metadata = object(await this.#json(this.#prefix));
     const baseBranch = metadata['default_branch'];
     if (typeof baseBranch !== 'string' || !baseBranch) fail(422, 'The repository has no default branch.');
@@ -182,7 +187,7 @@ export class GitHub implements GitProvider {
     }
     const branch = requestedBranch ?? baseBranch;
     const revision = await this.#ref(branch, destination && !requestedBranch);
-    if (!revision && destination && !requestedBranch) return { branch, baseBranch, revision: '0'.repeat(40), files: [], size: 0, documents: new Map(), entries: new Map() };
+    if (!revision && destination && !requestedBranch) return { branch, baseBranch, revision: '0'.repeat(40), files: [], size: 0, documents: new Map(), entries: new Map(), excluded: [] };
     if (!revision) fail(409, 'This proposal branch is unavailable. Review the latest repository version to continue your draft.', requestedBranch ? proposalUnavailable : baseChanged);
     const commit = object(await this.#json(this.#prefix + '/git/commits/' + revision));
     const rootTree = oid(object(commit['tree'])['sha']);
@@ -208,6 +213,7 @@ export class GitHub implements GitProvider {
       if (files.size > maximumFiles || size > maximumWorkspaceBytes) fail(422, 'The token workspace exceeds the size limit.');
     }
     const portableManifest = prefix + projectFile;
+    let missingMember = false;
     if (candidates.has(portableManifest)) {
       include(portableManifest);
       const text = await this.#file(portableManifest, revision);
@@ -217,7 +223,7 @@ export class GitHub implements GitProvider {
       catch (failure) { fail(422, errorMessage(failure)); }
       for (const relative of declaration.files) {
         const path = prefix + relative;
-        if (!candidates.has(path)) fail(422, 'Project source missing: ' + relative + '.');
+        if (!candidates.has(path)) { if (!destination) fail(422, 'Project source missing: ' + relative + '.'); missingMember = true; }
         include(path);
       }
     } else for (const path of candidates.keys()) {
@@ -227,13 +233,18 @@ export class GitHub implements GitProvider {
       if (!safePath(relative)) fail(400, 'Invalid project source path.');
       include(prefix + relative);
     }
+    if (destination && (missingMember || excluded !== undefined)) {
+      const pending = [...candidates.keys()].filter(path => !files.has(path) && !excluded?.includes(path) && (/\.json$/iu.test(path) || tokenFile.test(path)));
+      if (pending.length + files.size > maximumFiles || pending.reduce((sum, path) => sum + Number(candidates.get(path)), size) > maximumWorkspaceBytes) fail(422, 'Review external source membership in the project manifest before refreshing this folder.');
+      for (const [path, text] of await this.#files(pending, revision, candidates)) if (discoverSource(path, text)) { include(path); documents.set(path, text); }
+    }
     if (!files.size && !destination) fail(422, 'The token folder contains no token files or Resolver documents.');
 
     if ([...files].some(path => resolverFile.test(path))) {
       const expandSources = async (): Promise<void> => {
         const pending = [...files].filter(path => !documents.has(path));
         if (!pending.length) return;
-        const texts = await Promise.all(pending.map(async path => [path, await this.#file(path, revision)] as const));
+        const texts = await this.#files(pending, revision, candidates);
         for (const [path, text] of texts) documents.set(path, text);
         const parsed = [...documents].flatMap(([path, text]): TokenFile[] => {
           try { return [{ path, tree: parseTokenFile(text, path) }]; }
@@ -248,19 +259,54 @@ export class GitHub implements GitProvider {
       };
       await expandSources();
     }
-    return { branch, baseBranch, ...(pullRequest ? { pullRequest } : {}), revision, files: [...files].toSorted(), size, documents, entries: occupied };
+    for (const [path, text] of await this.#files([...files].filter(candidate => !documents.has(candidate)), revision, candidates)) documents.set(path, text);
+    return { branch, baseBranch, ...(pullRequest ? { pullRequest } : {}), revision, files: [...files].toSorted(), size, documents, entries: occupied, excluded: [...candidates.keys()].filter(path => !files.has(path)) };
+  }
+
+  async #files(paths: readonly string[], revision: string, sizes: ReadonlyMap<string, unknown> = new Map()): Promise<[string, string][]> {
+    const missing = [...new Set(paths)].filter(path => !this.#contents.has(revision + ':' + path));
+    const batches: string[][] = [];
+    let batch: string[] = [], size = 0;
+    for (const path of missing) {
+      const bytes = sizes.get(path);
+      if (typeof bytes === 'number' && bytes > batchBytes) { batches.push([path]); continue; }
+      const next = typeof bytes === 'number' ? bytes : 0;
+      if (batch.length && (batch.length >= 32 || size + next > batchBytes)) { batches.push(batch); batch = []; size = 0; }
+      batch.push(path); size += next;
+    }
+    if (batch.length) batches.push(batch);
+    // Sequential pages bound live response buffers; small files share one API request.
+    await batches.reduce(async (previous, entries) => {
+      await previous;
+      if (entries.length === 1) { await this.#file(requireValue(entries[0], 'source path'), revision); return; }
+      const [owner, name] = this.#repository.split('/');
+      const fields = entries.map((path, index) => `f${index}:object(expression:${JSON.stringify(revision + ':' + path)}){... on Blob{byteSize isBinary isTruncated text}}`).join(' ');
+      const result = object(await this.#json('/graphql', { query: `query FoundrySources($owner:String!,$name:String!){repository(owner:$owner,name:$name){${fields}}}`, variables: { owner, name } }));
+      if (result['errors'] !== undefined) fail(502, 'GitHub could not read the complete source page. Retry the snapshot.');
+      const repository = object(object(result['data'])['repository']);
+      await Promise.all(entries.map(async (path, index) => {
+        const blob = object(repository['f' + index]);
+        if (blob['isTruncated'] === false && blob['isBinary'] === false && typeof blob['text'] === 'string' && encoder.encode(blob['text']).byteLength === blob['byteSize'] &&
+          (sizes.get(path) === undefined || sizes.get(path) === blob['byteSize'])) this.#contents.set(revision + ':' + path, blob['text']);
+        else await this.#file(path, revision);
+      }));
+    }, Promise.resolve());
+    return paths.map(path => [path, requireValue(this.#contents.get(revision + ':' + path), 'source content')]);
   }
 
   async #file(path: string, revision: string): Promise<string> {
+    const key = revision + ':' + path, cached = this.#contents.get(key);
+    if (cached !== undefined) return cached;
     const response = await this.#request(this.#prefix + '/contents/' + path.split('/').map(encodeURIComponent).join('/') + '?ref=' + revision, undefined, 'application/vnd.github.raw+json');
     if (!response.ok) apiError(response);
-    return limitedText(response, maximumFileBytes, 422, true);
+    const text = await limitedText(response, maximumFileBytes, 422, true);
+    this.#contents.set(key, text); return text;
   }
 
-  async open(repository: string, root: string, branch?: string, destination = false, paths: readonly string[] = []): Promise<RepositorySnapshot> {
-    const { revision, files, documents, pullRequest } = await this.#project(root, branch, destination, paths);
+  async open(repository: string, root: string, branch?: string, destination = false, paths: readonly string[] = [], excluded?: readonly string[]): Promise<RepositorySnapshot> {
+    const { revision, files, documents, pullRequest, excluded: unlisted } = await this.#project(root, branch, destination, paths, excluded);
     const sources = await Promise.all(files.map(async (path) => ({ path, text: documents.get(path) ?? await this.#file(path, revision) })));
-    return { repository, revision, root, files: sources, ...(revision === '0'.repeat(40) ? { empty: true } : {}), ...(branch ? { branch } : {}), ...(pullRequest ? { pullRequest } : {}) };
+    return { repository, revision, root, files: sources, excluded: unlisted, ...(revision === '0'.repeat(40) ? { empty: true } : {}), ...(branch ? { branch } : {}), ...(pullRequest ? { pullRequest } : {}) };
   }
 
   async initialize(repository: string, root: string): Promise<RepositorySnapshot> {
@@ -326,19 +372,28 @@ export class GitHub implements GitProvider {
   }
 
   async #verifyCommit(revision: string, headOid: string, changes: PullRequestProposal['changes']) {
-    const comparison = object(await this.#json(this.#prefix + '/compare/' + revision + '...' + headOid));
-    const changed = comparison['files'];
+    const changed: unknown[] = [];
+    const readPage = async (page: number): Promise<void> => {
+      const commit = object(await this.#json(this.#prefix + '/commits/' + headOid + '?per_page=100&page=' + page));
+      const parents = commit['parents'];
+      if (!isUnknownArray(parents) || parents.length !== 1 || !isRecord(parents[0]) || parents[0]['sha'] !== revision || !isUnknownArray(commit['files'])) fail(409, 'The proposal branch contains a different commit.');
+      changed.push(...commit['files']);
+      if (changed.length > maximumChanges) fail(409, 'The proposal branch contains different changes.');
+      if (commit['files'].length === 100) await readPage(page + 1);
+    };
+    await readPage(1);
     const expected = new Map(changes.map(({ path, before, after }) => [path, before === null ? 'added' : after === null ? 'removed' : 'modified']));
     function accepts(path: unknown, status: unknown) {
       return typeof path === 'string' && expected.get(path) === status && expected.delete(path);
     }
-    if (comparison['status'] !== 'ahead' || comparison['ahead_by'] !== 1 || comparison['behind_by'] !== 0 || comparison['total_commits'] !== 1 || !isUnknownArray(changed) ||
-      !changed.every(value => isRecord(value) && (value['status'] === 'renamed'
+    if (!changed.every(value => isRecord(value) && (value['status'] === 'renamed'
         ? accepts(value['previous_filename'], 'removed') && accepts(value['filename'], 'added')
         : accepts(value['filename'], value['status']))) || expected.size) {
       fail(409, 'The proposal branch contains different changes.');
     }
-    const matches = await Promise.all(changes.map(async ({ path, after }) => after === null || await this.#file(path, headOid) === after));
+    const contents = new Map(await this.#files(changes.filter(change => change.after !== null).map(change => change.path), headOid,
+      new Map(changes.map(change => [change.path, change.after === null ? 0 : encoder.encode(change.after).byteLength]))));
+    const matches = changes.map(({ path, after }) => after === null || contents.get(path) === after);
     if (matches.includes(false)) fail(409, 'The proposal branch contains different file contents.');
   }
 
@@ -350,16 +405,20 @@ export class GitHub implements GitProvider {
     if (!committed || committed === revision) return undefined;
     // Only the exact single commit and exact reviewed file bytes prove a lost
     // response succeeded. A newer author's commit requires another review.
-    await this.#verifyCommit(revision, committed, ordered);
+    try { await this.#verifyCommit(revision, committed, ordered); }
+    catch (failure) { if (failure instanceof HttpError && failure.status === 409) staleBase(); throw failure; }
     const repositoryInfo = object(await this.#json(this.#prefix));
     const base = repositoryInfo['default_branch'];
     if (typeof base !== 'string') fail(502, 'GitHub did not return the default branch.');
     const existing = await this.#findPull(repository, head, base);
     if (existing) return { url: existing, branch: head, revision: committed };
-    // propose() can recover an unreported first commit and create its PR,
-    // provided the default branch still matches the reviewed checkpoint.
     if (branch) fail(409, 'The proposal was merged or closed. Review the latest repository before saving.');
-    return undefined;
+    if (await this.#ref(base) !== revision) return undefined;
+    // The persisted write intent and exact commit verification already prove this save.
+    // Finish the missing MR without rereading the entire baseline a second time.
+    const created = await this.#request(this.#prefix + '/pulls', { title: 'Update design tokens', head, base, body: 'Reviewed token changes from TokenFoundry.' });
+    if (!created.ok) apiError(created);
+    return { url: this.#pullUrl(repository, object(await created.json())), branch: head, revision: committed };
   }
 
   async propose(root: string, { repository, revision, changes, branch }: PullRequestProposal, beforeWrite?: () => Promise<void>): Promise<{ url: string; branch: string; revision: string }> {

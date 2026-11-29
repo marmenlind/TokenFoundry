@@ -1,6 +1,6 @@
 import { errorMessage, isJsonObject, parseJson, requireValue } from '../../lib/json.ts';
 import { compileResolver, isResolverFile } from '../../lib/resolver.ts';
-import type { JsonObject } from '../../lib/json.ts';
+import { tokenGroup } from '../../lib/source-discovery.ts';
 import type { TokenFile } from '../../lib/token-types.ts';
 import { openWorkspaceInWorker } from './workspace-review.ts';
 import { openWorkspace, portableWorkspace, workspaceChanges } from '../../lib/workspace.ts';
@@ -44,23 +44,6 @@ async function listFiles(folder: FileSystemDirectoryHandle) {
   }
   await visit(folder, '');
   return files;
-}
-
-function tokenGroup(node: JsonObject): boolean | undefined {
-  let containsTokens = typeof node['$ref'] === 'string' || typeof node['$extends'] === 'string' ||
-    isJsonObject(node['$extends']) && typeof node['$extends']['$ref'] === 'string';
-  for (const [key, child] of Object.entries(node)) {
-    if (key.startsWith('$') && key !== '$root') continue;
-    if (!isJsonObject(child)) return undefined;
-    if (Object.hasOwn(child, '$value')) {
-      containsTokens = true;
-      continue;
-    }
-    const childContainsTokens = tokenGroup(child);
-    if (childContainsTokens === undefined) return undefined;
-    if (childContainsTokens) containsTokens = true;
-  }
-  return containsTokens;
 }
 
 export function folderTokenSources(sources: readonly { path: string; text: string }[]) {

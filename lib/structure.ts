@@ -106,7 +106,11 @@ export function rewriteDefinitionPointers(file: WorkspaceFile, moves: readonly {
 }
 
 export function rewriteSourcePointers(file: WorkspaceFile, from: string, to: string) {
-  const owner = file.path === from ? to : file.path;
+  return rewriteSourceMoves(file, new Map([[from, to]]));
+}
+
+export function rewriteSourceMoves(file: WorkspaceFile, moves: ReadonlyMap<string, string>) {
+  const owner = moves.get(file.path) ?? file.path;
   return rewriteDocumentReferences(file, reference => {
     if (!reference || reference.startsWith('{')) return reference;
     const hash = reference.indexOf('#');
@@ -117,8 +121,8 @@ export function rewriteSourcePointers(file: WorkspaceFile, from: string, to: str
     } catch {
       return reference;
     }
-    if (owner === file.path && target !== from || !resource && target === from) return reference;
-    const destination = target === from ? to : target;
+    const destination = moves.get(target) ?? target;
+    if (owner === file.path && destination === target || !resource && target === file.path) return reference;
     const newResource = serializeTokenPointer(owner, destination, []).slice(0, -1);
     return newResource + (hash < 0 ? newResource ? '' : '#' : reference.slice(hash));
   });

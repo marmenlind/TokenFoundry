@@ -269,10 +269,10 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
   const rememberedLocations = useRef<Awaited<ReturnType<typeof savedDestinations>>>({});
   const [folderState, setFolderState] = useState<'verified' | 'checking' | 'pending' | 'failed'>('pending');
   const [folderReview, setFolderReview] = useState<{ conflicts: RepositoryConflict[]; choices: RepositoryChoiceDraft[] }>();
-  const [sourceMoveReview, setSourceMoveReview] = useState<{ kind: 'folder' | 'archive'; questions: SourceRenames['renames']; choices: SourceRenameChoice[] }>();
+  const [sourceMoveReview, setSourceMoveReview] = useState<{ kind: 'folder' | 'archive' | 'repository'; questions: SourceRenames['renames']; choices: SourceRenameChoice[] }>();
   const [revisionReview, setRevisionReview] = useState<'current' | 'stale' | 'refreshed'>('current');
   const [repositoryOperation, setRepositoryOperation] = useState<RepositoryOperation>();
-  const [repositoryReview, setRepositoryReview] = useState<{ draft: Review; connection: WorkspaceConnection; conflicts: RepositoryConflict[]; choices: RepositoryChoiceDraft[] }>();
+  const [repositoryReview, setRepositoryReview] = useState<{ draft: Review; connection: WorkspaceConnection; conflicts: RepositoryConflict[]; choices: RepositoryChoiceDraft[]; renames?: SourceRenameChoice[] }>();
   const [submittedUrl, setSubmittedUrl] = useState('');
   const [linkedProposal, setLinkedProposal] = useState(proposalLink);
   const [importChanges, setImportChanges] = useState(false);
@@ -524,7 +524,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     ...(archiveLocation ? { archiveLocation } : {}),
     ...(saveTarget?.kind === 'pull-request' && saveTarget.connection.snapshot ? { github: saveTarget.connection.snapshot } : offlineGit ? { github: offlineGit } : {}),
     ...(recoveryEditor ? { editor: recoveryEditor } : {}),
-    ...(repositoryReview?.connection.snapshot ? { repositoryReview: { snapshot: repositoryReview.connection.snapshot, choices: repositoryReview.choices } } : {}),
+    ...(repositoryReview?.connection.snapshot ? { repositoryReview: { snapshot: repositoryReview.connection.snapshot, choices: repositoryReview.choices, ...(repositoryReview.renames ? { renames: repositoryReview.renames } : {}) } } : {}),
     ...(sharedRecovery.value ? { shared: sharedRecovery.value } : {}),
   }), [data, offlineGit, recoveredFolder, recoveryEditor, repositoryReview, saveTarget, sharedRecovery, folderLocation, folderTarget, archiveLocation]);
 
@@ -1594,6 +1594,10 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
           let refreshed: Review | null;
           try { refreshed = reviewAgainstLatest(next, connection.workspace); }
           catch (failure) {
+            if (failure instanceof SourceRenames) {
+              setRepositoryReview({ draft: finalReview, connection, conflicts: [], choices: [] });
+              setSourceMoveReview({ kind: 'repository', questions: failure.renames, choices: [] }); setFinalReview(null); return;
+            }
             if (!(failure instanceof RepositoryConflicts)) throw failure;
             setRepositoryReview({ draft: finalReview, connection, conflicts: failure.conflicts, choices: [] });
             setFinalReview(null);
@@ -1697,18 +1701,22 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     }
   }
 
-  function reconcileRepository(choices: RepositoryChoice[]) {
+  function reconcileRepository(choices: RepositoryChoice[], renames = repositoryReview?.renames ?? []) {
     if (!repositoryReview) return;
     try {
       const { draft: pending, connection } = repositoryReview;
-      const refreshed = reviewAgainstLatest(pending.next, connection.workspace, choices);
+      const refreshed = reviewAgainstLatest(pending.next, connection.workspace, choices, renames);
       const savedView = navigation.current.view;
       activateRepositoryCheckpoint(refreshed?.next ?? connection.workspace, Connector ? { kind: 'pull-request', connection } : null, undefined, workspaceId,
         { view: savedView, sharedId: shared.current().view?.id ?? sharedRecovery.value?.id ?? null, historyMode: 'replace' });
       if (!Connector) setOfflineGit(connection.snapshot);
       if (refreshed) { setDirty(true); setFinalReview(refreshed); setRevisionReview('refreshed'); }
       else setStatus('The repository already contains the chosen definitions.');
-    } catch (failure) { setError(errorMessage(failure)); }
+    } catch (failure) {
+      if (failure instanceof SourceRenames) setSourceMoveReview({ kind: 'repository', questions: failure.renames, choices: renames });
+      else if (failure instanceof RepositoryConflicts) setRepositoryReview(previous => previous ? { ...previous, conflicts: failure.conflicts, renames } : previous);
+      else setError(errorMessage(failure));
+    }
   }
 
   function applySelectiveRevert(restored: Workspace, message: string, preserveSelection = false) {
@@ -2169,12 +2177,18 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
           if (record.editor?.source && !restored.files.some(file => file.path === record.editor?.source?.location.file)) throw new Error('The recovered source form has no matching file. Download this copy before repairing it.');
           if (record.editor?.bulk && !restored.files.some(isResolverFile) && record.editor.bulk.paths.some(path => !restored.graph.tokens.has(path))) throw new Error('The recovered selection contains tokens absent from its source. Download this copy before repairing it.');
           let pendingRepository: typeof repositoryReview;
+          let pendingMoves: typeof sourceMoveReview;
           if (record.repositoryReview) {
             const latestConnection = snapshotConnection(record.repositoryReview.snapshot);
             try { reviewAgainstLatest(restored, latestConnection.workspace); }
             catch (failure) {
-              if (!(failure instanceof RepositoryConflicts)) throw failure;
-              pendingRepository = { draft: reviewWorkspace(restored), connection: latestConnection, conflicts: failure.conflicts, choices: record.repositoryReview.choices };
+              if (failure instanceof SourceRenames) {
+                pendingMoves = { kind: 'repository', questions: failure.renames, choices: record.repositoryReview.renames ?? [] };
+                pendingRepository = { draft: reviewWorkspace(restored), connection: latestConnection, conflicts: [], choices: record.repositoryReview.choices, renames: record.repositoryReview.renames ?? [] };
+              } else {
+                if (!(failure instanceof RepositoryConflicts)) throw failure;
+                pendingRepository = { draft: reviewWorkspace(restored), connection: latestConnection, conflicts: failure.conflicts, choices: record.repositoryReview.choices, renames: record.repositoryReview.renames ?? [] };
+              }
             }
           }
           const resumeView: WorkspaceDestination = record.editor?.workspaceReview || record.editor?.figmaReviews && !record.editor.draft ? 'changes' : record.editor?.draft ? 'tokens' : navigation.current.view;
@@ -2197,6 +2211,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
           }
           setDirty(workspaceChanges(restored).length > 0);
           if (pendingRepository) { setRepositoryReview(pendingRepository); setRevisionReview('stale'); }
+          if (pendingMoves) setSourceMoveReview(pendingMoves);
           setStatus(record.folder ? 'Sources recovered. Reopen the original folder before saving to disk.' : connection ? 'Local work recovered. GitHub checks the saved revision when you submit.' : record.github ? 'Sources recovered. GitHub is unavailable here; its pinned revision remains in your recovery copy.' : 'Source edits recovered from this browser.');
         }} />
       {linkedProposal && <div className="workspace-proposal">
@@ -2779,7 +2794,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
       refocusAfterReview.current = false;
       setFocusRequest(request => request && { ...request });
     }} />
-    {repositoryReview && <RepositoryConflictReview busy={busy} key={repositoryReview.connection.snapshot?.revision ?? 'repository-review'} conflicts={repositoryReview.conflicts} drafts={repositoryReview.choices}
+    {repositoryReview && !sourceMoveReview && <RepositoryConflictReview busy={busy} key={repositoryReview.connection.snapshot?.revision ?? 'repository-review'} conflicts={repositoryReview.conflicts} drafts={repositoryReview.choices}
       saveDraft={choice => setRepositoryReview(pending => pending ? { ...pending, choices: [...pending.choices.filter(saved => repositoryChoiceKey(saved.id) !== repositoryChoiceKey(choice.id)), choice] } : pending)}
       discardDraft={choice => setRepositoryReview(pending => pending ? { ...pending, choices: pending.choices.filter(saved => repositoryChoiceKey(saved.id) !== repositoryChoiceKey(choice.id)) } : pending)} error={error}
       close={() => { setFinalReview(repositoryReview.draft); setRepositoryReview(undefined); setError(''); }} apply={reconcileRepository} />}
@@ -2794,11 +2809,12 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
         {window.showDirectoryPicker && <Button variant="outlined" onClick={() => { setSaveAsOpen(false); void chooseFolderDestination(); }}><FolderOpen aria-hidden="true" />Folder</Button>}</div>
     </ActionDialog>}
     {sourceMoveReview && <SourceRenamesDialog key={sourceMoveReview.questions.map(question => question.id).join('|')} questions={sourceMoveReview.questions} choices={sourceMoveReview.choices} busy={busy}
-      close={() => setSourceMoveReview(undefined)} change={choices => {
+      close={() => { if (sourceMoveReview.kind === 'repository' && repositoryReview) { setFinalReview(repositoryReview.draft); setRepositoryReview(undefined); } setSourceMoveReview(undefined); }} change={choices => {
         setSourceMoveReview({ ...sourceMoveReview, choices });
         if (sourceMoveReview.kind === 'folder') setFolderLocation(previous => previous ? { ...previous, renames: choices } : previous);
-        else setArchiveLocation(previous => previous ? { ...previous, renames: choices } : previous);
-      }} apply={choices => { const kind = sourceMoveReview.kind; setSourceMoveReview(undefined); if (kind === 'folder') void refreshFolder(undefined, choices); else void reconcileArchive(true, [], choices); }} />}
+        else if (sourceMoveReview.kind === 'archive') setArchiveLocation(previous => previous ? { ...previous, renames: choices } : previous);
+        else setRepositoryReview(previous => previous ? { ...previous, renames: choices } : previous);
+      }} apply={choices => { const kind = sourceMoveReview.kind; setSourceMoveReview(undefined); if (kind === 'folder') void refreshFolder(undefined, choices); else if (kind === 'archive') void reconcileArchive(true, [], choices); else reconcileRepository([], choices); }} />}
     {archiveReview && <RepositoryConflictReview title="Reconcile project file" remoteLabel="Project file" busy={busy} conflicts={archiveReview.conflicts} drafts={archiveReview.choices}
       saveDraft={choice => { const choices = [...archiveReview.choices.filter(saved => repositoryChoiceKey(saved.id) !== repositoryChoiceKey(choice.id)), choice]; setArchiveReview({ ...archiveReview, choices }); setArchiveLocation(previous => previous ? { ...previous, choices } : previous); }}
       discardDraft={choice => { const choices = archiveReview.choices.filter(saved => saved.id !== choice.id); setArchiveReview({ ...archiveReview, choices }); setArchiveLocation(previous => previous ? { ...previous, choices } : previous); }}

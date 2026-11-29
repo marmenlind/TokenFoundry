@@ -36,7 +36,7 @@ export interface ArchiveRecovery { name: string; baseline: Source[]; choices?: R
 export interface RecoveryWork {
   name: string; files: Source[]; baseline: Source[]; github?: RepositorySnapshot; folder: boolean;
   editor?: RecoveryEditor;
-  repositoryReview?: { snapshot: RepositorySnapshot; choices: RepositoryChoiceDraft[] };
+  repositoryReview?: { snapshot: RepositorySnapshot; choices: RepositoryChoiceDraft[]; renames?: SourceRenameChoice[] };
   shared?: SharedRecovery;
   folderLocation?: FolderRecovery;
   archiveLocation?: ArchiveRecovery;
@@ -77,6 +77,7 @@ export const isRecoveryRecord = (value: unknown): value is RecoveryRecord => isR
   (value['github'] === undefined || isSnapshot(value['github'])) && (value['editor'] === undefined || isEditor(value['editor'])) &&
   (value['shared'] === undefined || isSharedRecovery(value['shared'])) &&
   (value['repositoryReview'] === undefined || isRecord(value['repositoryReview']) && isSnapshot(value['repositoryReview']['snapshot']) &&
+    (value['repositoryReview']['renames'] === undefined || isUnknownArray(value['repositoryReview']['renames']) && value['repositoryReview']['renames'].every(choice => isRecord(choice) && typeof choice['id'] === 'string' && typeof choice['to'] === 'string')) &&
     isUnknownArray(value['repositoryReview']['choices']) && value['repositoryReview']['choices'].every(isRepositoryChoiceDraft));
 export const recoveryExport = (record: RecoveryRecord): string => JSON.stringify({ format: 'token-foundry/recovery', version: 1, record }, null, 2);
 export function readRecoveryExport(text: string): RecoveryRecord {

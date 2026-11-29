@@ -5,6 +5,7 @@ import { figmaRelayOrigin } from '../integrations/figma/transport.ts';
 import { digest } from './workspace.ts';
 import type { WorkspaceNamespace } from './workspace.ts';
 import { fail, HttpError, json, limitedText, randomSecret } from './http.ts';
+import { maximumProjectPayloadBytes } from '../lib/project.ts';
 
 export interface WorkspaceConfig { EDITOR_ORIGIN: string; WORKSPACES?: WorkspaceNamespace; WORKSPACE_INDEX?: WorkspaceNamespace; FIGMA_CONNECTION_KEY?: string; FIGMA_PLUGIN_ORIGIN?: string }
 export interface WorkspaceSession { subject: string; legacySubject?: string; transport?: 'cookie' | 'bearer' }
@@ -12,7 +13,7 @@ export const workspaceGrantCapability = (workspace: string, grant: string, key?:
 export const workspaceInviteCapability = (workspace: string, invite: string, key?: string) => figmaCapability('invite/' + workspace + '/' + invite, key);
 export type RepositoryAccess = (repository: string, root?: string) => Promise<boolean>;
 
-const maxWorkspaceRequestBytes = 4 * 1024 * 1024;
+const maxWorkspaceRequestBytes = maximumProjectPayloadBytes;
 const maxAnonymousWorkspaces = 10;
 
 async function workspaceEntries(response: Response): Promise<Record<string, unknown>[]> {

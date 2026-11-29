@@ -5,7 +5,7 @@ import type { JsonValue } from './json.ts';
 import { parseTokenFile } from './parse-token-file.ts';
 import { formatOptions } from './structure.ts';
 import { isProjectFile, parseProject, projectSources } from './project.ts';
-import { alignProjectSources } from './source-renames.ts';
+import { alignProjectSources, sourceIdentities } from './source-renames.ts';
 import type { SourceRenameChoice } from './source-renames.ts';
 
 interface Source { readonly path: string; readonly text: string }
@@ -42,8 +42,8 @@ function canonical(value: Value): unknown {
   if (isJsonObject(value)) return [true, Object.fromEntries(Object.keys(value).toSorted().map(key => [key, canonical(value[key])]))];
   return [true, value];
 }
-function conflictRevision(before: Value, draft: Value, repository: Value) {
-  return [...sha256(new TextEncoder().encode(JSON.stringify([before, draft, repository].map(canonical))))].map(byte => byte.toString(16).padStart(2, '0')).join('');
+function conflictRevision(before: Value, draft: Value, repository: Value, identity?: JsonValue) {
+  return [...sha256(new TextEncoder().encode(JSON.stringify([before, draft, repository, ...(identity === undefined ? [] : [identity])].map(canonical))))].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
 function equal(a: Value, b: Value): boolean {
   if (isJsonObject(a) && isJsonObject(b)) {
@@ -100,15 +100,20 @@ export function mergeRepositorySources(baseline: readonly Source[], draftFiles: 
   const base = new Map(aligned.base.map(file => [file.path, file.text]));
   const local = new Map(aligned.draft.map(file => [file.path, file.text]));
   const remote = new Map(aligned.external.map(file => [file.path, file.text]));
+  const baseIds = sourceIdentities(aligned.base), localIds = sourceIdentities(aligned.draft), remoteIds = sourceIdentities(aligned.external);
+  const chosenIds = new Map<string, string>();
+  const identityConflicts = new Set([...localIds.keys()].filter(path => remoteIds.has(path) && localIds.get(path) !== remoteIds.get(path) &&
+    (localIds.get(path) !== baseIds.get(path) || local.get(path) !== base.get(path)) && (remoteIds.get(path) !== baseIds.get(path) || remote.get(path) !== base.get(path))));
   const selected = new Map(choices.map(choice => [choice.id, choice]));
   if (selected.size !== choices.length) throw new Error('Choose each repository conflict only once.');
   const conflicts: RepositoryConflict[] = [];
   let unresolved = false;
-  function choose(file: string, parts: string[], kind: RepositoryConflict['kind'], before: Value, draft: Value, repository: Value): Value {
-    const id = JSON.stringify([file, kind, parts]) + ':' + conflictRevision(before, draft, repository);
+  function choose(file: string, parts: string[], kind: RepositoryConflict['kind'], before: Value, draft: Value, repository: Value, sourceIdentity?: JsonValue): Value {
+    const id = JSON.stringify([file, kind, parts]) + ':' + conflictRevision(before, draft, repository, sourceIdentity);
     conflicts.push({ id, file, parts, kind, before, draft, repository });
     const choice = selected.get(id);
     if (!choice) { unresolved = true; return repository; }
+    if (sourceIdentity) { const owner = choice.keep === 'repository' ? remoteIds.get(file) : localIds.get(file); if (owner) chosenIds.set(file, owner); }
     if (choice.keep === 'draft') return draft;
     if (choice.keep === 'repository') return repository;
     if (choice.value === undefined) throw new Error('Enter a custom definition for ' + file + '.');
@@ -118,6 +123,7 @@ export function mergeRepositorySources(baseline: readonly Source[], draftFiles: 
     // Membership follows the merged source files. It must not turn independent
     // additions into a conflict over the manifest's derived path array.
     if (isProjectFile(file) && parts.length === 1 && parts[0] === 'files') return repository;
+    if (isProjectFile(file) && parts.length === 2 && parts[0] === 'sourceIds' && identityConflicts.has(file.slice(0, -'foundry.project.json'.length) + parts[1])) return repository;
     if (equal(draft, before)) return repository;
     if (equal(repository, before) || equal(draft, repository)) return draft;
     if ((isJsonObject(before) || before === undefined) && isJsonObject(draft) && isJsonObject(repository) && parts.at(-1) !== '$value') {
@@ -140,7 +146,11 @@ export function mergeRepositorySources(baseline: readonly Source[], draftFiles: 
   for (const path of new Set([...remote.keys(), ...local.keys(), ...base.keys()])) {
     const before = base.get(path); const ours = local.get(path); const theirs = remote.get(path);
     let text: string | undefined;
-    if (ours === before) text = theirs;
+    if (ours !== undefined && theirs !== undefined && identityConflicts.has(path)) {
+      const selectedText = choose(path, [], 'file', before, ours, theirs, [baseIds.get(path) ?? null, localIds.get(path) ?? null, remoteIds.get(path) ?? null]);
+      if (typeof selectedText !== 'string') throw new Error('Enter source text for ' + path + '.'); text = selectedText;
+    }
+    else if (ours === before) text = theirs;
     else if (theirs === before || ours === theirs) text = ours;
     else if (before !== undefined && ours !== undefined && theirs !== undefined) {
       let parsed: { before: JsonValue; ours: JsonValue; theirs: JsonValue } | undefined;
@@ -173,5 +183,11 @@ export function mergeRepositorySources(baseline: readonly Source[], draftFiles: 
   if (choices.some(choice => !conflicts.some(conflict => conflict.id === choice.id))) throw new RepositoryReviewChanged(conflicts);
   if (unresolved) throw new RepositoryConflicts(conflicts);
   const manifest = files.find(file => isProjectFile(file.path));
+  if (manifest && chosenIds.size) {
+    const declaration = parseProject(manifest.text), prefix = manifest.path.slice(0, -'foundry.project.json'.length);
+    for (const [path, id] of chosenIds) declaration.sourceIds[path.slice(prefix.length)] = id;
+    const index = files.indexOf(manifest); files[index] = { path: manifest.path, text: JSON.stringify(declaration, null, 2) + '\n' };
+    return projectSources(declaration.name, files);
+  }
   return manifest ? projectSources(parseProject(manifest.text).name, files) : files;
 }

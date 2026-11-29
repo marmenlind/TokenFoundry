@@ -47,7 +47,9 @@ await test('every interrupted shared-workspace generation write leaves the commi
   const incoming = { source: '\uFEFF' + 'ö'.repeat(70_000) + '\r\n', revision: 'after' };
   const original = new Map<string, unknown>();
   await writeWorkspaceRecord(storage(original), initial);
-  const writes = Math.ceil(JSON.stringify(incoming).length / 32_000) + 2;
+  let writes = 0;
+  const counted = storage(new Map(original));
+  await writeWorkspaceRecord({ ...counted, put: (key, value) => { writes++; return counted.put(key, value); } }, incoming);
   await Promise.all(Array.from({ length: writes }, async (_, index) => {
     const values = new Map(original);
     await assert.rejects(writeWorkspaceRecord(storage(values, index + 1), incoming), /Injected/u);
@@ -58,6 +60,18 @@ await test('every interrupted shared-workspace generation write leaves the commi
 });
 
 const legacyFiles = (value: number) => [{ path: 'tokens/base.json', text: '\uFEFF{"space":{"$type":"number","$value":' + value + '},"alias":{"$type":"number","$value":"{space}"}}\r\n' }];
+
+await test('plain persisted generations migrate to compressed storage without losing a large baseline, draft or save receipt', async () => {
+  const initial = { owner: 'writer', baseline: '\uFEFF' + 'å'.repeat(3 * 1024 * 1024), draft: 'ö'.repeat(3 * 1024 * 1024), receipt: { revision: 'before', changes: ['source.json'] } };
+  const json = JSON.stringify(initial), values = new Map<string, unknown>([['workspace-head', 0], ['workspace:0:count', 2],
+    ['workspace:0:0', json.slice(0, 100_000)], ['workspace:0:1', json.slice(100_000)]]);
+  const persisted = storage(values);
+  assert.deepEqual(await readWorkspaceRecord(persisted), initial);
+  const next = { ...initial, receipt: { revision: 'after', changes: ['source.json', 'new.json'] } };
+  await writeWorkspaceRecord(persisted, next);
+  assert.equal(values.get('workspace:1:encoding'), 'gzip');
+  assert.deepEqual(await readWorkspaceRecord(persisted), next);
+});
 const aliasSources = (a: boolean, b: number | string) => [{ path: 'tokens/base.json', text: JSON.stringify({
   ...(a ? { a: { $type: 'number', $value: 8 } } : {}), b: { $type: 'number', $value: b },
 }) }];

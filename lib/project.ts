@@ -17,6 +17,8 @@ export interface ProjectManifest {
 }
 export const maximumProjectBytes = 8 * 1024 * 1024;
 export const maximumProjectFiles = 200;
+// A reviewed request may carry both checkpoints with JSON string escaping.
+export const maximumProjectPayloadBytes = maximumProjectBytes * 4 + 64 * 1024;
 const maximumBytes = maximumProjectBytes;
 const maximumFiles = maximumProjectFiles;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;

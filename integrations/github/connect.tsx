@@ -36,8 +36,8 @@ async function post(action: 'open' | 'propose' | 'initialize', data: object): Pr
   return payload;
 }
 
-async function openConnection(repository: string, root = '', branch?: string, destination = false, paths?: readonly string[]): Promise<WorkspaceConnection> {
-  let response = await post('open', { repository, ...(root ? { root } : {}), ...(branch ? { branch } : {}), ...(destination ? { destination: true, ...(paths ? { paths } : {}) } : {}) });
+async function openConnection(repository: string, root = '', branch?: string, destination = false, paths?: readonly string[], excluded?: readonly string[]): Promise<WorkspaceConnection> {
+  let response = await post('open', { repository, ...(root ? { root } : {}), ...(branch ? { branch } : {}), ...(destination ? { destination: true, ...(paths ? { paths } : {}), ...(excluded ? { excluded } : {}) } : {}) });
   if (response === unavailableProposal && branch) response = await post('open', { repository, ...(root ? { root } : {}) });
   if (!isSnapshot(response) || response.repository !== repository) throw new Error('The repository snapshot could not be read.');
   return snapshotConnection(response);
@@ -58,7 +58,7 @@ export function snapshotConnection(response: RepositorySnapshot): WorkspaceConne
     refresh: async () => {
       const prefix = response.root ? response.root + '/' : '';
       const paths = (response.destinationPaths ?? response.files.map(file => file.path)).map(path => path.slice(prefix.length));
-      const next = await openConnection(repository, response.root, response.branch, true, paths);
+      const next = await openConnection(repository, response.root, response.branch, true, paths, response.excluded);
       return response.destinationPaths && next.snapshot ? snapshotConnection({ ...next.snapshot, destinationPaths: response.destinationPaths }) : next;
     },
     submit: async (changes, workspace) => {

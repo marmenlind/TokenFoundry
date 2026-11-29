@@ -153,12 +153,52 @@ test('save current project to a folder, keep unrelated files, reconcile external
   expect(files.find(file => file.path === 'unrelated.tokens.json')?.text).toContain('99');
 });
 
+test('an untracked Git source move preserves browser edits and its mapping survives reload', async ({ page }) => {
+  const git = githubFixture(); await installGitWorker(page, git.transport);
+  await load(page); await chooseGit(page, 'design/tokens', false);
+  await page.getByRole('button', { name: 'Create merge request', exact: true }).click();
+  await expect(page.getByRole('link', { name: 'View merge request', exact: true })).toBeVisible();
+  const branch = requireValue([...git.pulls.keys()][0], 'proposal branch');
+  const first = requireValue(git.commits.get(requireValue(git.refs.get(branch), 'commit')), 'sources');
+  const identity = parseProject(requireValue(first.get('design/tokens/foundry.project.json'), 'manifest')).sourceIds['base.tokens.json'];
+  await edit(page, 8, 12);
+  const external = new Map(first);
+  external.delete('design/tokens/base.tokens.json');
+  external.set('design/tokens/theme.tokens.json', '{"gap":{"$type":"number","$value":8},"extra":{"$type":"number","$value":5}}');
+  git.advance(branch, external);
+  await page.getByRole('banner').getByRole('button', { name: 'Review changes', exact: true }).click();
+  await page.getByRole('button', { name: 'Review and update merge request', exact: true }).click();
+  await page.getByRole('button', { name: 'Update merge request', exact: true }).click();
+  await page.getByRole('button', { name: 'Review latest revision', exact: true }).click();
+  const moves = page.getByRole('dialog', { name: 'Review source moves', exact: true });
+  await chooseOption(moves.getByRole('combobox'), { label: 'design/tokens/theme.tokens.json' });
+  await expect.poll(async () => (await recoveryCopies(page)).some(record => record.repositoryReview?.renames?.some(choice => choice.to === 'design/tokens/theme.tokens.json'))).toBe(true);
+  await page.reload();
+  await page.getByRole('dialog', { name: 'Recover local work', exact: true }).getByRole('button', { name: 'Resume', exact: true }).click();
+  await expect(moves.getByRole('combobox')).toHaveValue('design/tokens/theme.tokens.json');
+  await moves.getByRole('button', { name: 'Review changes', exact: true }).click();
+  await page.getByRole('button', { name: 'Update merge request', exact: true }).click();
+  await expect(page.locator('[data-service=github] .workspace-status-light')).toHaveAttribute('data-status', 'good');
+  const saved = requireValue(git.commits.get(requireValue(git.refs.get(branch), 'new commit')), 'saved sources');
+  const text = requireValue(saved.get('design/tokens/theme.tokens.json'), 'moved source');
+  expect(JSON.parse(text)).toEqual({ gap: { $type: 'number', $value: 12 }, extra: { $type: 'number', $value: 5 } });
+  expect(saved.has('design/tokens/base.tokens.json')).toBe(false);
+  expect(parseProject(requireValue(saved.get('design/tokens/foundry.project.json'), 'saved manifest')).sourceIds['theme.tokens.json']).toBe(identity);
+  expect(git.pulls.size).toBe(1);
+});
+
 test('live GitHub saves the project twice to one private test merge request through frontend and Worker', async ({ page }) => {
   test.skip(process.env['FOUNDRY_LIVE_GIT'] !== '1', 'Explicit opt-in for the private GitHub test repository.');
   test.setTimeout(90_000);
   const repository = 'sojupie/foundry-test';
   const transport = liveGitTransport(repository); await installGitWorker(page, transport);
-  await load(page); await edit(page, 8, 12);
+  // Opaque source metadata exercises payload capacity without inflating the rendered token table.
+  const additions = Array.from({ length: 198 }, (_, index) => ({ name: `extra${index}.tokens.json`, mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ ['extra' + index]: { $type: 'number', $value: index },
+      $extensions: { 'test.capacity': { payload: 'x'.repeat(index === 0 ? 600 * 1024 : 32 * 1024) } } })) }));
+  await page.goto('/');
+  await page.locator('input[type=file][multiple]').setInputFiles([{ name: 'base.tokens.json', mimeType: 'application/json', buffer: Buffer.from(original) }, ...additions]);
+  await edit(page, 8, 12);
   const root = 'destination-e2e/' + crypto.randomUUID();
   await chooseGit(page, root, false);
   await page.getByRole('dialog', { name: 'Review changes', exact: true }).getByRole('button', { name: 'Create merge request', exact: true }).click();
@@ -175,6 +215,10 @@ test('live GitHub saves the project twice to one private test merge request thro
   const branch = response['head']['ref'];
   const saved = await transport(`https://api.github.com/repos/${repository}/contents/${root}/base.tokens.json?ref=${encodeURIComponent(branch)}`, { headers: { Accept: 'application/vnd.github.raw+json' } });
   expect(new TextDecoder('utf-8', { ignoreBOM: true }).decode(await saved.arrayBuffer())).toBe(original.replace('8', '14'));
+  const client = new (await import('../../worker/github.ts')).GitHub(repository, 'fixture', transport);
+  const reopened = await client.open(repository, root, branch);
+  expect(reopened.files).toHaveLength(200);
+  for (const file of additions) expect(reopened.files.find(source => source.path === root + '/' + file.name)?.text === file.buffer.toString('utf8')).toBe(true);
   console.log(JSON.stringify({ repository, root, url, branch, value: 14 }));
 });
 
@@ -274,6 +318,7 @@ test('real shell branch switches, resets, member removal and browser saves recon
   await page.reload();
   await page.getByRole('dialog', { name: 'Recover local work', exact: true }).getByRole('button', { name: 'Resume', exact: true }).click();
   await command(page, 'Reconnect folder…');
+  await page.getByRole('dialog', { name: 'Review changes', exact: true }).getByRole('button', { name: 'Save to folder', exact: true }).click();
   await command(page, 'Refresh folder');
   await expect(page.getByRole('button', { name: 'Value for gap', exact: true })).toHaveCount(0);
   expect(await readFile(join(checkout, 'base.tokens.json'), 'utf8')).toBe(original.replace('8', '16'));

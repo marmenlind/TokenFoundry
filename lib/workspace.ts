@@ -16,6 +16,7 @@ import { tokenFieldType, validateTokenValue } from './validate-token.ts';
 import type { TokenChange, TokenFile } from './token-types.ts';
 import { mergeRepositorySources } from './repository-merge.ts';
 import type { RepositoryChoice } from './repository-merge.ts';
+import type { SourceRenameChoice } from './source-renames.ts';
 import { isProjectFile, projectFile, projectSources, readProject } from './project.ts';
 
 interface Source { readonly path: string; readonly text: string }
@@ -805,8 +806,8 @@ export function reviewRepositorySources(name: string, baseline: readonly Source[
   return reviewSavedFiles(openWorkspace(name, baseline, false), openWorkspace(name, sources).files);
 }
 
-export function reviewAgainstLatest(workspace: Workspace, latest: Workspace, choices: readonly RepositoryChoice[] = []): Review | null {
-  const sources = mergeRepositorySources(workspace.baseline, workspace.files, latest.files, choices);
+export function reviewAgainstLatest(workspace: Workspace, latest: Workspace, choices: readonly RepositoryChoice[] = [], renames: readonly SourceRenameChoice[] = []): Review | null {
+  const sources = mergeRepositorySources(workspace.baseline, workspace.files, latest.files, choices, renames);
   const files = openWorkspace(workspace.name, sources).files;
   if (!workspaceChanges({ baseline: latest.files, files }).length) return null;
   const next = reviewAffectedResolvers(latest, reviewFiles(latest, files, new Set(), '', { knownWorkspace: workspace }));

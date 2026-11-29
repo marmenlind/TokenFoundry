@@ -12,6 +12,7 @@ import { isConflictDraft, unmatchedConflictDrafts } from '../figma/recovery.ts';
 import type { ConflictDraft } from '../figma/recovery.ts';
 import { commitOid, proposalBranch, repositoryName } from '../github/contract.ts';
 import { isProposal } from '../github/contract.ts';
+import { maximumProjectBytes, maximumProjectFiles } from '../../lib/project.ts';
 import type { PullRequestProposal } from '../github/contract.ts';
 
 export interface RepositoryPin { repository: string; root: string; revision: string; branch?: string; pullRequest?: string }
@@ -109,7 +110,8 @@ export function workspaceSource(state: SharedWorkspace, revision = state.draft):
 }
 async function checkedSource(files: SourceFile[], validateProject = true): Promise<SourceSnapshot> {
   openWorkspace('Source', files, validateProject); // Only physical checkpoints may have incomplete manifest membership.
-  if (new TextEncoder().encode(JSON.stringify(files)).length > 8 * 1024 * 1024) throw new Error('The workspace exceeds the configured 8 MB source limit.');
+  const encoder = new TextEncoder();
+  if (files.length > maximumProjectFiles || files.reduce((size, file) => size + encoder.encode(file.text).byteLength, 0) > maximumProjectBytes) throw new Error('The workspace exceeds 200 files or 8 MB of source data.');
   return { revision: await sourceRevision(files), files };
 }
 async function projection(state: SharedWorkspace, revision = state.draft): Promise<FigmaBundle> {

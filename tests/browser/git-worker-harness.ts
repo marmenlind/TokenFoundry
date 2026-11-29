@@ -4,6 +4,7 @@ import { worker } from '../../worker/index.ts';
 import { createNamespace } from '../../scripts/workspace-dev.ts';
 import { isRecord, requireValue } from '../../lib/json.ts';
 import { execFileSync } from 'node:child_process';
+import { sourceQuery } from '../github-source-query.ts';
 
 export function githubFixture(empty = false) {
   let sequence = 1;
@@ -11,6 +12,8 @@ export function githubFixture(empty = false) {
   const commits = new Map<string, Map<string, string>>();
   const refs = new Map<string, string>();
   const pulls = new Map<string, number>();
+  const parents = new Map<string, string>();
+  const commitFiles = new Map<string, { filename: string; status: string }[]>();
   if (!empty) { const first = oid(); commits.set(first, new Map([['unrelated.txt', 'Keep this file\n']])); refs.set('main', first); }
   const trees = new Map<string, { files: Map<string, string>; prefix: string }>();
   let initializations = 0;
@@ -30,6 +33,10 @@ export function githubFixture(empty = false) {
       const files = requireValue(commits.get(revision), 'fixture commit');
       const tree = 'f' + revision.slice(1); trees.set(tree, { files, prefix: '' });
       return Response.json({ tree: { sha: tree } });
+    }
+    if (path.includes('/commits/') && !path.includes('/git/commits/')) {
+      const revision = path.split('/commits/')[1] ?? '', page = Number(url.searchParams.get('page') ?? 1);
+      return Response.json({ parents: [{ sha: requireValue(parents.get(revision), 'commit parent') }], files: (commitFiles.get(revision) ?? []).slice((page - 1) * 100, page * 100) });
     }
     if (path.includes('/git/trees/')) {
       const tree = requireValue(trees.get(path.split('/git/trees/')[1] ?? ''), 'fixture tree');
@@ -62,18 +69,23 @@ export function githubFixture(empty = false) {
       refs.set(data['ref'].slice(11), data['sha']); return Response.json({});
     }
     if (path === '/graphql') {
+      const read = sourceQuery(data, (revision, name) => commits.get(revision)?.get(name)); if (read) return read;
       const variables = data['variables']; const payload = isRecord(variables) ? variables['input'] : undefined;
       if (!isRecord(payload) || !isRecord(payload['branch']) || !isRecord(payload['fileChanges'])) throw new Error('Invalid commit.');
       const branch = payload['branch']['branchName'];
       if (typeof branch !== 'string' || payload['expectedHeadOid'] !== refs.get(branch)) throw new Error('Stale commit.');
       const files = new Map(requireValue(commits.get(requireValue(refs.get(branch), 'branch')), 'commit'));
+      const parent = requireValue(refs.get(branch), 'parent');
+      const changed: { filename: string; status: string }[] = [];
       const changes = payload['fileChanges'];
       if (Array.isArray(changes['additions'])) for (const item of changes['additions']) {
         if (!isRecord(item) || typeof item['path'] !== 'string' || typeof item['contents'] !== 'string') throw new Error('Invalid addition.');
+        changed.push({ filename: item['path'], status: files.has(item['path']) ? 'modified' : 'added' });
         files.set(item['path'], Buffer.from(item['contents'], 'base64').toString('utf8'));
       }
-      if (Array.isArray(changes['deletions'])) for (const item of changes['deletions']) { if (isRecord(item) && typeof item['path'] === 'string') files.delete(item['path']); }
+      if (Array.isArray(changes['deletions'])) for (const item of changes['deletions']) { if (isRecord(item) && typeof item['path'] === 'string') { files.delete(item['path']); changed.push({ filename: item['path'], status: 'removed' }); } }
       const revision = oid(); commits.set(revision, files); refs.set(branch, revision);
+      parents.set(revision, parent); commitFiles.set(revision, changed);
       return Response.json({ data: { createCommitOnBranch: { commit: { oid: revision } } } });
     }
     if (path.endsWith('/pulls')) {
@@ -83,7 +95,12 @@ export function githubFixture(empty = false) {
     }
     throw new Error('Unexpected fixture request ' + method + ' ' + path);
   };
-  return { transport, pulls, refs, commits, initializations: () => initializations };
+  return { transport, pulls, refs, commits, initializations: () => initializations, advance: (branch: string, files: Map<string, string>) => {
+    const parent = requireValue(refs.get(branch), 'external commit parent'), before = requireValue(commits.get(parent), 'external baseline'), revision = oid();
+    const changes = [...new Set([...before.keys(), ...files.keys()])].filter(path => before.get(path) !== files.get(path)).map(filename => ({ filename,
+      status: !files.has(filename) ? 'removed' : !before.has(filename) ? 'added' : 'modified' }));
+    commits.set(revision, files); refs.set(branch, revision); parents.set(revision, parent); commitFiles.set(revision, changes);
+  } };
 }
 
 export async function installGitWorker(page: Page, transport: typeof fetch) {

@@ -11,6 +11,7 @@ export interface RepositorySnapshot {
   empty?: boolean;
   /** First-save read boundary, retained in recovery until the reviewed project is published. */
   destinationPaths?: string[];
+  excluded?: string[];
 }
 
 export interface PullRequestProposal {
@@ -49,7 +50,8 @@ export function isSnapshot(value: unknown): value is RepositorySnapshot {
     value['files'].every(sourceFile) && (value['branch'] === undefined || typeof value['branch'] === 'string' && proposalBranch.test(value['branch'])) &&
     (value['pullRequest'] === undefined || pullRequestUrl(value['pullRequest'], value['repository'])) &&
     (value['empty'] === undefined || typeof value['empty'] === 'boolean') &&
-    (value['destinationPaths'] === undefined || isUnknownArray(value['destinationPaths']) && value['destinationPaths'].length <= 200 && value['destinationPaths'].every(path => typeof path === 'string'));
+    (value['destinationPaths'] === undefined || isUnknownArray(value['destinationPaths']) && value['destinationPaths'].length <= 200 && value['destinationPaths'].every(path => typeof path === 'string')) &&
+    (value['excluded'] === undefined || isUnknownArray(value['excluded']) && value['excluded'].length <= 100_000 && value['excluded'].every(path => typeof path === 'string'));
 }
 
 export function isProposal(value: unknown): value is PullRequestProposal {

@@ -4,6 +4,7 @@ import { base64url } from 'jose';
 import { isRecord, isUnknownArray } from '../lib/json.ts';
 import { worker } from '../worker/index.ts';
 import { baseChanged } from '../integrations/github/contract.ts';
+import { sourceQuery } from './github-source-query.ts';
 
 const origin = 'https://editor.example.test';
 const repository = 'org/design-system';
@@ -65,16 +66,16 @@ await test('the Worker authenticates via GitHub OAuth or Bearer, discovers insta
     if (method === 'GET' && pathname === repo + '/git/ref/heads/main') return Response.json({ object: { sha: latest } });
     if (method === 'GET' && pathname === repo + '/git/commits/' + latest) return Response.json({ tree: { sha: rootTree } });
     if (pathname === repo + '/git/trees/' + rootTree && url.searchParams.get('recursive') === '1') return Response.json({
-      truncated: false, tree: [{ path: 'root.tokens.json', type: 'blob', mode: '100644', size: before.length }],
+      truncated: false, tree: [{ path: 'root.tokens.json', type: 'blob', mode: '100644', size: Buffer.byteLength(before) }],
     });
     if (pathname === repo + '/git/trees/' + rootTree) return Response.json({
       truncated: false, tree: [{ path: 'tokens', type: 'tree', sha: tokenTree }, { path: '.github', type: 'tree', sha: tokenTree }],
     });
     if (pathname === repo + '/git/trees/' + tokenTree && url.searchParams.get('recursive') === '1') return Response.json({
       truncated: false, tree: [
-        { path: 'system.tokens.json', type: 'blob', mode: '100644', size: before.length },
+        { path: 'system.tokens.json', type: 'blob', mode: '100644', size: Buffer.byteLength(before) },
         ...Array.from({ length: extraTokenFiles }, (_, index) => ({
-          path: 'components/' + index + '.tokens.json', type: 'blob', mode: '100644', size: before.length,
+          path: 'components/' + index + '.tokens.json', type: 'blob', mode: '100644', size: Buffer.byteLength(before),
         })),
         { path: 'symlink.tokens.json', type: 'blob', mode: '120000' },
         { path: 'settings.json', type: 'blob', mode: '100644' },
@@ -101,6 +102,8 @@ await test('the Worker authenticates via GitHub OAuth or Bearer, discovers insta
         return Response.json({}, { status: 201 });
       }
       if (pathname === '/graphql') {
+        const read = sourceQuery(body, (revision, name) => revision === headCommit ? name === manifestPath ? manifest : name === movedPath ? before : after : before);
+        if (read) return read;
         commits++;
         const { variables } = body;
         assert(isRecord(variables) && isRecord(variables['input']));
@@ -123,8 +126,8 @@ await test('the Worker authenticates via GitHub OAuth or Bearer, discovers insta
         return Response.json({ number: 42 }, { status: 201 });
       }
     }
-    if (pathname === repo + '/compare/' + base + '...' + headCommit) {
-      return Response.json({ status: 'ahead', ahead_by: 1, behind_by: 0, total_commits: 1, files: [operation === 'create' ? { filename: manifestPath, status: 'added' } :
+    if (pathname === repo + '/commits/' + headCommit) {
+      return Response.json({ parents: [{ sha: base }], files: [operation === 'create' ? { filename: manifestPath, status: 'added' } :
         operation === 'move' ? { filename: movedPath, previous_filename: path, status: 'renamed' } : { filename: path, status: 'modified' }] });
     }
     if (method === 'GET' && pathname === repo + '/pulls') {
@@ -199,10 +202,10 @@ await test('the Worker authenticates via GitHub OAuth or Bearer, discovers insta
   assert.equal((await post('open', { repository, root: 'tokens' }, 'https://elsewhere.test')).status, 403);
   const rootOpen = await post('open', { repository, root: '' });
   assert.equal(rootOpen.status, 200);
-  assert.deepEqual(await rootOpen.json(), { repository, revision: base, root: '', files: [{ path: 'root.tokens.json', text: before }] });
+  assert.deepEqual(await rootOpen.json(), { repository, revision: base, root: '', files: [{ path: 'root.tokens.json', text: before }], excluded: [] });
   const snapshot = await post('open', { repository, root: 'tokens' });
   assert.equal(snapshot.status, 200);
-  assert.deepEqual(await snapshot.json(), { repository, revision: base, root: 'tokens', files: [{ path, text: before }] });
+  assert.deepEqual(await snapshot.json(), { repository, revision: base, root: 'tokens', files: [{ path, text: before }], excluded: ['tokens/settings.json'] });
   extraTokenFiles = 27;
   const expanded = await post('open', { repository, root: 'tokens' });
   assert.equal(expanded.status, 200);
@@ -210,6 +213,8 @@ await test('the Worker authenticates via GitHub OAuth or Bearer, discovers insta
   assert(isRecord(expandedBody) && isUnknownArray(expandedBody['files']));
   assert.equal(expandedBody['files'].length, 28);
   extraTokenFiles = 40;
+  assert.equal((await post('open', { repository, root: 'tokens' })).status, 200);
+  extraTokenFiles = 200;
   assert.equal((await post('open', { repository, root: 'tokens' })).status, 422);
   extraTokenFiles = 0;
 

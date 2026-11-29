@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { GitHub } from '../worker/github.ts';
 import { projectSources, readProject } from '../lib/project.ts';
+import { sourceQuery } from './github-source-query.ts';
 
 await test('Git opens only declared project files and accepts a reviewed manifest in a repository subfolder', async () => {
   const revision = 'a'.repeat(40), rootTree = 'b'.repeat(40), folderTree = 'c'.repeat(40);
@@ -12,6 +13,11 @@ await test('Git opens only declared project files and accepts a reviewed manifes
   const declaration = declarations.find(file => file.path === 'design/foundry.project.json');
   assert(declaration);
   const transport: typeof fetch = (input, init) => {
+    if (init?.method === 'POST' && typeof init.body === 'string') {
+      const body: unknown = JSON.parse(init.body);
+      const read = sourceQuery(body, (_revision, path) => path === core.path ? core.text : path === addition.path ? addition.text : path === 'design/foundry.project.json' ? declaration.text : path === 'design/unrelated.tokens.json' ? '{}' : undefined);
+      if (read) return Promise.resolve(read);
+    }
     assert.equal(init?.method, 'GET');
     const url = new URL(input instanceof Request ? input.url : input);
     const path = url.pathname.replace('/repos/example/library', '');
