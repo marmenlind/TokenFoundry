@@ -1,6 +1,6 @@
 import { memo, useCallback, useId, useImperativeHandle, useState } from 'react';
 import type { Ref } from 'react';
-import { ChevronDown, ChevronRight, Folder, FolderOpen, Layers } from './icons.tsx';
+import { ChevronDown, ChevronRight, Folder, FolderOpen, Newsstand } from './icons.tsx';
 import { IconButton, List, ListItemButton } from '@token-catalog/forge-react';
 import { leafName, parentPath } from '../lib/document.ts';
 import type { DocumentGraph } from '../lib/document.ts';
@@ -76,7 +76,7 @@ export const FolderTree = memo(function FolderTree({ groups, current, select, al
   return <nav aria-label={label} className="folder-tree">
     <List className="foundry-folder-list" data-variant="segmented" data-control="expand"
       data-actions-layout="inline" data-expand-inset="inset" data-expand-surface="none" data-surface="transparent">
-      <li><ListItemButton leading={<Layers />} aria-current={!current ? 'page' : undefined}
+      <li><ListItemButton leading={<Newsstand />} aria-current={!current ? 'page' : undefined}
         onClick={() => select('')}>{rootLabel}</ListItemButton></li>
       <GroupItems parent="" childrenPaths={requireValue(groups.get(''), 'root group').children}
         {...{ groups, current, revealed, select, allowed, independentExpansion, treeId, limits, open, showMore, toggleGroup }} />
