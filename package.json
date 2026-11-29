@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "dev:worker": "npm run build && wrangler dev --config wrangler.public.jsonc --ip localhost --port 5173 --var EDITOR_ORIGIN:http://localhost:5173",
-    "build": "vite build",
+    "build": "node scripts/build-web.ts",
     "build:worker": "wrangler deploy --dry-run --config wrangler.public.jsonc",
     "deploy:public": "npm run build && wrangler deploy --config wrangler.public.jsonc",
     "preview": "vite preview",
