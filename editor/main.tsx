@@ -94,7 +94,9 @@ import { canEditType, defaultValue } from './lib/value-shape.ts';
 import { referenceProblems, leafName, parentPath, referenceLabel } from '../lib/document.ts';
 import { download, downloadPatch, downloadProject, openExample, openFiles } from './lib/sources.ts';
 import { isProjectFile, projectRoot, projectSources } from '../lib/project.ts';
-import { discardWorkspaceChanges, portableWorkspace, reviewAddSources } from '../lib/workspace.ts';
+import { discardWorkspaceChanges, NoChanges, portableWorkspace, reviewAddSources } from '../lib/workspace.ts';
+import type { SourceImportChoice } from '../lib/workspace.ts';
+import { exportJsonChanges, reviewChangeFile } from '../lib/change-files.ts';
 import { openLocalFolder } from './lib/local-folder.ts';
 import { attachDestination, destinationSources } from '../lib/destination.ts';
 import type { FolderRecovery } from './lib/recovery.ts';
@@ -314,8 +316,9 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
   const fileInput = useRef<HTMLInputElement>(null);
   const fileIntent = useRef<'open' | 'add'>('open');
   const [addingSources, setAddingSources] = useState<Workspace>();
+  const [fileReview, setFileReview] = useState<({ kind: 'sources'; incoming: Workspace; paths: ReadonlyMap<string, SourceImportChoice> } | { kind: 'changes'; text: string; format: 'json' | 'patch' }) & { conflicts: RepositoryConflict[]; drafts: RepositoryChoiceDraft[] }>();
   const folderInput = useRef<HTMLInputElement>(null);
-  const proposalInput = useRef<HTMLInputElement>(null);
+  const changesInput = useRef<HTMLInputElement>(null);
   const workspacePane = useRef<HTMLElement>(null);
   const workspaceFooter = useRef<HTMLElement>(null);
   const detailsButton = useRef<HTMLButtonElement>(null);
@@ -487,7 +490,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
   }
   const shared = useSharedWorkspace({ client: workspaceId, snapshot: sharedInput, recovery: sharedRecovery.value,
     enabled: projectOpened && (!!sharedRecovery.value || sharedWanted.has(workspaceId) || saveTarget?.kind === 'pull-request'),
-    canApplyRemote: !busy && !sourceMoveReview && !folderReview && !destinationReview && !draft && !preparedIncoming && !bulkEdit && !relocate && !paste && !sourceFileAction && !variantDirty && !sourceDirty && !review && !finalReview && !repositoryReview && !sharedConflictOpen && !sharedChoices.length,
+    canApplyRemote: !busy && !addingSources && !fileReview && !sourceMoveReview && !folderReview && !destinationReview && !draft && !preparedIncoming && !bulkEdit && !relocate && !paste && !sourceFileAction && !variantDirty && !sourceDirty && !review && !finalReview && !repositoryReview && !sharedConflictOpen && !sharedChoices.length,
     replace: replaceShared, remember: rememberShared });
   const ensureShared = useCallback(async () => {
     if (shared.view) return shared.view;
@@ -574,6 +577,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     repositoryRead.current = undefined;
     setRepositoryUpdate(undefined);
     setRepositoryOperation(undefined);
+    setFileReview(undefined); setAddingSources(undefined);
     setCopyGroup(undefined);
     setSharedWanted(new Set());
     setSharedRecovery(previous => previous.client === nextId ? previous : { client: nextId });
@@ -781,15 +785,21 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     finally { setBusy(false); }
   }
 
-  async function loadProposal(file: File) {
+  async function loadChangeFile(file: File) {
     if (draft || review || busy) return;
     setBusy(true);
     setError('');
+    let text = '';
+    const format = /\.patch$/iu.test(file.name) ? 'patch' : 'json';
     try {
-      setReview(await runWorkspaceReview({ kind: 'proposal', workspace: data, text: await file.text() }));
+      text = await file.text();
+      setReview(reviewChangeFile(data, text, format));
       setImportChanges(false);
     } catch (failure) {
-      setError(errorMessage(failure));
+      if (failure instanceof RepositoryConflicts) {
+        setImportChanges(false); setFileReview({ kind: 'changes', text, format, conflicts: failure.conflicts, drafts: [] });
+      } else if (failure instanceof NoChanges) { setImportChanges(false); setStatus(failure.message); }
+      else setError(errorMessage(failure));
     } finally {
       setBusy(false);
     }
@@ -832,9 +842,14 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     setError('');
     setBusy(true);
     try {
-      setReview(await runWorkspaceReview({ kind: 'proposal', workspace: data, text: linkedProposal }));
+      setReview(reviewChangeFile(data, linkedProposal, 'json'));
       setLinkedProposal('');
-    } catch (failure) { setError(errorMessage(failure)); }
+    } catch (failure) {
+      if (failure instanceof RepositoryConflicts) {
+        setFileReview({ kind: 'changes', text: linkedProposal, format: 'json', conflicts: failure.conflicts, drafts: [] }); setLinkedProposal('');
+      } else if (failure instanceof NoChanges) { setLinkedProposal(''); setStatus(failure.message); }
+      else setError(errorMessage(failure));
+    }
     finally { setBusy(false); }
   }
 
@@ -1653,7 +1668,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
       setRepositoryOperation(previous => previous === operation ? undefined : previous);
     }
   }
-  const repositoryApplyBlocked = busy || variantDirty || !!(draft || preparedIncoming || bulkEdit || sourceLocation || variantEdit || metadataLocation || sourceFileAction || addingSources || relocate || paste || review || finalReview || repositoryReview || destinationReview || sourceMoveReview || folderReview || replacePrompt || importChanges || newResolver || sharedConflictOpen || sharedChoices.length || incomingReview);
+  const repositoryApplyBlocked = busy || variantDirty || !!(draft || preparedIncoming || bulkEdit || sourceLocation || variantEdit || metadataLocation || sourceFileAction || addingSources || fileReview || relocate || paste || review || finalReview || repositoryReview || destinationReview || sourceMoveReview || folderReview || replacePrompt || importChanges || newResolver || sharedConflictOpen || sharedChoices.length || incomingReview);
   const applyRepositoryUpdate = useEffectEvent(() => {
     const pending = repositoryUpdate;
     if (!pending) return;
@@ -1784,7 +1799,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     { caption: 'Delete', label: 'Delete selected tokens', icon: <Trash2 aria-hidden="true" />, destructive: true,
       run: () => deletePaths([...checked]) },
   ];
-  const editingBlocked = busy || !!draft || variantDirty;
+  const editingBlocked = busy || !!draft || variantDirty || !!fileReview;
   const navigationDisabled = editingBlocked || resolvingVariant;
   const menuDisabled = navigationDisabled || loadingLinked;
   async function refreshFolder(choices?: readonly RepositoryChoice[], renames?: readonly SourceRenameChoice[]) {
@@ -1912,7 +1927,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
         { label: 'Add tokens…', icon: <FileInput aria-hidden="true" />, disabled: menuDisabled,
           run: () => { fileIntent.current = 'add'; fileInput.current?.click(); } },
         { label: 'Import token changes…', icon: <FileInput aria-hidden="true" />,
-          run: () => { setError(''); setImportChanges(true); }, disabled: !!activeResolver || menuDisabled },
+          run: () => { setError(''); setImportChanges(true); }, disabled: menuDisabled },
       ],
       [
         { label: 'Save', icon: <Archive aria-hidden="true" />, disabled: menuDisabled, run: saveCurrentProject },
@@ -1921,8 +1936,13 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
         { label: 'Review changes', icon: <GitCompareArrows aria-hidden="true" />,
           disabled: menuDisabled || !dirty || !hasChanges, run: manageChanges },
         {
+          label: 'Export JSON changes (.json)', icon: <FileDiff aria-hidden="true" />, disabled: menuDisabled || !hasChanges,
+          title: 'Token value changes with their old and new values.',
+          run: () => { void exportJsonChanges(data).then(proposal => download('token-proposal.json', JSON.stringify(proposal, null, 2), 'application/json')).catch((failure: unknown) => setError(errorMessage(failure))); },
+        },
+        {
           label: 'Export patch (.patch)', icon: <FileDiff aria-hidden="true" />, disabled: menuDisabled || !hasChanges,
-          title: 'Apply the .patch file in your repository with git apply.',
+          title: 'Import in Foundry or apply in your repository with git apply.',
           run: () => { downloadPatch(data); },
         },
         {
@@ -2209,9 +2229,9 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
       </nav>
       <header className="workspace-header">
         <CommandBar menus={menus} />
-        <input ref={proposalInput} type="file" accept=".json,application/json" hidden onChange={(event) => {
+        <input ref={changesInput} type="file" accept=".json,.patch,application/json,text/plain" hidden onChange={(event) => {
           const file = event.target.files?.[0];
-          if (file) void loadProposal(file);
+          if (file) void loadChangeFile(file);
           event.target.value = '';
         }} />
         <div className="workspace-review">
@@ -2640,8 +2660,8 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
       }} />}
     <ActionDialog open={importChanges} busy={busy} title="Import token changes" onOpenChange={(open) => {
       if (!busy && !open) { setImportChanges(false); setError(''); }
-    }} description="Choose a file with edits to the tokens you have open. You’ll review the changes before applying them."
-      actions={<Button disabled={busy} onClick={() => proposalInput.current?.click()}>Choose file…</Button>}>
+    }} description="Choose JSON value changes or a .patch file. Review the changes before applying them."
+      actions={<Button disabled={busy} onClick={() => changesInput.current?.click()}>Choose file…</Button>}>
       {importChanges && error && <Alert variant="destructive"><AlertDescription className="scroll-list-md overflow-auto whitespace-pre-wrap">{error}</AlertDescription></Alert>}
     </ActionDialog>
     <ActionDialog open={!!replacePrompt} title="Leave this workspace?"
@@ -2813,8 +2833,28 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
       try {
         const pending = reviewAddSources(data, addingSources.files, choices);
         setAddingSources(undefined); setReview(pending);
-      } catch (failure) { setError(errorMessage(failure)); }
+      } catch (failure) {
+        if (failure instanceof RepositoryConflicts) {
+          setAddingSources(undefined); setFileReview({ kind: 'sources', incoming: addingSources, paths: choices, conflicts: failure.conflicts, drafts: [] });
+        } else if (failure instanceof NoChanges) { setAddingSources(undefined); setStatus(failure.message); }
+        else setError(errorMessage(failure));
+      }
     }} />}
+    {fileReview && <RepositoryConflictReview title={fileReview.kind === 'sources' ? 'Reconcile imported tokens' : 'Reconcile imported changes'} remoteLabel="Import" draftLabel="Current" showBaseline={fileReview.kind !== 'sources'}
+      description={fileReview.kind === 'sources' ? 'Choose which definitions to keep. Tokens absent from the import remain unchanged.' : 'Both versions changed. Choose which definitions to keep before reviewing the import.'}
+      conflicts={fileReview.conflicts} drafts={fileReview.drafts} busy={busy} error={error}
+      saveDraft={choice => setFileReview(previous => previous ? { ...previous, drafts: [...previous.drafts.filter(saved => repositoryChoiceKey(saved.id) !== repositoryChoiceKey(choice.id)), choice] } : previous)}
+      discardDraft={choice => setFileReview(previous => previous ? { ...previous, drafts: previous.drafts.filter(saved => saved.id !== choice.id) } : previous)}
+      close={() => { setFileReview(undefined); setError(''); }} apply={choices => {
+        try {
+          const pending = fileReview.kind === 'sources' ? reviewAddSources(data, fileReview.incoming.files, fileReview.paths, choices) : reviewChangeFile(data, fileReview.text, fileReview.format, choices);
+          setFileReview(undefined); setReview(pending); setError('');
+        } catch (failure) {
+          if (failure instanceof RepositoryConflicts) setFileReview({ ...fileReview, conflicts: failure.conflicts });
+          if (failure instanceof NoChanges) { setFileReview(undefined); setStatus(failure.message); }
+          else setError(errorMessage(failure));
+        }
+      }} />}
     {sourceMoveReview && <SourceRenamesDialog key={sourceMoveReview.questions.map(question => question.id).join('|')} questions={sourceMoveReview.questions} choices={sourceMoveReview.choices} busy={busy}
       close={() => { if (sourceMoveReview.kind === 'repository' && repositoryReview) { setFinalReview(repositoryReview.draft); setRepositoryReview(undefined); } setSourceMoveReview(undefined); }} change={choices => {
         setSourceMoveReview({ ...sourceMoveReview, choices });

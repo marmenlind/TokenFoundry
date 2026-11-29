@@ -30,7 +30,7 @@ function checkedChoice(conflict: RepositoryConflict, draft: RepositoryChoiceDraf
   try { return { choice: readChoice(conflict, draft), error: '' }; }
   catch (cause) { return { choice: { id: conflict.id, keep: 'custom' }, error: errorMessage(cause) }; }
 }
-function DefinitionChoice({ conflict, initial, saveDraft, remoteLabel, draftLabel, busy }: { draftLabel: string; remoteLabel: string; conflict: RepositoryConflict; initial: RepositoryChoiceDraft | undefined; saveDraft: (choice: RepositoryChoiceDraft) => void; busy: boolean }) {
+function DefinitionChoice({ conflict, initial, saveDraft, remoteLabel, draftLabel, busy, showBaseline }: { showBaseline: boolean; draftLabel: string; remoteLabel: string; conflict: RepositoryConflict; initial: RepositoryChoiceDraft | undefined; saveDraft: (choice: RepositoryChoiceDraft) => void; busy: boolean }) {
   const [keep, setKeep] = useState(initial?.keep ?? '');
   const seed = seedValue(conflict); const dimension = dimensionValue(seed);
   const [custom, setCustom] = useState(initial?.text ?? (dimension ? String(dimension.value) : display(seed)));
@@ -42,11 +42,11 @@ function DefinitionChoice({ conflict, initial, saveDraft, remoteLabel, draftLabe
     saveDraft(draft);
     const checked = checkedChoice(conflict, draft); setError(checked.error);
   }
-  const definitions: readonly (readonly [string, JsonValue | undefined])[] = [['Before', conflict.before], [draftLabel, conflict.draft], [remoteLabel, conflict.repository]];
+  const definitions: readonly (readonly [string, JsonValue | undefined])[] = showBaseline ? [['Before', conflict.before], [draftLabel, conflict.draft], [remoteLabel, conflict.repository]] : [[draftLabel, conflict.draft], [remoteLabel, conflict.repository]];
   return <Card variant="outlined" as="section" headline={`${conflict.file}${conflict.parts.length ? ' · ' + conflict.parts.join('.') : ''}`} headlineAs="h3"
     aria-label={remoteLabel + ' conflict in ' + conflict.file + ' ' + conflict.parts.join('.')}>
     {initial && initial.id !== conflict.id && <p className="copy-small tone-supporting">{/:[a-f0-9]{64}$/u.test(initial.id) ? 'Source values changed. Choose again after reviewing the current definitions.' : 'Saved input kept. Choose again after reviewing the current definitions.'}</p>}
-    <div className="grid min-w-0 gap-space150 sm:grid-cols-3">{definitions.map(([label, value]) => <div className="min-w-0" key={label}><p className="copy-small copy-emphasis tone-supporting">{label}</p><pre className="scroll-list-xl overflow-auto whitespace-pre-wrap wrap-anywhere copy-small">{display(value)}</pre></div>)}</div>
+    <div className={`grid min-w-0 gap-space150 ${showBaseline ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>{definitions.map(([label, value]) => <div className="min-w-0" key={label}><p className="copy-small copy-emphasis tone-supporting">{label}</p><pre className="scroll-list-xl overflow-auto whitespace-pre-wrap wrap-anywhere copy-small">{display(value)}</pre></div>)}</div>
     <Select label="Resolution" disabled={busy} aria-label={'Keep definition for ' + conflict.file + ' ' + conflict.parts.join('.')} value={initial && initial.id !== conflict.id ? '' : keep} onChange={event => update(event.target.value)}>
       <SelectOption value="" disabled>Choose a definition</SelectOption><SelectOption value="draft">Keep {draftLabel.toLowerCase()}</SelectOption>
       <SelectOption value="repository">Use {remoteLabel.toLowerCase()} definition</SelectOption><SelectOption value="custom">Enter another definition</SelectOption>
@@ -57,7 +57,8 @@ function DefinitionChoice({ conflict, initial, saveDraft, remoteLabel, draftLabe
   </Card>;
 }
 
-export function RepositoryConflictReview({ conflicts, drafts, saveDraft, discardDraft, resumeInput, busy = false, error, close, apply, title = 'Reconcile repository changes', remoteLabel = 'Repository', draftLabel = 'Your draft', applyLabel = 'Review merged changes', description = 'Non-conflicting changes merge automatically. Resolve conflicts below, then review the result before saving.' }: {
+export function RepositoryConflictReview({ conflicts, drafts, saveDraft, discardDraft, resumeInput, busy = false, error, close, apply, showBaseline = true, title = 'Reconcile repository changes', remoteLabel = 'Repository', draftLabel = 'Your draft', applyLabel = 'Review merged changes', description = 'Non-conflicting changes merge automatically. Resolve conflicts below, then review the result before saving.' }: {
+  showBaseline?: boolean;
   title?: string; remoteLabel?: string; draftLabel?: string; applyLabel?: string; description?: string;
   conflicts: readonly RepositoryConflict[]; drafts: readonly RepositoryChoiceDraft[]; saveDraft: (draft: RepositoryChoiceDraft) => void;
   discardDraft: (draft: RepositoryChoiceDraft) => void;
@@ -72,7 +73,7 @@ export function RepositoryConflictReview({ conflicts, drafts, saveDraft, discard
   const earlier = drafts.filter(draft => !conflicts.some(conflict => repositoryChoiceKey(conflict.id) === repositoryChoiceKey(draft.id)));
   return <ActionDialog open busy={busy} onOpenChange={open => { if (!open && !busy) close(); }} title={title}
     description={description}>
-    <div className="grid min-w-0 gap-space200">{conflicts.map(conflict => <DefinitionChoice busy={busy} remoteLabel={remoteLabel} draftLabel={draftLabel} key={conflict.id} conflict={conflict} initial={repositoryDraft(conflict, drafts)} saveDraft={saveDraft} />)}
+    <div className="grid min-w-0 gap-space200">{conflicts.map(conflict => <DefinitionChoice showBaseline={showBaseline} busy={busy} remoteLabel={remoteLabel} draftLabel={draftLabel} key={conflict.id} conflict={conflict} initial={repositoryDraft(conflict, drafts)} saveDraft={saveDraft} />)}
       {!!earlier.length && <Card variant="outlined" as="section" headline="Earlier input" headlineAs="h3" supporting="These definitions no longer conflict. Resume or discard saved input." aria-label="Earlier conflict input">
         {earlier.map(draft => {
           const target = repositoryChoiceTarget(draft.id); const resume = resumeInput?.(draft);

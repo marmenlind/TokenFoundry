@@ -57,11 +57,22 @@ test('create, import and edit retain exact sources after close, resume and reloa
   await adding.getByRole('button', { name: 'Apply to workspace', exact: true }).click();
   await edit(page, 12);
   await expect.poll(() => savedSource(page)).toBe(changed(12));
+  const importing = page.waitForEvent('filechooser');
+  await command(page, 'Add tokens…');
+  await (await importing).setFiles({ name: 'base.tokens.json', mimeType: 'application/json', buffer: Buffer.from('{"gap":{"$type":"number","$value":16}}') });
+  const merging = page.getByRole('dialog', { name: 'Add token sources', exact: true });
+  await chooseOption(merging.getByRole('combobox', { name: 'Import base.tokens.json', exact: true }), { label: 'Merge tokens' });
+  await merging.getByRole('button', { name: 'Review import', exact: true }).click();
+  const conflicts = page.getByRole('dialog', { name: 'Reconcile imported tokens', exact: true });
+  await chooseOption(conflicts.getByRole('combobox'), { label: 'Use import definition' });
+  await conflicts.getByRole('button', { name: 'Review merged changes', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Add token sources', exact: true }).getByRole('button', { name: 'Apply to workspace', exact: true }).click();
+  await expect.poll(() => savedSource(page)).toBe(changed(16));
   await closeProject(page);
   await page.getByRole('button', { name: 'Critical kit', exact: true }).click();
   await page.reload();
-  await expect(page.getByRole('button', { name: 'Value for gap', exact: true })).toHaveText('12');
-  expect(await savedSource(page)).toBe(changed(12));
+  await expect(page.getByRole('button', { name: 'Value for gap', exact: true })).toHaveText('16');
+  expect(await savedSource(page)).toBe(changed(16));
 });
 
 test('a portable download opens in a fresh browser with source bytes and identity intact', async ({ page, browser }) => {
@@ -84,6 +95,27 @@ test('a portable download opens in a fresh browser with source bytes and identit
     const copy = requireValue((await recoveryCopies(fresh))[0], 'imported project');
     expect(copy.github ?? copy.shared ?? copy.folder).toBeFalsy();
   } finally { await context.close(); }
+  async function roundTripChanges(format: 'json' | 'patch') {
+    const transferring = page.waitForEvent('download');
+    await command(page, format === 'json' ? 'Export JSON changes (.json)' : 'Export patch (.patch)');
+    const transfer = await transferring, content = await readFile(await transfer.path());
+    const changeContext = await browser.newContext(), receiving = await changeContext.newPage();
+    try {
+      await openSources(receiving);
+      await command(receiving, 'Import token changes…');
+      const choosing = receiving.waitForEvent('filechooser');
+      await receiving.getByRole('dialog', { name: 'Import token changes', exact: true }).getByRole('button', { name: 'Choose file…', exact: true }).click();
+      await (await choosing).setFiles({ name: transfer.suggestedFilename(), mimeType: format === 'json' ? 'application/json' : 'text/plain', buffer: content });
+      const pending = receiving.getByRole('dialog', { name: format === 'json' ? 'Review value changes' : 'Review changes', exact: true });
+      await expect(pending).toBeVisible();
+      await expect.poll(() => savedSource(receiving)).toBe(original);
+      await pending.getByRole('button', { name: 'Apply to workspace', exact: true }).click();
+      await expect.poll(() => savedSource(receiving)).toBe(changed(12));
+      await expect(receiving.getByRole('button', { name: 'Value for extra', exact: true })).toHaveText('3');
+    } finally { await changeContext.close(); }
+  }
+  await roundTripChanges('json');
+  await roundTripChanges('patch');
 });
 
 test('folder conflict review preserves disk changes until the chosen draft is saved', async ({ page }) => {

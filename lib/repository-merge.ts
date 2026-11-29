@@ -42,7 +42,7 @@ function canonical(value: Value): unknown {
   if (isJsonObject(value)) return [true, Object.fromEntries(Object.keys(value).toSorted().map(key => [key, canonical(value[key])]))];
   return [true, value];
 }
-function conflictRevision(before: Value, draft: Value, repository: Value, identity?: JsonValue) {
+export function conflictRevision(before: Value, draft: Value, repository: Value, identity?: JsonValue) {
   return [...sha256(new TextEncoder().encode(JSON.stringify([before, draft, repository, ...(identity === undefined ? [] : [identity])].map(canonical))))].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
 function equal(a: Value, b: Value): boolean {
