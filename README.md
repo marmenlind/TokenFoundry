@@ -49,6 +49,9 @@ owns the workspace, Figma, and changes views; `editor/workspace.css` owns layout
 UI controls come from `@token-catalog/forge-react` (bundled as a pinned tarball
 in `vendor/`). Import its stylesheet once, place `data-component-assets` on the
 workspace and any portals, and set `data-theme` / `data-contrast` on `<html>`.
+The editor and Figma UI import `brand/color-theme.css` after Forge's stylesheet.
+It is generated in [lindstruct-brand](https://github.com/sojupie/lindstruct-brand);
+run `npm run sync` there to refresh the theme and its recorded source revision.
 
 To update Forge React from [TokenCatalog](https://github.com/sojupie/TokenCatalog/tree/main/forge/react),
 pack the new tarball into `vendor/`, install it, and remove the old tarball:

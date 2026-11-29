@@ -36,6 +36,8 @@ const fontFaces = fonts
   .join('');
 
 const scallopPath = makeScallopPath(1056, 955, 250, 206, 12, 360);
+const logoURL = new URL('../../../public/logo.svg', here);
+const logo = (await readFile(logoURL, 'utf8')).replace(/<svg\b[^>]*>|<\/svg>/gu, '').trim();
 
 const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080" role="img" aria-labelledby="title description">
 <title id="title">TokenFoundry — Design token editor for Figma</title>
@@ -55,19 +57,7 @@ const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" 
 
 <!-- Top Editorial Header Band -->
 <g transform="translate(84 64) scale(0.20253)">
-  <g transform="translate(24 22)">
-    <rect width="268" height="272" rx="52" fill="#1673f9"/>
-    <rect x="25" y="25" width="218" height="222" rx="27" fill="#fff"/>
-    <path d="M80 136 C126 136 126 74 182 74 M80 136 H182 M80 136 C126 136 126 198 182 198"
-          fill="none" stroke="#475569" stroke-width="12" stroke-linecap="round"/>
-    <circle cx="80" cy="136" r="24" fill="#1673f9"/>
-    <rect x="159" y="51" width="46" height="46" rx="12" fill="#ef3c30"/>
-    <polygon points="0,-19 21.94,19 -21.94,19" transform="translate(182 139)"
-             fill="#ffbf16" stroke="#ffbf16" stroke-width="9.5" stroke-linejoin="round"/>
-    <polygon points="-23,0 -11.5,-19.92 11.5,-19.92 23,0 11.5,19.92 -11.5,19.92"
-             transform="translate(182 198)" fill="#16a34a" stroke="#16a34a"
-             stroke-width="6" stroke-linejoin="round"/>
-  </g>
+  ${logo}
 </g>
 <text x="166" y="106" font-size="30" font-weight="700" fill="#1F1F1F" letter-spacing="-0.5">TokenFoundry</text>
 <text x="1836" y="106" text-anchor="end" font-size="19" font-weight="500" fill="#5F6368">foundry.lindstruct.com</text>
@@ -138,7 +128,8 @@ try {
   await page.evaluate(() => document.fonts.ready);
   console.log('Cover fonts:', await page.evaluate(() => [...document.fonts].map((font) => ({ family: font.family, weight: font.weight, status: font.status }))));
   await page.screenshot({ path: new URL('TokenFoundry-cover.png', here).pathname.replace(/^\/(?=[A-Z]:)/u, '') });
-  console.log('Saved 1920 × 1080 PNG and self-contained SVG.');
+  // The light logo PNG is generated and synced by lindstruct-brand.
+  console.log('Saved cover PNG and self-contained SVG.');
 } finally {
   await browser.close();
 }

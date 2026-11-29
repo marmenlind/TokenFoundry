@@ -49,6 +49,7 @@ import {
   ConnectionError,
 } from './ui-types.ts';
 import '@token-catalog/forge-react/styles.css';
+import '../brand/color-theme.css';
 import './ui.css';
 
 const uiClient = randomToken();

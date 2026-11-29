@@ -1,15 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 316 316" aria-hidden="true" focusable="false">
-  <g transform="translate(24 22)">
-    <rect width="268" height="272" rx="52" fill="#1673f9"/>
-    <rect x="25" y="25" width="218" height="222" rx="27" fill="#fff"/>
-    <path d="M80 136 C126 136 126 74 182 74 M80 136 H182 M80 136 C126 136 126 198 182 198"
-          fill="none" stroke="#475569" stroke-width="12" stroke-linecap="round"/>
-    <circle cx="80" cy="136" r="24" fill="#1673f9"/>
-    <rect x="159" y="51" width="46" height="46" rx="12" fill="#ef3c30"/>
-    <polygon points="0,-19 21.94,19 -21.94,19" transform="translate(182 139)"
-             fill="#ffbf16" stroke="#ffbf16" stroke-width="9.5" stroke-linejoin="round"/>
+  <g transform="translate(24 24)">
+    <rect width="268" height="268" rx="52" fill="#3f627d"/>
+    <rect x="25" y="25" width="218" height="218" rx="27" fill="#f7f9ff"/>
+    <path d="M82 134 C128 134 128 72 184 72 M82 134 H184 M82 134 C128 134 128 196 184 196"
+          fill="none" stroke="#41474d" stroke-width="12" stroke-linecap="round"/>
+    <circle cx="82" cy="134" r="24" fill="#3f627d"/>
+    <rect x="161" y="49" width="46" height="46" rx="12" fill="#995a47"/>
+    <polygon points="0,-19 21.94,19 -21.94,19" transform="translate(184 134)"
+             fill="#a87c39" stroke="#a87c39" stroke-width="9.5" stroke-linejoin="round"/>
     <polygon points="-23,0 -11.5,-19.92 11.5,-19.92 23,0 11.5,19.92 -11.5,19.92"
-             transform="translate(182 198)" fill="#16a34a" stroke="#16a34a"
+             transform="translate(184 196)" fill="#567250" stroke="#567250"
              stroke-width="6" stroke-linejoin="round"/>
   </g>
 </svg>

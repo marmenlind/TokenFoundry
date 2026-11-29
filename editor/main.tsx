@@ -105,6 +105,7 @@ import { SourceRenamesDialog } from './source-renames-dialog.tsx';
 import './workspace.css';
 import './components/ui/primitives.css';
 import '@token-catalog/forge-react/styles.css';
+import '../brand/color-theme.css';
 
 const pageSize = 100;
 const defaultVariantInputs: Inputs = {};
