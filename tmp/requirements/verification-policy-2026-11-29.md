@@ -2,6 +2,8 @@
 
 2026-11-29. Changes apply to TokenFoundry. Forge is unchanged.
 
+Historical audit of the first CI-cost change. The retained full browser suite and five-minute browser allowance below are superseded by testing-policy.md: delete the broad suite and keep seven Chromium workflows with a 90-second total bound. The audit's recorded counts and timings describe the pre-downsize state.
+
 ## Evidence
 
 - The previous saved Actions browser log, tmp/lindstruct-release-browser-failures.log, records 502 scheduled cases using two workers, 433 passed, 15 skipped and 54 failed, taking 20.7 minutes. This is historical evidence, not a rerun or a verdict on the current application.

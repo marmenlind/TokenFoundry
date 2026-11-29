@@ -3,7 +3,6 @@ import { base64url, EncryptJWT } from 'jose';
 import { worker } from '../../worker/index.ts';
 import { createNamespace } from '../../scripts/workspace-dev.ts';
 import { isRecord, requireValue } from '../../lib/json.ts';
-import { execFileSync } from 'node:child_process';
 import { sourceQuery } from '../github-source-query.ts';
 
 export function githubFixture(empty = false) {
@@ -138,15 +137,4 @@ export async function installGitWorker(page: Page, transport: typeof fetch) {
     });
     await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) });
   });
-}
-
-export function liveGitTransport(repository: string): typeof fetch {
-  const credential = execFileSync('gh', ['auth', 'token'], { encoding: 'utf8' }).trim();
-  return async (input, options) => {
-    const url = new URL(input instanceof Request ? input.url : input);
-    if (url.pathname === '/user/installations') return Response.json({ installations: [{ id: 1 }] });
-    if (url.pathname === '/user/installations/1/repositories') return Response.json({ repositories: [{ full_name: repository }] });
-    const headers = new Headers(options?.headers); headers.set('Authorization', 'Bearer ' + credential);
-    return fetch(input, { ...options, headers });
-  };
 }

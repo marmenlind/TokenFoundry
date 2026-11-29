@@ -63,8 +63,8 @@ Updated 2026-11-29. Replaces the previous lifecycle requirements and completion 
 Exercise Create/edit/Close/resume, unfinished forms, reload, independent imports, folder save/external changes, Firefox fallback, cloud/browser consolidation, Git create/update/merge/close/new request. Keep focused behavior tests. Remove obsolete archive-save/recovery-dialog tests; no OS-picker automation or pixel assertions. Keep strict checks and Forge unchanged.
 
 - Automatic Actions runs keep strict checks, non-browser behavior tests and build packaging. Do not install browsers or run the full browser suite on pushes, pull requests, deployments or a schedule.
-- Browser checks are selected manually for the affected workflow and browser. Stop on the first failure and bound each invocation to five minutes. No automatic retry budget or larger concurrency is a substitute for scoped verification.
-- Preserve data-loss, permissions, conflicts, recovery and synchronization coverage. Review repeated generic UI permutations for consolidation at the model/controller layer; shared visual conformance belongs in Forge. Do not claim that retaining a test certifies its current selectors or the product behavior.
+- Apply testing-policy.md: seven representative browser workflows, Chromium by default, no UI matrices, one worker, no retries, first-failure stop, 20-second tests and a 90-second invocation limit. Delete the old broad suite rather than hiding it behind another command.
+- Preserve stable lower-layer contracts for data loss, permissions, conflicts, recovery and synchronization. Experimental UI and presentation are manually reviewed. Do not add replacement tests just to retain previous counts; shared component conformance belongs in Forge.
 
 ## Status
 

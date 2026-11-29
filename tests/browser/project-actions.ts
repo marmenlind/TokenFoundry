@@ -1,18 +1,6 @@
 import { expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
 
-export async function createExampleProject(page: Page) {
-  await page.getByRole('button', { name: 'Create project', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: 'Create project', exact: true });
-  await dialog.getByRole('textbox', { name: 'Project name', exact: true }).fill('Example');
-  await dialog.getByRole('checkbox').check();
-  await dialog.getByRole('button', { name: 'Create', exact: true }).click();
-  await expect(page.locator('[data-workspace-name]')).toHaveText('Example');
-}
-export async function openExampleProject(page: Page) {
-  await page.goto('/');
-  await createExampleProject(page);
-}
 export async function closeProject(page: Page) {
   await page.getByRole('banner').getByRole('button', { name: 'File', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Close project', exact: true }).click();
