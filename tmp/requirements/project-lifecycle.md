@@ -13,7 +13,7 @@ Updated 2026-11-29. Replaces the previous lifecycle requirements and completion 
 ## Projects and locations
 
 - Consolidate browser records and hosted projects. A known cloud link joins their list entry; a copied portable UUID alone never grants access or joins independent copies. Preserve distinct unfinished working copies.
-- Show all known locations and states: browser, folder, hosted draft, GitHub and Figma. Browser-only recovery is yellow, never a durable save.
+- Show all known locations and states: browser, folder, cloud, GitHub and Figma. Browser-only recovery is yellow, never a durable save.
 - Resume token/source/bulk/variant forms, conflict choices and interrupted operations from the same entry. Remove the separate recovery list and workspace picker.
 - Removing browser copies never deletes disk or Git files. Hosted deletion is explicit and never deletes its repository.
 - Legacy recovery exports remain readable. Native handles stay browser-local; portable exports contain no credentials, live capabilities or device paths.
@@ -27,6 +27,29 @@ Updated 2026-11-29. Replaces the previous lifecycle requirements and completion 
 - Remove duplicate destination-specific File-menu commands. External folder updates, permission and conflict actions belong to the folder connection.
 - Firefox can open directory uploads and download projects. Show writable-folder capability at the connection rather than hiding the location.
 
+## Cloud storage and access (pending)
+
+- Keep one Project model. Cloud storage is a project location, not a second object users must create as a "shared workspace". Replace the conflicting cloud draft/shared workspace framing in the app and plugin.
+- Show actual ownership and access alongside the cloud connection: owning account for standalone projects; repository writers for repository-linked projects. Authorized Figma devices have separate access. A shared Figma file alone grants no Foundry web access.
+- Identify anonymous storage as temporary and tied to a browser credential. Current policy deletes anonymous standalone projects after 30 days without recorded activity. Losing the credential can lose access before deletion. Account-owned and repository-linked records currently have no automatic deletion deadline.
+- Expose retention and access rules where they affect creating, connecting or deleting a cloud copy. Do not imply that server storage is browser-local or that "draft" means a disposable session.
+- Eight-hour Figma authorization and anonymous retention are application policies. Changing or renewing them needs an explicit policy decision; these requirements do not silently change either lifetime.
+
+## Figma connections (pending)
+
+- /figma manages the current project's linked Figma files and synchronization. Remove its full-width Open another project action; project switching belongs to Home and File/Open.
+- Use Connect Figma as the entry action. Enable the required cloud copy within that flow, with ownership/access visible, rather than requiring users to create another workspace first.
+- Distinguish the persistent cloud project, persistent Figma file association and device authorization. Current authorization is stored in Figma client storage and expires after eight hours. Each user/device must authorize separately; sharing the file must not share credentials.
+- Expired or revoked authorization offers Reconnect and retains file tokens and project data. Closing the plugin pauses live synchronization and does not delete the connection's project or file contents.
+- Preserve offline snapshot import/export as an independent workflow. A snapshot is a transfer copy, not evidence of a live connection.
+
+## Folder connections (pending)
+
+- Add Disconnect folder alongside Change folder. Disconnect forgets the handle/connection and its active save receipt, retains the current sources and other locations, and never deletes files or .git. Recompute save state from remaining destinations.
+- A project folder may already contain .git or have Git initialized later. Leave Git metadata untouched. Folder access does not imply a GitHub connection or remote publication.
+- State the current boundary accurately: Foundry reads/writes working-tree files and checks external file updates; it does not inspect local branches/remotes, stage, commit or execute shell Git. Local Git metadata support is not included in this change.
+- Verify disconnect with browser-only and additional cloud/Git destinations, reconnect, existing .git, and external checkout file changes. Exercise file behavior through browser handles; do not automate native pickers.
+
 ## Git lifecycle
 
 - Show attached repository once with path, request state and relevant actions. Authentication alone is not a project connection.
@@ -39,6 +62,10 @@ Updated 2026-11-29. Replaces the previous lifecycle requirements and completion 
 
 Exercise Create/edit/Close/resume, unfinished forms, reload, independent imports, folder save/external changes, Firefox fallback, cloud/browser consolidation, Git create/update/merge/close/new request. Keep focused behavior tests. Remove obsolete archive-save/recovery-dialog tests; no OS-picker automation or pixel assertions. Keep strict checks and Forge unchanged.
 
+- Automatic Actions runs keep strict checks, non-browser behavior tests and build packaging. Do not install browsers or run the full browser suite on pushes, pull requests, deployments or a schedule.
+- Browser checks are selected manually for the affected workflow and browser. Stop on the first failure and bound each invocation to five minutes. No automatic retry budget or larger concurrency is a substitute for scoped verification.
+- Preserve data-loss, permissions, conflicts, recovery and synchronization coverage. Review repeated generic UI permutations for consolidation at the model/controller layer; shared visual conformance belongs in Forge. Do not claim that retaining a test certifies its current selectors or the product behavior.
+
 ## Status
 
-Implemented. Verified workflows and exact boundaries are recorded in implementation-evidence.md. Native plugin execution was not part of this web lifecycle change. Community publication remains unauthorized.
+Core project lifecycle and Git lifecycle implemented; earlier verified workflows and boundaries are recorded in implementation-evidence.md. The cloud terminology/access presentation, Figma entry flow and folder disconnection requirements above remain pending. DTCG/patch changes are tracked separately in dtcg-patch-consolidation-1.md. Automatic browser-suite removal and bounded checks are implemented in this requirements update. Native plugin execution was not part of this web lifecycle change. Community publication remains unauthorized.

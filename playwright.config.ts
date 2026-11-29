@@ -4,6 +4,8 @@ const origin = 'http://127.0.0.1:4319';
 
 export default defineConfig({
   testDir: './tests/browser',
+  maxFailures: 1,
+  globalTimeout: 5 * 60 * 1000,
   projects: [
     { name: 'chromium', use: { browserName: 'chromium' } },
     { name: 'firefox', use: { browserName: 'firefox' } },
