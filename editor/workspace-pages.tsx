@@ -165,6 +165,7 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
   const [copied, setCopied] = useState(false);
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
+  const [connecting, setConnecting] = useState(false);
   const [action, setAction] = useState<'approve' | 'invite' | 'snapshot' | 'revoke'>();
   const [pairing, setPairing] = useState(() => readPairing(window.location.hash));
   const [approved, setApproved] = useState(false);
@@ -264,6 +265,45 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
     }
   }
 
+  const hasLinkedFiles = !!shared.view?.documents.length;
+  const connectionForm = (
+            <form className="margin-top-space150 grid gap-space150" onSubmit={event => { event.preventDefault(); void createInvite(); }}>
+              <Select id="figma-file-role" label="File role" value={role} onChange={event => setRole(event.target.value)}>
+                <SelectOption value="library">Library — edit shared tokens</SelectOption>
+                <SelectOption value="concept">Concept — use shared tokens</SelectOption>
+              </Select>
+              <div>
+                <Button type="submit" loading={busy && action === 'invite'} disabled={!shared.hosted || busy || disabled}>{hasLinkedFiles ? 'Create pairing code' : 'Connect Figma'}</Button>
+              </div>
+              {code && (
+                <div className="grid gap-space100">
+                  <TextArea
+                    label="One-time pairing code"
+                    value={code}
+                    readOnly
+                    rows={3}
+                    supporting="Paste into the plugin under Project → Connect with a code. Expires in 10 minutes."
+                  />
+                  <div>
+                    <Button
+                      type="button"
+                      variant="text"
+                      size="small"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(code).then(
+                          () => setCopied(true),
+                          () => setProblem('Select and copy the pairing code.'),
+                        );
+                      }}
+                    >
+                      {copied ? 'Copied pairing code' : 'Copy pairing code'}
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </form>
+  );
+
   return <main id="workspace-figma" tabIndex={-1} className="workspace-management" aria-label="Figma" aria-busy={busy}>
     <div className="workspace-management-content">
       <header className="workspace-management-header">
@@ -309,11 +349,14 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
           aria-label="Linked Figma files"
           headline="Linked files"
           headlineAs="h3"
-          actions={
+          actions={<>
             <Button variant="text" size="small" onClick={changes}>
               Review changes{shared.view.incoming.length ? ` (${shared.view.incoming.length})` : ''}
             </Button>
-          }
+            {hasLinkedFiles && <Button variant="text" size="small" disabled={busy} onClick={() => { setConnecting(value => !value); setCode(''); setCopied(false); }}>
+              {connecting ? 'Close connection form' : 'Connect another file'}
+            </Button>}
+          </>}
         >
           {!shared.view.documents.length && (
             <p className="copy-body tone-supporting">No Figma files linked yet. Open TokenFoundry in Figma and choose Connect.</p>
@@ -358,10 +401,11 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
               ))}
             </div>
           )}
+          {connecting && !pairing && connectionForm}
         </Card>
       </>}
 
-      {!pairing && <Card
+      {!pairing && !hasLinkedFiles && <Card
           variant="outlined"
           as="section"
           aria-label="Connect Figma file"
@@ -369,41 +413,7 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
           headlineAs="h3"
           supporting={shared.hosted ? 'Open TokenFoundry in Figma and choose Connect, or create a code below. Connecting enables cloud sync for this project.' : 'Live sync requires the hosted editor. Offline snapshots remain available.'}
         >
-            <form className="margin-top-space150 grid gap-space150" onSubmit={event => { event.preventDefault(); void createInvite(); }}>
-              <Select id="figma-file-role" label="File role" value={role} onChange={event => setRole(event.target.value)}>
-                <SelectOption value="library">Library — edit shared tokens</SelectOption>
-                <SelectOption value="concept">Concept — use shared tokens</SelectOption>
-              </Select>
-              <div>
-                <Button type="submit" loading={busy && action === 'invite'} disabled={!shared.hosted || busy || disabled}>Connect Figma</Button>
-              </div>
-              {code && (
-                <div className="grid gap-space100">
-                  <TextArea
-                    label="One-time pairing code"
-                    value={code}
-                    readOnly
-                    rows={3}
-                    supporting="Paste into the plugin under Project → Connect with a code. Expires in 10 minutes."
-                  />
-                  <div>
-                    <Button
-                      type="button"
-                      variant="text"
-                      size="small"
-                      onClick={() => {
-                        void navigator.clipboard.writeText(code).then(
-                          () => setCopied(true),
-                          () => setProblem('Select and copy the pairing code.'),
-                        );
-                      }}
-                    >
-                      {copied ? 'Copied pairing code' : 'Copy pairing code'}
-                    </Button>
-                  </div>
-                </div>
-              )}
-            </form>
+          {connectionForm}
           <p className="copy-small tone-supporting">Device access lasts eight hours. File links and project data remain after it expires.</p>
           {!shared.view && <p className="copy-small tone-supporting">Cloud copies use your account when signed in. Anonymous copies use this browser's sign-in and expire after 30 days without activity.</p>}
         </Card>}

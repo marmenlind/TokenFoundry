@@ -25,6 +25,9 @@ import { isTokenFormEntries, readTokenFormsCopy, splitTokenForms, tokenFormsCopy
 import type { TokenForm } from './forms.ts';
 import { ChangesView } from './components/changes-view.tsx';
 import { ConnectionView } from './components/connection-view.tsx';
+import { VariableReconciliationView } from './components/variable-reconciliation.tsx';
+import { isVariableReconciliation } from '../integrations/figma/reconciliation.ts';
+import type { VariableReconciliation } from '../integrations/figma/reconciliation.ts';
 import { TokensView } from './components/tokens-view.tsx';
 import { SyncStatus } from './components/sync-status.tsx';
 import {
@@ -132,6 +135,8 @@ function App() {
   const pendingForm = useRef<{ path: string; form: TokenForm; result: LocalValue } | undefined>(undefined);
   const [connectionText, setConnectionText] = useState('');
   const [connection, setConnection] = useState<ReturnType<typeof parseConnection>>();
+  const connectionAttempt = useRef<{ target: ReturnType<typeof parseConnection>; workspace: PluginWorkspace | undefined; name: string; expires?: number } | undefined>(undefined);
+  const [variableReview, setVariableReview] = useState<VariableReconciliation>();
   const [savedConnection, setSavedConnection] = useState('');
   const [connectionProblem, setConnectionProblem] = useState('');
   const [conflicts, setConflicts] = useState<PullConflict[]>([]);
@@ -460,6 +465,39 @@ function App() {
     setAlertMessage('');
   }
 
+  function commitConnection() {
+    const attempt = connectionAttempt.current;
+    if (!attempt) return undefined;
+    connectionAttempt.current = undefined;
+    setConnection(attempt.target); setWorkspace(attempt.workspace); setSavedConcept(attempt.workspace?.role === 'concept');
+    setSavedConnection(attempt.name); setConnectionText(attempt.target.url + '#' + attempt.target.secret);
+    setFoundryOrigin(new URL(attempt.target.url).origin);
+    send({ type: 'remember-connection', connection: attempt.target.url + '#' + attempt.target.secret,
+      name: attempt.name, concept: attempt.workspace?.role === 'concept', ...(attempt.expires !== undefined ? { expires: attempt.expires } : {}) });
+    return attempt;
+  }
+
+  async function cancelSourceConnection() {
+    const target = sourceConnection?.target ?? connectionAttempt.current?.target;
+    syncOrder.current.begin(); releaseNativeWaiters(); retryConnection.current = undefined;
+    setBusy(true);
+    try {
+      if (target && (target.url !== connection?.url || target.secret !== connection.secret)) {
+        try { await remoteRequest(target, 'POST', { action: 'disconnect' }); }
+        catch (error) { if (!(error instanceof ConnectionError) || ![401, 403, 410].includes(error.status)) throw error; }
+      }
+      connectionAttempt.current = undefined;
+      invalidateSync(); setVariableReview(undefined); setPullReview(undefined); setConflicts([]);
+      setConnectionText(connection ? connection.url + '#' + connection.secret : '');
+      mutateNative({ type: 'cancel-pull' });
+      setMessage('Connection cancelled. Current source and Figma values kept.');
+    } catch (error) {
+      setSourceConnection(current => current ? { ...current, generation: syncOrder.current.current() } : current);
+      setMessage('Could not revoke the proposed device access. Try Cancel again. ' + (error instanceof Error ? error.message : ''));
+      setBusy(false);
+    }
+  }
+
   function retainReview(next: ServerConflictReview) {
     setServerReview(previous => previous && sameSourceValue(previous.proposal, next.proposal) ? { ...next, drafts: previous.drafts } : next);
   }
@@ -495,20 +533,8 @@ function App() {
       syncing.current = false;
       return;
     }
-    if (identity) {
-      setWorkspace(identity);
-      setSavedConcept(identity.role === 'concept');
-    }
-    setSourceConnection(undefined);
-    setSavedConnection(next.name);
     if (target) {
-      send({
-        type: 'remember-connection',
-        connection: target.url + '#' + target.secret,
-        name: next.name,
-        concept: role === 'concept',
-        ...(typeof data['expires'] === 'number' ? { expires: data['expires'] } : {}),
-      });
+      connectionAttempt.current = { target, workspace: identity, name: next.name, ...(typeof data['expires'] === 'number' ? { expires: data['expires'] } : {}) };
     }
     const pending = data['pending'];
     if (isRecord(pending) && isTokenProposal(pending['proposal']) && isBundle(pending['current']) && isUnknownArray(pending['conflicts']) && pending['conflicts'].every(isPullConflict)) {
@@ -533,7 +559,7 @@ function App() {
       syncing.current = false;
       return;
     }
-    if (identity && target && role === 'library' && native.bundle && native.changed > 0 && data['accepted'] !== true && !reviewSource) {
+    if (identity && identity.id === (workspace?.id ?? restoredWorkspace.current) && target && role === 'library' && native.bundle && native.changed > 0 && data['accepted'] !== true && !reviewSource) {
       const values = new Map<string, LocalValue>();
       for (const [path, localValue] of native.local) {
         if (!isLocalValue(localValue)) throw new Error('Review the unsupported value for ' + path + '.');
@@ -571,6 +597,8 @@ function App() {
     setServerReview(undefined);
     if (isAcknowledgement(data['acknowledgement'])) receipt.current = data['acknowledgement'].id;
     if (role === 'concept') {
+      setSourceConnection(undefined);
+      commitConnection();
       setBundle(next);
       setLocal(new Map(next.variables.map(row => [row.path, row.alias ? { alias: row.alias } : row.value])));
       setChanged(0);
@@ -582,7 +610,8 @@ function App() {
     }
     setBusy(true);
     syncing.current = true;
-    mutateNative({ type: 'pull', bundle: next, ...(isAcknowledgement(data['acknowledgement']) ? { acknowledgement: data['acknowledgement'] } : {}) });
+    setSourceConnection(undefined);
+    mutateNative({ type: 'pull', bundle: next, concept: false, ...(identity ? { workspace: identity.id } : {}), ...(isAcknowledgement(data['acknowledgement']) ? { acknowledgement: data['acknowledgement'] } : {}) });
   }
 
   const localChanges = useMemo(() => {
@@ -644,7 +673,6 @@ function App() {
         setConnectionText(resolvedCode);
       }
       const target = parseConnection(resolvedCode);
-      setConnection(target);
       const saved = nativeSnapshot.current.bundle;
       const data = resume && saved
         ? await request(target, 'POST', { action: 'resume', revision: saved.revision, ...(nativeSnapshot.current.acknowledgedReceipt ? { acknowledgedReceipt: nativeSnapshot.current.acknowledgedReceipt } : {}) }, generation)
@@ -825,7 +853,7 @@ function App() {
         !data['recovery']
       ) {
         resumeRequired.current = true;
-        if (!syncing.current && !pullReview && !sourceConnection && !sourceReviewNeeded) {
+        if (!syncing.current && !pullReview && !variableReview && !sourceConnection && !sourceReviewNeeded) {
           void pullRemote(connection.url + '#' + connection.secret, true);
           return;
         }
@@ -841,7 +869,7 @@ function App() {
         Date.now() >= retry.current.after &&
         !document.hidden &&
         !serverReview &&
-        !pullReview &&
+        !pullReview && !variableReview &&
         !recovery &&
         !sourceConnection &&
         !sourceReviewNeeded
@@ -850,8 +878,16 @@ function App() {
         setBusy(true);
         requestProposal('send');
       }
+    } else if (data['type'] === 'variable-reconciliation' && isVariableReconciliation(data['review'])) {
+      if (!settleNative(data)) return;
+      setVariableReview(data['review']); setView('changes'); setBusy(false); syncing.current = false;
+      setMessage('Review existing Figma variables before connecting.');
     } else if (data['type'] === 'pulled') {
       if (!settleNative(data)) return;
+      const committed = commitConnection();
+      const activeConnection = committed?.target ?? connection;
+      const activeWorkspace = committed?.workspace ?? workspace;
+      setVariableReview(undefined);
       if (!conflictApplication.current && [...conflictForms.current.values()].some(entry => forms.current.some(form => sameSourceValue(form, entry.form)))) setView('changes');
       setPullDrafts([]);
       setMessage(workspace ? 'Saved to cloud.' : 'Source snapshot applied.');
@@ -861,15 +897,15 @@ function App() {
       setBusy(false);
       syncing.current = false;
       setSourceReviewNeeded(false);
-      if (connection && typeof data['revision'] === 'string') {
-        const target = connection;
+      if (activeConnection && typeof data['revision'] === 'string') {
+        const target = activeConnection;
         const generation = syncOrder.current.current();
         syncing.current = true;
         setBusy(true);
         void request(target, 'POST', { action: 'acknowledge', revision: data['revision'] }, generation)
           .then(async () => {
             connectionSucceeded();
-            if (!workspace || resumeRequired.current) await pullRemote(target.url + '#' + target.secret, resumeRequired.current);
+            if (!activeWorkspace || resumeRequired.current) await pullRemote(target.url + '#' + target.secret, resumeRequired.current);
             else {
               syncing.current = false;
               setBusy(!!nativeOperation.current);
@@ -884,14 +920,12 @@ function App() {
             setBusy(!!nativeOperation.current);
           });
       }
-      if (connection && workspace) {
-        send({ type: 'remember-connection', connection: connection.url + '#' + connection.secret, name: workspace.name, concept: workspace.role === 'concept' });
-      }
     } else if (data['type'] === 'pull-cancelled') {
       if (!settleNative(data)) return;
       conflictApplication.current = undefined;
       setConflicts([]);
       setPullReview(undefined);
+      setVariableReview(undefined);
       setMessage('Pull cancelled. No Figma values changed.');
       setBusy(false);
       syncing.current = false;
@@ -965,6 +999,7 @@ function App() {
       if (!syncing.current) setBusy(false);
     } else if (data['type'] === 'conflicts' && isUnknownArray(data['conflicts']) && typeof data['id'] === 'string' && isBundle(data['incoming'])) {
       if (!settleNative(data)) return;
+      setVariableReview(undefined);
       setConflicts(data['conflicts'].filter(isConflict));
       const effective = isUnknownArray(data['local'])
         ? new Map(data['local'].filter(isRecord).flatMap(row => typeof row['path'] === 'string' && isLocalValue(row['value']) ? [[row['path'], row['value']] as const] : []))
@@ -1060,7 +1095,7 @@ function App() {
   useEffect(() => syncFigmaTheme(), []);
 
   const pulse = useEffectEvent(() => {
-    if (document.hidden || Date.now() < retry.current.after || syncing.current || nativeOperation.current) return;
+    if (document.hidden || Date.now() < retry.current.after || syncing.current || nativeOperation.current || variableReview) return;
     if (resumeRequired.current && connection && !recovery && !pullReview && !sourceConnection && !sourceReviewNeeded) {
       void pullRemote(connection.url + '#' + connection.secret, true);
       return;
@@ -1268,7 +1303,7 @@ function App() {
       });
   }
 
-  const hasAttention = Boolean(unitConflicts.length || recovery || nativeIssue || sourceReviewNeeded || serverReview || conflicts.length);
+  const hasAttention = Boolean(unitConflicts.length || recovery || nativeIssue || sourceReviewNeeded || serverReview || conflicts.length || variableReview);
   const nativeAttention = unitConflicts.length ? 'Unit review' : recovery ? 'Recovery needed' : nativeIssue ? 'Needs attention' : '';
 
   const subtitle = workspace
@@ -1290,7 +1325,7 @@ function App() {
       actions={<>
         <SyncStatus hasFigma={!!fileContext.id || !!bundle} hasSnapshot={!!bundle} connected={!!workspace && !!connection}
           offline={offline} busy={busy} changed={changed} forms={formPaths.length}
-          nativeAttention={nativeAttention} sourceAttention={!!(sourceReviewNeeded || sourceConnection || serverReview || conflicts.length)} />
+          nativeAttention={nativeAttention} sourceAttention={!!(sourceReviewNeeded || sourceConnection || serverReview || conflicts.length || variableReview)} />
         <IconButton size="small" label="Refresh Figma" title="Refresh Figma" loading={refreshing} disabled={busy} onClick={() => { setRefreshing(true); send({ type: 'inspect' }); }}>
           <RefreshCw aria-hidden="true" />
         </IconButton>
@@ -1359,7 +1394,13 @@ function App() {
         />
       )}
 
-      {view === 'changes' && (
+      {view === 'changes' && variableReview && <section className="plugin-section">
+        <VariableReconciliationView key={variableReview.id} review={variableReview} busy={busy}
+          apply={adoptions => { setBusy(true, 'apply-reconciliation'); mutateNative({ type: 'apply-reconciliation', id: variableReview.id, adoptions }); }}
+          cancel={() => { void cancelSourceConnection(); }}
+          refresh={() => { setBusy(true, 'refresh-reconciliation'); mutateNative({ type: 'refresh-reconciliation', id: variableReview.id }); }} />
+      </section>}
+      {view === 'changes' && !variableReview && (
         <ChangesView
           bundle={bundle}
           workspace={workspace}
@@ -1403,11 +1444,7 @@ function App() {
                 setBusy(false);
               });
           }}
-          onCancelSourceConnection={() => {
-            invalidateSync();
-            setConnection(undefined);
-            setMessage('Kept current source snapshot.');
-          }}
+          onCancelSourceConnection={() => { void cancelSourceConnection(); }}
           onReviewSourceUpdates={() => {
             if (!connection) return;
             const target = connection;
@@ -1492,7 +1529,7 @@ function App() {
               setMessage(cause instanceof Error ? cause.message : String(cause));
             }
           }}
-          onCancelPullReview={() => mutateNative({ type: 'cancel-pull' })}
+          onCancelPullReview={() => { void cancelSourceConnection(); }}
           onReviewUnfinishedEdits={() => {
             const first = forms.current[0];
             setView('tokens');
@@ -1521,7 +1558,7 @@ function App() {
           onFoundryOriginChange={setFoundryOrigin}
           busy={busy}
           activeAction={activeAction}
-          nativeBusy={!!nativeOperation.current}
+          nativeBusy={!!nativeOperation.current || !!variableReview || !!sourceConnection}
           recovery={recovery}
           unitConflictCount={unitConflicts.length}
           savedConcept={savedConcept}
@@ -1545,9 +1582,6 @@ function App() {
           onConnectionCodeChange={nextCode => {
             invalidateSync();
             setConnectionText(nextCode);
-            setSavedConnection('');
-            setConnection(undefined);
-            setWorkspace(undefined);
           }}
           onPullRemote={() => { void pullRemote(); }}
           onForgetConnection={() => {

@@ -107,7 +107,7 @@ export function ConnectionView({
                 disabled={nativeBusy || recovery || !!unitConflictCount || !connectionText}
                 onClick={onPullRemote}
               >
-                {connected ? 'Pull source changes' : savedConnection ? 'Reconnect' : 'Connect'}
+                {!connected && savedConnection ? 'Reconnect' : 'Connect'}
               </Button>
             </div>
             <Divider />

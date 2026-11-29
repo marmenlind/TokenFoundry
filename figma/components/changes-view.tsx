@@ -187,7 +187,7 @@ export function ChangesView({
         supporting={`Current snapshot: ${bundle?.name ?? 'Local'} (${bundle?.variables.length ?? 0} tokens). New project: ${sourceConnection.name} (${sourceConnection.count} tokens).`}
         actions={<>
           <Button loading={busy && activeAction === 'confirm-source'} disabled={busy} onClick={onConfirmSourceConnection}>Connect this source</Button>
-          <Button variant="text" onClick={onCancelSourceConnection}>Keep current source</Button>
+          <Button variant="text" disabled={busy} onClick={onCancelSourceConnection}>Cancel connection</Button>
         </>}
       />
     )}

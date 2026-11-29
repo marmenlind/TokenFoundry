@@ -39,6 +39,7 @@ Updated 2026-11-29. Replaces the previous lifecycle requirements and completion 
 ## Figma connections
 
 - /figma manages the current project's linked Figma files and synchronization. Remove its full-width Open another project action; project switching belongs to Home and File/Open.
+- Once files are linked, show their state and a secondary Connect another file action. Do not keep presenting the initial Connect Figma setup card as unfinished work.
 - Use Connect Figma as the entry action. Enable the required cloud copy within that flow, with ownership/access visible, rather than requiring users to create another workspace first.
 - Distinguish the persistent cloud project, persistent Figma file association and device authorization. Current authorization is stored in Figma client storage and expires after eight hours. Each user/device must authorize separately; sharing the file must not share credentials.
 - Expired or revoked authorization offers Reconnect and retains file tokens and project data. Closing the plugin pauses live synchronization and does not delete the connection's project or file contents.
@@ -50,6 +51,18 @@ Updated 2026-11-29. Replaces the previous lifecycle requirements and completion 
 - A project folder may already contain .git or have Git initialized later. Leave Git metadata untouched. Folder access does not imply a GitHub connection or remote publication.
 - State the current boundary accurately: Foundry reads/writes working-tree files and checks external file updates; it does not inspect local branches/remotes, stage, commit or execute shell Git. Local Git metadata support is not included in this change.
 - Verify disconnect with browser-only and additional cloud/Git destinations, reconnect, existing .git, and external checkout file changes. Exercise file behavior through browser handles; do not automate native pickers.
+
+## Existing Figma variable reconciliation
+
+- A Foundry project can connect to an existing Figma library/playground. The saved snapshot is not an inventory of everything currently in Figma: inspect actual local variables before import.
+- Suggest compatible same-name variables in the source collection and require explicit adoption review. Ambiguous matches require a selection. Unrelated collections may use the same names and remain untouched.
+- Reuse the chosen variable and collection IDs. Preserve node bindings, published keys, aliases and unrelated variables. Do not delete/recreate variables to bypass a collision.
+- Review differing values with Use Foundry value or Keep Figma value. Retained Figma values become reviewed edits against the incoming source and synchronize to that project after the connection is committed.
+- Recheck native identity, names, types, modes and values before applying. A stale review refreshes without writing. Interrupted application journals chosen IDs and values and resumes without creating duplicates.
+- Keep proposed authorization separate from the active connection. Persist new credentials and switch project context only after native application succeeds. Never submit edits from the previous source to the proposed project before reconciliation.
+- Cancel at either source confirmation or native mapping/value review revokes only the proposed device grant, clears pending native work, retains the previous active connection/credentials and leaves native data unchanged. Other devices and project drafts remain available. Failure to revoke is reported and can be retried; it is not announced as successful cancellation.
+- Variable type changes cannot be performed in place. The current source mapping supports one single-mode collection; do not present that implementation boundary as a Figma platform restriction. Multi-collection/mode migration and rebinding incompatible types are separate work.
+- Verify against the actual playground inventory and its variable IDs. Keep a representative UI/controller/Worker reproduction and focused data/state tests. Native execution and simulated controller verification must be reported separately.
 
 ## Git lifecycle
 

@@ -127,6 +127,16 @@ await test('manual pairing invites are created by Foundry, redeemed once by the 
     body: JSON.stringify({ document: 'doc-1', name: 'Concept file', grant: 'e'.repeat(64), secret: 'f'.repeat(64) }),
   }));
   assert.equal(replay.status, 410);
+  const otherGrant = 'e'.repeat(64), otherSecret = 'f'.repeat(64);
+  const additional = await store.fetch(new Request('https://workspace/documents', { method: 'POST', headers: { 'X-Foundry-Subject': session.subject },
+    body: JSON.stringify({ document: 'doc-1', name: 'Concept file', role: 'concept', id: otherGrant, secret: otherSecret }) }));
+  assert.equal(additional.status, 200);
+  const cancelled = await store.fetch(new Request('https://workspace/file/' + grantId, { method: 'POST', headers: { Authorization: 'Bearer ' + 'd'.repeat(64) }, body: JSON.stringify({ action: 'disconnect', grant: otherGrant }) }));
+  assert.equal(cancelled.status, 200);
+  assert.equal((await store.fetch(new Request('https://workspace/file/' + grantId, { headers: { Authorization: 'Bearer ' + 'd'.repeat(64) } }))).status, 410);
+  assert.equal((await store.fetch(new Request('https://workspace/file/' + otherGrant, { headers: { Authorization: 'Bearer ' + otherSecret } }))).status, 200);
+  const retained: unknown = await (await store.fetch(new Request('https://workspace/workspace', { headers: { 'X-Foundry-Subject': session.subject } }))).json();
+  assert(isRecord(retained) && isRecord(retained['draft'])); assert.deepEqual(retained['draft']['files'], baseFiles);
 });
 
 await test('anonymous sessions enforce workspace caps and alarm eviction expires stale anonymous drafts only', async () => {

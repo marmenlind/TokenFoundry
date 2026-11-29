@@ -319,6 +319,12 @@ export class SharedWorkspaceStore {
       if (!isIdentity(secret) || await digest(secret) !== grant.hash) fail(403, 'The Figma connection code is invalid.');
       document = grant.document;
       replica = grant.id;
+      if (request.method === 'POST' && isRecord(body) && body['action'] === 'disconnect') {
+        const grants = record.grants.filter(item => item.id !== grant.id);
+        const next = pruneReplicas(disconnectDocument(record.workspace, document), new Set(grants.filter(item => item.expires > Date.now()).map(item => item.id)));
+        await this.#commit({ ...record, workspace: next, grants });
+        return json({ disconnected: true });
+      }
       record = await this.#ready(record);
       const resuming = request.method === 'POST' && isRecord(body) && body['action'] === 'resume';
       if (resuming && record.workspace.documents.find(file => file.id === document)?.role === 'library') {

@@ -104,7 +104,7 @@ function fixture(initialCode = code) {
       message.type === 'save-token-forms' ? ['token-forms-saved', 'token-forms-error', 'error'] : message.type === 'restore-token-forms' ? ['saved-token-forms', 'token-forms-error', 'error'] :
       message.type === 'remember-connection' ? ['connection-saved', 'connection-storage-error', 'error'] : message.type === 'restore-connection' ? ['saved-connection', 'error'] :
         message.type === 'forget-connection' ? ['connection-forgotten', 'error'] :
-        message.type === 'proposal' ? ['proposal', 'error'] : message.type === 'cancel-pull' ? ['pull-cancelled'] : message.type === 'build-library' ? ['library-built', 'error'] : ['pulled', 'conflicts', 'error'];
+        message.type === 'proposal' ? ['proposal', 'error'] : message.type === 'cancel-pull' ? ['pull-cancelled'] : message.type === 'build-library' ? ['library-built', 'error'] : ['pulled', 'conflicts', 'variable-reconciliation', 'error'];
     const result = new Promise<Record<string, unknown>>((resolve, reject) => {
       const timer = setTimeout(() => { notifyMessage = undefined; reject(new Error('Controller did not complete ' + message.type)); }, 2000);
       notifyMessage = () => {
@@ -845,7 +845,13 @@ await test('pull adopts matching unmanaged single-mode playground variables and 
   const inkId = ink.id;
   const textId = text.id;
 
-  const result = await app.send({ type: 'pull', bundle });
+  const review = await app.send({ type: 'pull', bundle });
+  assert.equal(review['type'], 'variable-reconciliation');
+  assert.equal(existingCollection.getPluginData('foundry-collection'), '');
+  assert(isRecord(review['review']));
+  const result = await app.send({ type: 'apply-reconciliation', id: review['review']['id'], adoptions: [
+    { path: 'reference.color.ink', variable: inkId, keep: 'source' }, { path: 'system.color.text', variable: textId, keep: 'figma' },
+  ] });
   assert.equal(result['type'], 'pulled');
   assert.equal(app.collections.length, 1);
   assert.equal(existingCollection.getPluginData('foundry-collection'), '1');
@@ -856,6 +862,61 @@ await test('pull adopts matching unmanaged single-mode playground variables and 
   const first = conflictApp.nativeVariables.createVariableCollection('First');
   conflictApp.nativeVariables.createVariable('reference/color/ink', first, 'FLOAT');
   const refused = await conflictApp.send({ type: 'pull', bundle });
-  assert.equal(refused['type'], 'error');
-  assert.match(String(refused['message']), /already uses the source name/u);
+  assert.equal(refused['type'], 'variable-reconciliation');
+  assert(isRecord(refused['review']) && Array.isArray(refused['review']['rows']));
+  const blocked: unknown = refused['review']['rows'][0];
+  assert(isRecord(blocked) && Array.isArray(blocked['candidates']));
+  assert.equal(blocked['candidates'].length, 0);
+});
+
+await test('playground reconciliation adopts extra variables, preserves alias bindings and leaves unrelated collections unchanged', async () => {
+  const app = fixture(); await app.send({ type: 'pull', bundle: await snapshot(8) });
+  const collection = requireValue(app.collections[0], 'managed collection');
+  const button = app.nativeVariables.createVariable('component/button/container', collection, 'FLOAT');
+  button.setValueForMode('source', 7);
+  const unrelated = app.nativeVariables.createVariableCollection('Another library');
+  const sameName = app.nativeVariables.createVariable(button.name, unrelated, 'FLOAT'); sameName.setValueForMode('source', 99);
+  const consumer = app.nativeVariables.createVariable('consumer', unrelated, 'FLOAT');
+  consumer.setValueForMode('source', app.nativeVariables.createVariableAlias(button));
+  const incoming = await figmaBundle(openWorkspace('Project', [{ path: 'tokens.json', text: JSON.stringify({
+    space: { $type: 'dimension', $value: { value: 8, unit: 'px' } }, alias: { $type: 'dimension', $value: '{space}' },
+    component: { button: { container: { $type: 'number', $value: 12 } }, card: { padding: { $type: 'number', $value: '{component.button.container}' } } },
+  }) }]));
+  const ids = app.variables.map(variable => variable.id), writes = app.snapshotWrites.length;
+  const review = await app.send({ type: 'pull', bundle: incoming, workspace: 'c'.repeat(64) }); assert(isRecord(review['review']));
+  assert.equal(review['type'], 'variable-reconciliation'); assert.equal(app.snapshotWrites.length, writes);
+  await app.send({ type: 'cancel-pull' }); assert.equal(button.valuesByMode['source'], 7);
+  assert.equal(readStored(app.root, 'foundry-snapshot-head', isRecord)?.['workspace'], undefined);
+  assert.deepEqual(app.variables.map(variable => variable.id), ids);
+  const again = await app.send({ type: 'pull', bundle: incoming, workspace: 'c'.repeat(64) }); assert(isRecord(again['review']));
+  const applied = await app.send({ type: 'apply-reconciliation', id: again['review']['id'], adoptions: [{ path: 'component.button.container', variable: button.id, keep: 'figma' }] });
+  assert.equal(applied['type'], 'pulled'); assert.equal(app.variable('component.button.container').id, button.id);
+  assert.equal(readStored(app.root, 'foundry-snapshot-head', isRecord)?.['workspace'], 'c'.repeat(64));
+  assert.equal(button.valuesByMode['source'], 7); assert.equal(sameName.valuesByMode['source'], 99);
+  assert.deepEqual(consumer.valuesByMode['source'], { type: 'VARIABLE_ALIAS', id: button.id });
+  assert.deepEqual(app.variable('component.card.padding').valuesByMode['source'], { type: 'VARIABLE_ALIAS', id: button.id });
+  assert.equal(app.collections.length, 2);
+  const proposal = (await app.send({ type: 'proposal' }))['proposal']; assert(isTokenProposal(proposal));
+  assert.equal(proposal.changes[0]?.path, 'component.button.container');
+});
+
+await test('stale adoption reviews refresh before mutation and interrupted adoption resumes with the same variable IDs', async () => {
+  const app = fixture(); await app.send({ type: 'pull', bundle: await snapshot(8) });
+  const extra = app.nativeVariables.createVariable('extra', requireValue(app.collections[0], 'collection'), 'FLOAT');
+  extra.setValueForMode('source', 5);
+  const next = await figmaBundle(openWorkspace('Project', [{ path: 'tokens.json', text: JSON.stringify({
+    space: { $type: 'dimension', $value: { value: 8, unit: 'px' } }, alias: { $type: 'dimension', $value: '{space}' },
+    extra: { $type: 'number', $value: 7 }, created: { $type: 'number', $value: 17 },
+  }) }]));
+  const review = await app.send({ type: 'pull', bundle: next }); assert(isRecord(review['review']));
+  extra.setValueForMode('source', 6); const writes = app.snapshotWrites.length;
+  const refreshed = await app.send({ type: 'apply-reconciliation', id: review['review']['id'], adoptions: [{ path: 'extra', variable: extra.id, keep: 'source' }] });
+  assert.equal(refreshed['type'], 'variable-reconciliation'); assert(isRecord(refreshed['review']));
+  assert.equal(app.snapshotWrites.length, writes); assert.equal(extra.valuesByMode['source'], 6);
+  app.failValueAfter(0);
+  const interrupted = await app.send({ type: 'apply-reconciliation', id: refreshed['review']['id'], adoptions: [{ path: 'extra', variable: extra.id, keep: 'figma' }] });
+  assert.equal(interrupted['type'], 'error'); assert(app.root.getPluginData('foundry-operation-head'));
+  app.restart(); assert.equal((await app.send({ type: 'resume-pull' }))['type'], 'pulled');
+  assert.equal(app.variable('extra').id, extra.id); assert.equal(extra.valuesByMode['source'], 6);
+  assert.equal(app.variable('created').valuesByMode['source'], 17); assert.equal(app.variables.length, 4);
 });
