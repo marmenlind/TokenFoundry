@@ -190,7 +190,7 @@ test('an untracked Git source move preserves browser edits and its mapping survi
 test('live GitHub saves the project twice to one private test merge request through frontend and Worker', async ({ page }) => {
   test.skip(process.env['FOUNDRY_LIVE_GIT'] !== '1', 'Explicit opt-in for the private GitHub test repository.');
   test.setTimeout(90_000);
-  const repository = 'sojupie/foundry-test';
+  const repository = 'marmenlind/foundry-test';
   const transport = liveGitTransport(repository); await installGitWorker(page, transport);
   // Opaque source metadata exercises payload capacity without inflating the rendered token table.
   const additions = Array.from({ length: 198 }, (_, index) => ({ name: `extra${index}.tokens.json`, mimeType: 'application/json',
