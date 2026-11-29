@@ -128,7 +128,7 @@ export function GitHubProvider({ children }: { children: ReactNode }) {
 
 export function useGitHubSession(enabled = true) {
   return useQuery({ queryKey: sessionKey, queryFn: ({ signal }) => getSession(signal),
-    enabled, refetchOnWindowFocus: false, refetchOnReconnect: false, retry: false, staleTime: Infinity });
+    enabled, refetchOnWindowFocus: false, refetchOnReconnect: false, refetchOnMount: false, retry: false, staleTime: Infinity });
 }
 
 export function OpenGitHub(props: WorkspaceConnectorProps) {
@@ -144,7 +144,7 @@ function GitHubConnector({ disabled, connect, canReplace, attach, paths, connect
   const [checkingSignIn, setCheckingSignIn] = useState(false);
   const signIn = useRef<Window | null>(null);
   const [opener, setOpener] = useState<HTMLButtonElement | null>(null);
-  const { data: session, isPending, error: sessionError } = useGitHubSession();
+  const { data: session, isPending, isFetching, error: sessionError, refetch } = useGitHubSession();
   const { mutate: connectRepository, reset: resetConnection, isPending: busy, error } = useMutation({
     mutationFn: async (target: { repository: string; root: string; initialize?: boolean }) => {
       if (target.initialize) {
@@ -211,7 +211,7 @@ function GitHubConnector({ disabled, connect, canReplace, attach, paths, connect
       <form className="grid gap-space200" onSubmit={(event) => { event.preventDefault(); openRepository(); }}>
         {isPending && <div className="workspace-loading-center"><Loading label="Checking GitHub session" /></div>}
         <Notification message={sessionError ? errorMessage(sessionError) : ''} />
-        {!sessionError && session?.state === 'signed-out' && <ButtonLink variant="outlined" className="justify-self-start" href="/git/sign-in" target="_blank" rel="noreferrer" onClick={(event) => {
+        {!connected && !isPending && <ButtonLink variant="outlined" className="justify-self-start" href="/git/sign-in" target="_blank" rel="noreferrer" onClick={(event) => {
             const popup = window.open('/git/sign-in', 'token-foundry-sign-in', 'popup,width=620,height=720');
             if (popup) {
               event.preventDefault();
@@ -220,6 +220,8 @@ function GitHubConnector({ disabled, connect, canReplace, attach, paths, connect
               setCheckingSignIn(true);
             }
           }}>{checkingSignIn ? 'Continue in GitHub' : 'Sign in to GitHub'}</ButtonLink>}
+        {sessionError && <Button variant="text" className="justify-self-start" loading={isFetching} disabled={isFetching} onClick={() => { void refetch(); }}>Retry</Button>}
+        {session?.state === 'forbidden' && <Notification message={unavailable ?? ''} />}
         {connected && (repositories.length ? <>
           <p className="copy-small tone-supporting">{empty ? 'This repository is empty. Initialize its default branch with an empty .gitkeep file, then review the project files for a merge request.' : destination ? 'Review the current project against this destination before saving.' : 'Open the project files in this repository.'}</p>
           <Select id="git-repository" label="Repository" value={repository} onChange={(event) => { setPreferredRepository(event.target.value); setEmpty(false); }} disabled={busy}>

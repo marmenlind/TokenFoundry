@@ -173,7 +173,13 @@ test('Git saves update one request and republish after merge without losing loca
   const initial = new Map(requireValue(git.commits.get(requireValue(git.refs.get('main'), 'main')), 'initial files'));
   initial.set('base.tokens.json', original); git.advance('main', initial);
   await installGitWorker(page, async (input, options) => { await pause; return git.transport(input, options); });
+  let sessionUnavailable = true;
+  await page.route('**/git/session', route => sessionUnavailable ? route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ message: 'Route not found.' }) }) : route.fallback());
   await page.goto('/'); await openProject(page, 'github');
+  const opening = page.getByRole('dialog', { name: 'Open GitHub repository', exact: true });
+  await expect(opening.getByRole('link', { name: 'Sign in to GitHub', exact: true })).toHaveAttribute('href', '/git/sign-in');
+  sessionUnavailable = false;
+  await opening.getByRole('button', { name: 'Retry', exact: true }).click();
   await page.getByRole('button', { name: 'Open repository', exact: true }).click();
   async function publish(update: boolean) {
     await page.getByRole('banner').getByRole('button', { name: 'Review changes', exact: true }).click();
