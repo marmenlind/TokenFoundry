@@ -2240,7 +2240,9 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
         </div>
       </div>
     </main>}
-    {view === 'figma' && !loadingLinked && <FigmaWorkspace key={'figma:' + workspaceId} shared={shared} disabled={menuDisabled} ensureShared={ensureShared} changes={() => setView('changes')} downloadSnapshot={async () => {
+    {view === 'figma' && !loadingLinked && <FigmaWorkspace key={'figma:' + workspaceId} shared={shared} disabled={menuDisabled} ensureShared={ensureShared}
+      changes={document => { setIncomingReview(document ? shared.view?.incoming.find(item => item.document === document)?.id ?? '' : ''); setView('changes'); }}
+      removed={document => { setIncomingDrafts(entries => entries.filter(entry => entry.workspace !== shared.view?.id || entry.document !== document)); if (shared.view?.incoming.some(item => item.document === document && item.id === incomingReview)) setIncomingReview(''); }} downloadSnapshot={async () => {
       setBusy(true);
       try {
         await nextFrame();

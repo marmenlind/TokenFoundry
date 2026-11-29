@@ -1575,7 +1575,7 @@ function App() {
             const cleanOrigin = cleanFoundryOrigin();
             send({
               type: 'open-foundry',
-              connection: `${cleanOrigin}/#pair=${pair.id}&secret=${pair.secret}&document=${encodeURIComponent(fileContext.id)}&name=${encodeURIComponent(fileContext.name)}`,
+              connection: `${cleanOrigin}/#pair=${pair.id}&secret=${pair.secret}&document=${encodeURIComponent(fileContext.id)}&name=${encodeURIComponent(fileContext.name)}&role=${workspace?.role ?? (savedConcept ? 'concept' : 'library')}`,
             });
           }}
           onCancelPairing={invalidateSync}

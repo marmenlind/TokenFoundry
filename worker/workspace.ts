@@ -1,11 +1,11 @@
 import { isRecord, isUnknownArray } from '../lib/json.ts';
 import { isPullChoice } from '../integrations/figma/merge.ts';
-import { isTokenProposal } from '../integrations/figma/contract.ts';
+import { isTokenProposal, sameSourceValue } from '../integrations/figma/contract.ts';
 import { acknowledgeSource, createWorkspace, disconnectDocument, inspectIncoming, isIdentity, isSharedWorkspace, isWorkspaceInput, offerWorkspace, pairDocument, receiveChanges, renameWorkspace, saveReviewDrafts, saveWorkspace, workspaceView } from '../integrations/workspace/model.ts';
 import { isConflictDraft } from '../integrations/figma/recovery.ts';
 import { SourceSnapshotUnavailable } from '../integrations/workspace/model.ts';
 import { beginRepositorySave, cancelRepositorySave, finishRepositorySave, startRepositorySave } from '../integrations/workspace/model.ts';
-import { pruneReplicas, registerReplica, resumeReplica } from '../integrations/workspace/model.ts';
+import { fileLinkState, pruneInactiveDocuments, pruneReplicas, registerReplica, removeDocument, resumeReplica } from '../integrations/workspace/model.ts';
 import { baseChanged, isProposal, proposalUnavailable } from '../integrations/github/contract.ts';
 import { GitHub } from './github.ts';
 import type { CloudAccess, RepositorySaveResult, SharedWorkspace } from '../integrations/workspace/model.ts';
@@ -25,7 +25,7 @@ export interface WorkspaceStorage {
 interface State { storage: WorkspaceStorage; blockConcurrencyWhile<T>(callback: () => Promise<T>): Promise<T> }
 export interface WorkspaceNamespace { idFromName(name: string): unknown; get(id: unknown): { fetch(request: Request): Promise<Response> } }
 interface Grant { id: string; document: string; hash: string; expires: number; created?: number }
-interface WorkspaceInvite { id: string; hash: string; role: 'library' | 'concept'; expires: number }
+interface WorkspaceInvite { id: string; hash: string; role: 'library' | 'concept'; expires: number; document?: string }
 interface Record { owner: string; workspace: SharedWorkspace; grants: Grant[]; invites?: WorkspaceInvite[] }
 export const anonymousWorkspaceTtlMs = 30 * 24 * 60 * 60 * 1000;
 const maxWorkspacePayloadBytes = maximumProjectPayloadBytes;
@@ -71,7 +71,7 @@ function privateView(record: Record) {
 const isStored = (value: unknown): value is Record => isRecord(value) && typeof value['owner'] === 'string' && isSharedWorkspace(value['workspace']) &&
   isUnknownArray(value['grants']) && value['grants'].every(grant => isRecord(grant) && isIdentity(grant['id']) && typeof grant['document'] === 'string' && isIdentity(grant['hash']) && typeof grant['expires'] === 'number' &&
     (grant['created'] === undefined || typeof grant['created'] === 'number')) &&
-  (value['invites'] === undefined || isUnknownArray(value['invites']) && value['invites'].every(invite => isRecord(invite) && isIdentity(invite['id']) && isIdentity(invite['hash']) && ['library', 'concept'].includes(String(invite['role'])) && typeof invite['expires'] === 'number'));
+  (value['invites'] === undefined || isUnknownArray(value['invites']) && value['invites'].every(invite => isRecord(invite) && isIdentity(invite['id']) && isIdentity(invite['hash']) && ['library', 'concept'].includes(String(invite['role'])) && typeof invite['expires'] === 'number' && (invite['document'] === undefined || typeof invite['document'] === 'string')));
 function reviewReplica(state: SharedWorkspace, document: string, requested: unknown): string | undefined {
   if (requested !== undefined && requested !== null) {
     if (!isIdentity(requested) || !state.replicas?.some(item => item.id === requested && item.document === document)) fail(400, 'Choose a connection belonging to this Figma file.');
@@ -161,8 +161,9 @@ export class SharedWorkspaceStore {
     const active = record.grants.filter(grant => grant.expires > Date.now());
     for (const grant of active) next = registerReplica(next, grant.document, grant.id, true);
     next = pruneReplicas(next, new Set(active.map(grant => grant.id)));
-    if (next === record.workspace) return record;
-    const migrated = { ...record, workspace: next }; await this.#commit(migrated); return migrated;
+    next = pruneInactiveDocuments(next, new Set(active.map(grant => grant.document)));
+    if (next === record.workspace && active.length === record.grants.length) return record;
+    const migrated = { ...record, workspace: next, grants: active }; await this.#commit(migrated); return migrated;
   }
   async #commit(record: Record, previousOwner?: string) {
     await writeWorkspaceRecord(this.state.storage, record);
@@ -320,8 +321,9 @@ export class SharedWorkspaceStore {
       document = grant.document;
       replica = grant.id;
       if (request.method === 'POST' && isRecord(body) && body['action'] === 'disconnect') {
-        const grants = record.grants.filter(item => item.id !== grant.id);
-        const next = pruneReplicas(disconnectDocument(record.workspace, document), new Set(grants.filter(item => item.expires > Date.now()).map(item => item.id)));
+        const grants = record.grants.filter(item => item.id !== grant.id && item.expires > Date.now());
+        const active = grants.filter(item => item.expires > Date.now());
+        const next = pruneInactiveDocuments(pruneReplicas(disconnectDocument(record.workspace, document), new Set(active.map(item => item.id))), new Set(active.map(item => item.document)));
         await this.#commit({ ...record, workspace: next, grants });
         return json({ disconnected: true });
       }
@@ -360,6 +362,7 @@ export class SharedWorkspaceStore {
       if (!isRecord(body) || typeof body['document'] !== 'string' || !body['document'] || body['document'].length > 200 ||
         typeof body['name'] !== 'string' || !body['name'].trim() || body['name'].trim().length > 200 ||
         !isIdentity(body['grant']) || !isIdentity(body['secret'])) fail(400, 'The Figma file connection is incomplete.');
+      if (invite.document && invite.document !== body['document']) fail(403, 'This code reconnects another Figma file. Open that file or create a new pairing code.');
       const active = record.grants.filter(item => item.expires > now);
       if (active.length >= 64) fail(409, 'This workspace reached its configured 64-device connection limit. Revoke an unused connection before pairing another device.');
       record = await this.#ready(record);
@@ -381,12 +384,14 @@ export class SharedWorkspaceStore {
     const previous = record.workspace;
     if (!document && url.pathname === '/invites' && request.method === 'POST') {
       if (!isRecord(body) || !isIdentity(body['id']) || !isIdentity(body['secret']) || !['library', 'concept'].includes(String(body['role']))) fail(400, 'The pairing invite is incomplete.');
+      const target = body['document'];
+      if (target !== undefined && (typeof target !== 'string' || !previous.documents.some(file => file.id === target && file.role === body['role']))) fail(400, 'Choose a linked Figma file to reconnect.');
       const now = Date.now();
       const activeInvites = (record.invites ?? []).filter(item => item.expires > now);
       if (activeInvites.some(item => item.id === body['id'])) fail(409, 'This pairing code already exists.');
       if (activeInvites.length >= 32) fail(409, 'Too many active pairing codes exist for this workspace.');
       const expires = now + 10 * 60 * 1000;
-      const invites: WorkspaceInvite[] = [...activeInvites, { id: body['id'], hash: await digest(body['secret']), role: body['role'] === 'library' ? 'library' : 'concept', expires }];
+      const invites: WorkspaceInvite[] = [...activeInvites, { id: body['id'], hash: await digest(body['secret']), role: body['role'] === 'library' ? 'library' : 'concept', expires, ...(typeof target === 'string' ? { document: target } : {}) }];
       await save({ ...record, workspace: previous, invites });
       return json({ expires });
     }
@@ -461,10 +466,18 @@ export class SharedWorkspaceStore {
       const grant = body['grant'];
       if (grant !== undefined && (!isIdentity(grant) || !record.grants.some(item => item.id === grant && item.document === body['document']))) fail(400, 'Choose a device connection belonging to this file.');
       const grants = record.grants.filter(item => item.document !== body['document'] || grant !== undefined && item.id !== grant);
-      const next = pruneReplicas(disconnectDocument(previous, body['document']), new Set(grants.filter(item => item.expires > Date.now()).map(item => item.id)));
-      const disconnected = { ...record, workspace: next, grants };
+      const active = grants.filter(item => item.expires > Date.now());
+      const next = pruneInactiveDocuments(pruneReplicas(previous.documents.some(file => file.id === body['document']) ? disconnectDocument(previous, body['document']) : previous, new Set(active.map(item => item.id))), new Set(active.map(item => item.document)));
+      const disconnected = { ...record, workspace: next, grants, invites: (record.invites ?? []).filter(invite => grant !== undefined || invite.document !== body['document']) };
       await save(disconnected);
       return json(privateView(disconnected));
+    }
+    if (!document && url.pathname === '/unlink' && request.method === 'POST') {
+      if (!isRecord(body) || typeof body['document'] !== 'string' || !isRecord(body['before'])) fail(400, 'Choose a Figma file link to remove.');
+      if (!sameSourceValue(body['before'], fileLinkState(privateView(record), body['document']))) fail(409, 'The file links or pending edits changed. Review them again before removing the link.');
+      const removed = { ...record, workspace: removeDocument(previous, body['document']), grants: record.grants.filter(grant => grant.document !== body['document']),
+        invites: (record.invites ?? []).filter(invite => invite.document !== body['document']) };
+      await save(removed); return json(privateView(removed));
     }
     if (request.method === 'POST' && (document || url.pathname === '/resolve')) {
       const proposal = isTokenProposal(body) ? body : isRecord(body) && isTokenProposal(body['proposal']) ? body['proposal'] : undefined;
@@ -473,6 +486,7 @@ export class SharedWorkspaceStore {
       if (!proposal || !id) fail(400, 'The Figma changes are incomplete.');
       const result = await receiveChanges(previous, id, proposal, choices, isRecord(body) && typeof body['revision'] === 'string' ? body['revision'] : undefined,
         replica ?? reviewReplica(previous, id, isRecord(body) ? body['replica'] : undefined));
+      result.state = pruneInactiveDocuments(result.state, new Set(record.grants.filter(grant => grant.expires > Date.now()).map(grant => grant.document)));
       if (result.state !== previous || record.owner !== previousOwner) await save({ ...record, workspace: result.state });
       if (!document) return json({ ...result, state: undefined, workspace: privateView({ ...record, workspace: result.state }) });
       return json({ accepted: result.accepted, ...result.bundle, ...(result.acknowledgement ? { acknowledgement: result.acknowledgement } : {}),

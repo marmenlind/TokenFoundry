@@ -56,6 +56,12 @@ export interface WorkspaceView {
   repositorySave?: RepositorySave;
 }
 export interface SharedRecovery { id: string; origin: string; accepted: SourceSnapshot; checkpoint?: SourceSnapshot; repository?: RepositoryPin }
+export function fileLinkState(view: WorkspaceView, document: string) {
+  const file = view.documents.find(item => item.id === document);
+  return { file: file ? { id: file.id, name: file.name, role: file.role } : null,
+    connections: (file?.connections ?? []).map(connection => connection.id).toSorted(),
+    incoming: view.incoming.filter(item => item.document === document).toSorted((a, b) => a.id.localeCompare(b.id)) };
+}
 export class SourceSnapshotUnavailable extends Error {}
 export const isIdentity = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
 export const isRepositoryPin = (value: unknown): value is RepositoryPin => isRecord(value) && typeof value['repository'] === 'string' && repositoryName.test(value['repository']) &&
@@ -225,9 +231,19 @@ export function pairDocument(state: SharedWorkspace, file: Pick<LinkedDocument, 
   return advance({ ...state, documents: [...state.documents, { ...file, baseline: state.draft, offered: state.draft }] }, 'paired', file.id);
 }
 export function disconnectDocument(state: SharedWorkspace, id: string): SharedWorkspace {
-  // Keep both the durable document identity and its draft; access grants are revoked by the transport.
+  // The transport revokes grants and then prunes links without pending work.
   if (!state.documents.some(item => item.id === id)) throw new Error('This Figma file is not linked to the workspace.');
   return advance(state, 'disconnected', id);
+}
+export function removeDocument(state: SharedWorkspace, id: string): SharedWorkspace {
+  if (!state.documents.some(file => file.id === id)) return state;
+  return advance({ ...state, documents: state.documents.filter(file => file.id !== id),
+    replicas: (state.replicas ?? []).filter(replica => replica.document !== id), incoming: state.incoming.filter(item => item.document !== id) }, 'disconnected', id);
+}
+export function pruneInactiveDocuments(state: SharedWorkspace, active: ReadonlySet<string>): SharedWorkspace {
+  const removed = new Set(state.documents.filter(file => !active.has(file.id) && !state.incoming.some(item => item.document === file.id)).map(file => file.id));
+  return !removed.size ? state : advance({ ...state, documents: state.documents.filter(file => !removed.has(file.id)),
+    replicas: (state.replicas ?? []).filter(replica => !removed.has(replica.document)) }, 'disconnected');
 }
 function cursorFor(state: SharedWorkspace, document: string, replica?: string): SourceCursor {
   const cursor = replica ? state.replicas?.find(item => item.id === replica && item.document === document) : state.documents.find(item => item.id === document);

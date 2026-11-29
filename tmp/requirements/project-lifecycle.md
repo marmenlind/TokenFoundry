@@ -42,7 +42,8 @@ Updated 2026-11-29. Replaces the previous lifecycle requirements and completion 
 - Once files are linked, show their state and a secondary Connect another file action. Do not keep presenting the initial Connect Figma setup card as unfinished work.
 - Use Connect Figma as the entry action. Enable the required cloud copy within that flow, with ownership/access visible, rather than requiring users to create another workspace first.
 - Distinguish the persistent cloud project, persistent Figma file association and device authorization. Current authorization is stored in Figma client storage and expires after eight hours. Each user/device must authorize separately; sharing the file must not share credentials.
-- Expired or revoked authorization offers Reconnect and retains file tokens and project data. Closing the plugin pauses live synchronization and does not delete the connection's project or file contents.
+- Revoking/expiring the last authorized device removes the file link when no submitted edits remain. Retain inactive links with pending edits and show Review changes, Reconnect and Remove link. Review opens that file's pending edits. Removing a link requires a modal confirming any discarded pending edits, clears its review input, revokes devices and cancels file-specific pairing codes. Preserve the Figma file, variables/bindings and saved project tokens. Closing the plugin pauses synchronization while its device authorization is valid.
+- Reconnect from a retained link issues a pairing code scoped to that exact file and role. Wrong-file redemption must fail without consuming the code. Plugin-initiated reconnection carries its saved role as an editable approval default when a clean link was removed. Discard consumed codes from the page after successful reconnection or revocation.
 - Preserve offline snapshot import/export as an independent workflow. A snapshot is a transfer copy, not evidence of a live connection.
 
 ## Folder connections

@@ -33,6 +33,7 @@ import { readPairing } from '../integrations/workspace/pairing.ts';
 import { conflictInputKind, isConflictDraft } from '../integrations/figma/recovery.ts';
 import type { ConflictDraft } from '../integrations/figma/recovery.ts';
 import type { WorkspaceView } from '../integrations/workspace/model.ts';
+import { fileLinkState, isWorkspaceView } from '../integrations/workspace/model.ts';
 import { describeTokenValue } from './token-value.tsx';
 import { sameIncomingReview } from './lib/figma-review.ts';
 import type { IncomingReviewRecovery, PreparedIncomingInput } from './lib/figma-review.ts';
@@ -47,8 +48,8 @@ interface IncomingRecoveryProps {
 type Shared = ReturnType<typeof useSharedWorkspace>;
 export type WorkspaceSaveMode = 'pull-request' | 'pull-request-update' | 'folder' | 'patch';
 
-function fileStatus(file: WorkspaceView['documents'][number], revision: string) {
-  if (!file.expires || file.expires <= Date.now()) return 'File linked · reconnect a device to sync';
+function fileStatus(file: WorkspaceView['documents'][number], revision: string, pending: boolean) {
+  if (!file.expires || file.expires <= Date.now()) return pending ? 'Disconnected · edits need review' : 'Disconnected';
   const connections = file.connections;
   if (!connections?.length) return file.acknowledged && file.baseline === revision ? 'Up to date' : 'Waiting for device sync';
   const current = connections.filter(item => item.acknowledged && item.baseline === revision).length;
@@ -152,23 +153,28 @@ export function WorkspaceStatus({ shared, start, disabled }: {
   </ProjectConnection>;
 }
 
-export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downloadSnapshot }: {
+export function FigmaWorkspace({ shared, ensureShared, disabled, changes, removed, downloadSnapshot }: {
   shared: Shared;
   ensureShared: () => Promise<WorkspaceView>;
   disabled: boolean;
-  changes: () => void;
+  changes: (document?: string) => void;
+  removed: (document: string) => void;
   downloadSnapshot: () => Promise<void>;
 }) {
   const lifetime = useRef({ active: true });
-  const [role, setRole] = useState('library');
+  const [role, setRole] = useState<string>(() => readPairing(window.location.hash)?.role ?? 'library');
   const [code, setCode] = useState('');
   const [copied, setCopied] = useState(false);
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
   const [connecting, setConnecting] = useState(false);
-  const [action, setAction] = useState<'approve' | 'invite' | 'snapshot' | 'revoke'>();
+  const [reconnecting, setReconnecting] = useState<string>();
+  const [removing, setRemoving] = useState<{ id: string; name: string; before: ReturnType<typeof fileLinkState>; pending: number }>();
+  const [action, setAction] = useState<'approve' | 'invite' | 'snapshot' | 'revoke' | 'remove'>();
   const [pairing, setPairing] = useState(() => readPairing(window.location.hash));
   const [approved, setApproved] = useState(false);
+  const reconnectedUntil = shared.view?.documents.find(file => file.id === reconnecting)?.expires;
+  if (reconnecting && reconnectedUntil) { setReconnecting(undefined); setCode(''); setCopied(false); }
 
   useEffect(() => {
     lifetime.current = { active: true };
@@ -198,7 +204,8 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
       setProblem('');
       setCode('');
       setCopied(false);
-      setPairing(readPairing(window.location.hash));
+      const request = readPairing(window.location.hash);
+      setPairing(request); setRole(request?.role ?? 'library'); setReconnecting(undefined);
       setApproved(false);
     };
     window.addEventListener('hashchange', update);
@@ -227,7 +234,7 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
     }
   }
 
-  async function createInvite() {
+  async function createInvite(file?: WorkspaceView['documents'][number]) {
     const operation = lifetime.current;
     const active = () => operation === lifetime.current && operation.active;
     setAction('invite');
@@ -235,9 +242,11 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
     setProblem('');
     setCode('');
     setCopied(false);
+    setReconnecting(file?.id);
+    if (file) setConnecting(false);
     try {
       const target = shared.view ?? await ensureShared();
-      const result = await workspaceRequest(`/${target.id}/invites`, 'POST', { role });
+      const result = await workspaceRequest(`/${target.id}/invites`, 'POST', { role: file?.role ?? role, ...(file ? { document: file.id } : {}) });
       if (!active()) return;
       if (typeof result['code'] !== 'string') throw new Error('The pairing code could not be created.');
       setCode(result['code']);
@@ -257,7 +266,7 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
     setProblem('');
     try {
       await workspaceRequest(`/${shared.view.id}/revoke`, 'POST', { document: documentId, ...(grant ? { grant } : {}) });
-      if (active()) await shared.sync();
+      if (active()) { setCode(''); setReconnecting(undefined); setCopied(false); await shared.sync(); }
     } catch (error) {
       if (active()) setProblem(errorMessage(error));
     } finally {
@@ -265,7 +274,48 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
     }
   }
 
+  async function confirmRemoval(document: string) {
+    if (!shared.view) return;
+    const operation = lifetime.current;
+    setBusy(true); setProblem('');
+    try {
+      const fresh = await workspaceRequest(`/${shared.view.id}`);
+      if (operation !== lifetime.current || !operation.active) return;
+      if (!isWorkspaceView(fresh)) throw new Error('The file links could not be checked. Try again.');
+      const file = fresh.documents.find(item => item.id === document);
+      if (!file) { await shared.sync(); return; }
+      setRemoving({ id: file.id, name: file.name, before: fileLinkState(fresh, document), pending: fresh.incoming.filter(item => item.document === document).reduce((count, item) => count + item.proposal.changes.length, 0) });
+    } catch (error) {
+      if (operation === lifetime.current && operation.active) setProblem(errorMessage(error));
+    } finally { if (operation === lifetime.current && operation.active) setBusy(false); }
+  }
+
+  async function removeLink() {
+    if (!shared.view || !removing) return;
+    const operation = lifetime.current;
+    setAction('remove'); setBusy(true); setProblem('');
+    try {
+      await workspaceRequest(`/${shared.view.id}/unlink`, 'POST', { document: removing.id, before: removing.before });
+      if (operation !== lifetime.current || !operation.active) return;
+      removed(removing.id);
+      setRemoving(undefined); setReconnecting(undefined); setCode('');
+      await shared.sync();
+    } catch (error) {
+      if (operation === lifetime.current && operation.active) setProblem(errorMessage(error));
+    } finally {
+      if (operation === lifetime.current && operation.active) { setBusy(false); setAction(undefined); }
+    }
+  }
+
   const hasLinkedFiles = !!shared.view?.documents.length;
+  const pairingCode = code && <div className="grid gap-space100 margin-top-space100">
+    <TextArea label="One-time pairing code" value={code} readOnly rows={3}
+      supporting={reconnecting ? 'In this Figma file, open TokenFoundry → Project → Connect with a code and paste this code. Expires in 10 minutes.' : 'Paste into the plugin under Project → Connect with a code. Expires in 10 minutes.'} />
+    <div><Button type="button" variant="text" size="small" onClick={() => {
+      void navigator.clipboard.writeText(code).then(() => setCopied(true), () => setProblem('Select and copy the pairing code.'));
+    }}>{copied ? 'Copied pairing code' : 'Copy pairing code'}</Button>
+    {reconnecting && <Button variant="text" size="small" onClick={() => { setCode(''); setReconnecting(undefined); }}>Close</Button>}</div>
+  </div>;
   const connectionForm = (
             <form className="margin-top-space150 grid gap-space150" onSubmit={event => { event.preventDefault(); void createInvite(); }}>
               <Select id="figma-file-role" label="File role" value={role} onChange={event => setRole(event.target.value)}>
@@ -275,32 +325,7 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
               <div>
                 <Button type="submit" loading={busy && action === 'invite'} disabled={!shared.hosted || busy || disabled}>{hasLinkedFiles ? 'Create pairing code' : 'Connect Figma'}</Button>
               </div>
-              {code && (
-                <div className="grid gap-space100">
-                  <TextArea
-                    label="One-time pairing code"
-                    value={code}
-                    readOnly
-                    rows={3}
-                    supporting="Paste into the plugin under Project → Connect with a code. Expires in 10 minutes."
-                  />
-                  <div>
-                    <Button
-                      type="button"
-                      variant="text"
-                      size="small"
-                      onClick={() => {
-                        void navigator.clipboard.writeText(code).then(
-                          () => setCopied(true),
-                          () => setProblem('Select and copy the pairing code.'),
-                        );
-                      }}
-                    >
-                      {copied ? 'Copied pairing code' : 'Copy pairing code'}
-                    </Button>
-                  </div>
-                </div>
-              )}
+              {!reconnecting && pairingCode}
             </form>
   );
 
@@ -350,10 +375,10 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
           headline="Linked files"
           headlineAs="h3"
           actions={<>
-            <Button variant="text" size="small" onClick={changes}>
+            <Button variant="text" size="small" onClick={() => changes()}>
               Review changes{shared.view.incoming.length ? ` (${shared.view.incoming.length})` : ''}
             </Button>
-            {hasLinkedFiles && <Button variant="text" size="small" disabled={busy} onClick={() => { setConnecting(value => !value); setCode(''); setCopied(false); }}>
+            {hasLinkedFiles && <Button variant="text" size="small" disabled={busy} onClick={() => { setConnecting(value => !value); setReconnecting(undefined); setCode(''); setCopied(false); }}>
               {connecting ? 'Close connection form' : 'Connect another file'}
             </Button>}
           </>}
@@ -364,18 +389,22 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
           {!!shared.view.documents.length && (
             <div className="grid gap-space150">
               {shared.view.documents.map(file => (
-                <div key={file.id} className="grid gap-space100">
+                <section key={file.id} aria-label={file.name} className="grid gap-space100">
                   <div className="flex flex-wrap items-center justify-between gap-space100">
                     <div>
                       <p className="copy-emphasis">{file.name}</p>
                       <p className="copy-small tone-supporting">
-                        {file.role === 'library' ? 'Library · edits shared tokens' : 'Concept · uses shared tokens'} · {fileStatus(file, shared.view?.draft.revision ?? '')}
+                        {file.role === 'library' ? 'Library · edits shared tokens' : 'Concept · uses shared tokens'} · {fileStatus(file, shared.view?.draft.revision ?? '', !!shared.view?.incoming.some(item => item.document === file.id))}
                       </p>
                     </div>
-                    <Button variant="text" size="small" disabled={busy || !file.expires} onClick={() => { void revoke(file.id); }}>
-                      Revoke all device access
-                    </Button>
+                    <div className="flex flex-wrap gap-space100">
+                      {shared.view?.incoming.some(item => item.document === file.id) && <Button variant="text" size="small" disabled={busy} onClick={() => changes(file.id)}>Review changes</Button>}
+                      {file.expires ? <Button variant="text" size="small" disabled={busy} onClick={() => { void revoke(file.id); }}>Revoke all device access</Button>
+                        : <Button variant="outlined" size="small" loading={busy && action === 'invite' && reconnecting === file.id} disabled={busy || disabled} onClick={() => { void createInvite(file); }}>Reconnect</Button>}
+                      <Button variant="text" size="small" disabled={busy || disabled} onClick={() => { void confirmRemoval(file.id); }}>Remove link</Button>
+                    </div>
                   </div>
+                  {reconnecting === file.id && !file.expires && pairingCode}
                   {!!file.connections?.length && (
                     <Disclosure compact label={`Manage connections (${file.connections.length})`}>
                       <List>
@@ -397,7 +426,7 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
                       </List>
                     </Disclosure>
                   )}
-                </div>
+                </section>
               ))}
             </div>
           )}
@@ -414,7 +443,7 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
           supporting={shared.hosted ? 'Open TokenFoundry in Figma and choose Connect, or create a code below. Connecting enables cloud sync for this project.' : 'Live sync requires the hosted editor. Offline snapshots remain available.'}
         >
           {connectionForm}
-          <p className="copy-small tone-supporting">Device access lasts eight hours. File links and project data remain after it expires.</p>
+          <p className="copy-small tone-supporting">Device access lasts eight hours. Reconnect in the plugin to resume syncing. Pending edits remain available for review.</p>
           {!shared.view && <p className="copy-small tone-supporting">Cloud copies use your account when signed in. Anonymous copies use this browser's sign-in and expire after 30 days without activity.</p>}
         </Card>}
 
@@ -447,6 +476,13 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
         }
       />
       </div>
+      <ActionDialog open={!!removing} title="Remove Figma file link?" busy={busy} onOpenChange={open => { if (!open && !busy) setRemoving(undefined); }}>
+        <p className="copy-body">{removing?.name}</p>
+        {!!removing?.pending && <p className="copy-body">{removing.pending} pending token {removing.pending === 1 ? 'edit' : 'edits'} will be discarded.</p>}
+        <p className="copy-body">Device access for this file will be revoked. The Figma file and tokens saved in this project will stay unchanged.</p>
+        <div className="flex justify-end gap-space100"><Button variant="text" data-initial-focus disabled={busy} onClick={() => setRemoving(undefined)}>Cancel</Button>
+          <Button color="error" loading={busy && action === 'remove'} disabled={busy} onClick={() => { void removeLink(); }}>Remove link</Button></div>
+      </ActionDialog>
     </div>
   </main>;
 }
