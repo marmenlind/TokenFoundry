@@ -1,5 +1,7 @@
 # Background GitHub updates
 
+Repository update checks are explicit through Check for updates. Opening or resuming a project, returning focus and network reconnection must not trigger a GitHub update check. Initial account loading and explicit authentication changes remain; account queries do not refresh on focus, reconnection or component remount. Opening a repository and saving still read the checkpoints needed for those requested operations.
+
 GitHub update checks must leave project navigation and editing usable. Only the check action shows its own loading state. Publishing retains its existing write safeguards.
 
 Apply a fetched checkpoint against the current draft, including edits committed during the request. If a form or reconciliation is open, wait until it finishes before applying the checkpoint. Preserve existing three-way conflict and source-rename review.

@@ -1687,18 +1687,6 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     const timer = setTimeout(() => applyRepositoryUpdate(), 0);
     return () => clearTimeout(timer);
   }, [repositoryUpdate, repositoryApplyBlocked, saveTarget]);
-  const checkGitOnOpen = useEffectEvent(async () => {
-    await nextFrame();
-    // Attaching a destination already read its checkpoint. Keep its first review immutable.
-    if (saveTarget?.kind === 'pull-request' && !saveTarget.connection.snapshot?.destinationPaths) await checkRepository();
-  });
-  const repositoryName = saveTarget?.kind === 'pull-request' ? saveTarget.connection.snapshot?.repository : undefined;
-  useEffect(() => {
-    if (!projectOpened || !repositoryName) return undefined;
-    const timer = setTimeout(() => { void checkGitOnOpen(); }, 0);
-    return () => clearTimeout(timer);
-  }, [projectOpened, repositoryName, workspaceId]);
-
   async function resumeRepositorySave() {
     const remote = shared.current().view; const operation = remote?.repositorySave;
     if (!remote || !operation || operation.result || !remote.repository || busy) return;
@@ -1827,22 +1815,19 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     if (menuDisabled || sourceDirty || review || finalReview) { setFolderState('pending'); return; }
     await refreshFolder();
   });
-  const checkingDestinations = useRef(false);
-  const checkGitOnFocus = useEffectEvent(async () => {
-    if (projectOpened && !document.hidden) await checkRepository();
-  });
-  const checkDestinationsOnFocus = useEffectEvent(async () => {
-    if (checkingDestinations.current) return;
-    checkingDestinations.current = true;
-    try { if (projectOpened) await checkFolderOnFocus(); await nextFrame(); await checkGitOnFocus(); }
-    finally { checkingDestinations.current = false; }
+  const checkingFolder = useRef(false);
+  const checkFolderOnReturn = useEffectEvent(async () => {
+    if (!projectOpened || document.hidden || checkingFolder.current) return;
+    checkingFolder.current = true;
+    try { await checkFolderOnFocus(); }
+    finally { checkingFolder.current = false; }
   });
   useEffect(() => {
-    if (!folderTarget && !repositoryName) return undefined;
-    const check = () => { void checkDestinationsOnFocus(); };
+    if (!folderTarget) return undefined;
+    const check = () => { void checkFolderOnReturn(); };
     window.addEventListener('focus', check);
     return () => window.removeEventListener('focus', check);
-  }, [folderTarget, repositoryName]);
+  }, [folderTarget]);
   const changedTokens = useMemo(() => workspaceTokenChanges(data), [data]);
   const saveMode = saveTarget?.kind === 'pull-request' ? (saveTarget.connection.branch ? 'pull-request-update' : 'pull-request')
     : saveTarget?.kind === 'folder' ? 'folder' : 'patch';

@@ -121,15 +121,14 @@ export function GitHubProvider({ children }: { children: ReactNode }) {
     }
     const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('token-foundry-github');
     channel?.addEventListener('message', refresh);
-    window.addEventListener('focus', refresh);
-    return () => { channel?.close(); window.removeEventListener('focus', refresh); };
+    return () => { channel?.close(); };
   }, [queryClient]);
   return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
 }
 
 export function useGitHubSession(enabled = true) {
   return useQuery({ queryKey: sessionKey, queryFn: ({ signal }) => getSession(signal),
-    enabled, refetchOnWindowFocus: false, retry: false, staleTime: 30_000 });
+    enabled, refetchOnWindowFocus: false, refetchOnReconnect: false, retry: false, staleTime: Infinity });
 }
 
 export function OpenGitHub(props: WorkspaceConnectorProps) {
