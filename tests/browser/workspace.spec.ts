@@ -1,3 +1,4 @@
+import { openExampleProject, openProject } from './project-actions.ts';
 import { openSaveReview } from './save-review.ts';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
@@ -18,10 +19,7 @@ const referenceChange = { schemaVersion: 1, changes: [
 ] };
 
 async function command(page: Page, menu: 'File' | 'Edit' | 'View' | 'Variants' | 'Integrations' | 'Help', item: string | RegExp) {
-  if (menu === 'Integrations') {
-    await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Workspace', exact: true }).click();
-    await page.getByRole('button', { name: /^(Choose repository|Connect account)$/u }).click(); return;
-  }
+  if (menu === 'Integrations') { await openProject(page, 'github'); return; }
   await page.getByRole('banner').getByRole('button', { name: menu, exact: true }).click();
   await page.getByRole('menuitem', { name: item, exact: true }).click();
 }
@@ -154,7 +152,7 @@ test('opens nested DTCG JSON by content and distinguishes Android unit warnings'
   await page.addInitScript(() => { Object.defineProperty(window, 'showDirectoryPicker', { value: undefined, configurable: true }); });
   await page.goto('/');
   const chooser = page.waitForEvent('filechooser');
-  await command(page, 'File', 'Open folder…');
+  await openProject(page, 'folder');
   await (await chooser).setFiles(folder);
   await expect(page.getByText('2 tokens', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Resolved value for applied', exact: true })).toHaveText('8 dp');
@@ -180,7 +178,7 @@ test('checks referenced files before writing a reviewed folder edit', async ({ p
     };
   }, sources.map(file => ({ ...file, path: file.path.replace('.tokens', '') })));
   await page.goto('/');
-  await command(page, 'File', 'Open folder…');
+  await openProject(page, 'folder');
   await expect(page.locator('[data-workspace-name]')).toHaveText('fixture');
   await openProposal(page);
   await openSaveReview(page);
@@ -218,7 +216,7 @@ test('exports an applicable patch from a read-only folder', async ({ page, brows
   execFileSync('git', ['init', '--quiet'], { cwd: directory });
   await page.goto('/');
   const chooser = page.waitForEvent('filechooser');
-  await command(page, 'File', 'Open folder…');
+  await openProject(page, 'folder');
   await (await chooser).setFiles(directory);
   await expect(page.getByRole('button', { name: 'Review and save' })).toHaveCount(0);
   await openProposal(page);
@@ -231,7 +229,7 @@ test('exports an applicable patch from a read-only folder', async ({ page, brows
 test('styled chips and select fields keep keyboard navigation and return focus', async ({ page }) => {
   await page.goto('/');
   const chooser = page.waitForEvent('filechooser');
-  await command(page, 'File', 'Open files…');
+  await openProject(page, 'files');
   await (await chooser).setFiles([
     {
       name: 'base.tokens.json',
@@ -321,7 +319,7 @@ test.describe('touch select', () => {
 
   test('closes a tapped choice without sending a click through to the dialog', async ({ page }) => {
     await page.setViewportSize({ width: 430, height: 850 });
-    await page.goto('/');
+    await openExampleProject(page);
     await page.getByRole('button', { name: 'New token', exact: true }).tap();
     const dialog = page.getByRole('dialog', { name: 'New token', exact: true });
     const type = dialog.getByRole('combobox', { name: 'Token type' });
@@ -336,7 +334,7 @@ test.describe('touch select', () => {
 });
 
 test('inline Type uses the Forge popup and returns to its grid cell', async ({ page }) => {
-  await page.goto('/');
+  await openExampleProject(page);
   const cell = page.getByRole('button', { name: 'Type for reference.space.small', exact: true });
   const field = page.getByRole('combobox', { name: 'Token type' });
   await cell.press('F2');
@@ -369,7 +367,7 @@ test('finds unresolved tokens and shows why the alias fails', async ({ page }) =
   await page.setViewportSize({ width: 1075, height: 880 });
   await page.goto('/');
   const chooser = page.waitForEvent('filechooser');
-  await command(page, 'File', 'Open files…');
+  await openProject(page, 'files');
   await (await chooser).setFiles(fallback);
   await expect(page.getByText('2 tokens', { exact: true })).toBeVisible();
   const toolbar = page.getByRole('main').getByRole('region', { name: 'Token commands' });
@@ -437,7 +435,7 @@ test('reflects sign-in in the editor and shows only the returned repositories', 
   await expect(page.getByRole('option', { name: 'other/design-system', exact: true })).toHaveCount(0);
   session = 'forbidden';
   await page.reload();
-  await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Workspace', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Project', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Connect account', exact: true })).toBeDisabled();
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'File', exact: true }).click();
@@ -448,7 +446,7 @@ test('edits cells, rewrites references, and reviews bulk move and group delete',
   await page.route('**/git/session', (route) => route.fulfill({ status: 401, json: {} }));
   await page.goto('/');
   const chooser = page.waitForEvent('filechooser');
-  await command(page, 'File', 'Open files…');
+  await openProject(page, 'files');
   const dimension = { value: 8, unit: 'px' };
   await (await chooser).setFiles([
     { name: 'reference.tokens.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({
@@ -561,7 +559,7 @@ test('edits cells, rewrites references, and reviews bulk move and group delete',
 });
 
 test('replaces a reference with a raw value of a different type', async ({ page }) => {
-  await page.goto('/');
+  await openExampleProject(page);
   const value = page.getByRole('button', { name: 'Value for system.color.canvas', exact: true });
   await value.click();
   await value.press('F2');
@@ -693,7 +691,7 @@ test('repairs a malformed source without blocking edits in the healthy file', as
 
 test('keeps a Forge edit draft when dismissing review and applies it only on confirmation', async ({ page }) => {
   await page.route('**/git/session', (route) => route.fulfill({ status: 401, json: {} }));
-  await page.goto('/');
+  await openExampleProject(page);
   await page.getByRole('complementary', { name: 'Groups' }).getByRole('button', { name: 'Group actions', exact: true }).click();
   await page.getByRole('menuitem', { name: 'New group', exact: true }).click();
   const editor = page.getByRole('dialog', { name: 'New group' });
@@ -732,7 +730,7 @@ test('keeps a Forge edit draft when dismissing review and applies it only on con
 test('keeps group navigation and selection usable in a narrow dark workspace', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 });
   await page.route('**/git/session', (route) => route.fulfill({ status: 401, json: {} }));
-  await page.goto('/');
+  await openExampleProject(page);
   const light = await page.locator('body').evaluate(node => getComputedStyle(node).backgroundColor);
   await page.emulateMedia({ colorScheme: 'dark' });
   await expect.poll(() => page.locator('body').evaluate(node => getComputedStyle(node).backgroundColor)).not.toBe(light);
@@ -765,7 +763,7 @@ test('keeps group navigation and selection usable in a narrow dark workspace', a
 });
 
 test('keeps workspace branch expansion independent of folder selection', async ({ page }) => {
-  await page.goto('/');
+  await openExampleProject(page);
   const tree = page.getByRole('navigation', { name: 'Token groups' });
   const reference = tree.getByRole('button', { name: 'reference', exact: true });
   const system = tree.getByRole('button', { name: 'system', exact: true });
@@ -802,7 +800,7 @@ test('keeps workspace branch expansion independent of folder selection', async (
 
 test('resizes both panes and keeps the empty inspector open', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto('/');
+  await openExampleProject(page);
   await command(page, 'View', 'Show token details');
   const inspector = page.getByRole('complementary', { name: 'Token details' });
   await expect(inspector.getByText('Select a token to see its details.')).toBeVisible();
@@ -835,12 +833,12 @@ test('resizes both panes and keeps the empty inspector open', async ({ page }) =
 
 test('keeps workspace navigation and the token inspector usable at phone width', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 850 });
-  await page.goto('/');
+  await openExampleProject(page);
   const header = page.getByRole('banner');
   await expect(header.getByRole('button', { name: 'Review changes', exact: true })).toHaveText('Review changes');
   expect(await header.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
   const navigation = page.getByRole('navigation', { name: 'Foundry' });
-  await navigation.getByRole('button', { name: 'Workspace', exact: true }).click();
+  await navigation.getByRole('button', { name: 'Project', exact: true }).click();
   await expect(page.getByRole('main', { name: 'Workspace management' })).toBeVisible();
   await navigation.getByRole('button', { name: 'Tokens', exact: true }).click();
   const search = page.getByRole('searchbox', { name: 'Search tokens in group' });
@@ -887,7 +885,7 @@ test('keeps workspace navigation and the token inspector usable at phone width',
 });
 
 test('skip links enter the token grid and reach the open sheets', async ({ page }) => {
-  await page.goto('/');
+  await openExampleProject(page);
   const skip = page.getByRole('navigation', { name: 'Skip links' });
   const grid = page.getByRole('grid', { name: 'Tokens' });
   await page.keyboard.press('Tab');
@@ -922,7 +920,7 @@ test('skip links enter the token grid and reach the open sheets', async ({ page 
 
 test('a single tap on a narrow grid selects the row and keeps arrow navigation', async ({ page }) => {
   await page.setViewportSize({ width: 430, height: 850 });
-  await page.goto('/');
+  await openExampleProject(page);
   const grid = page.getByRole('grid', { name: 'Tokens' });
   const name = grid.getByRole('button', { name: 'Name for reference.color.ink' });
   const sheet = page.getByRole('complementary', { name: 'Token details' });
@@ -944,7 +942,7 @@ test('a single tap on a narrow grid selects the row and keeps arrow navigation',
 });
 
 test('Alt key tips jump between panes and activate existing commands', async ({ page }) => {
-  await page.goto('/');
+  await openExampleProject(page);
   const grid = page.getByRole('grid', { name: 'Tokens' });
   const cell = grid.getByRole('button', { name: 'Value for reference.color.paper', exact: true });
   const tips = page.locator('.workspace-key-tips');
@@ -963,7 +961,7 @@ test('Alt key tips jump between panes and activate existing commands', async ({ 
   await page.keyboard.press('Alt');
   await page.keyboard.press('f');
   await expect(page.getByRole('menu', { name: 'File' })).toBeVisible();
-  await expect(status).toContainText('O for Open files');
+  await expect(status).toContainText('O for Open project');
   await page.keyboard.press('Escape');
   await expect(page.getByRole('menu', { name: 'File' })).toBeHidden();
   await expect(status).toContainText('F for File');
@@ -1020,7 +1018,7 @@ test('Alt key tips jump between panes and activate existing commands', async ({ 
 });
 
 test('separates toolbar key tips and cancels tips on ordinary navigation', async ({ page }) => {
-  await page.goto('/');
+  await openExampleProject(page);
   const grid = page.getByRole('grid', { name: 'Tokens' });
   const cell = grid.getByRole('button', { name: 'Name for reference.color.ink', exact: true });
   const next = grid.getByRole('button', { name: 'Name for reference.color.paper', exact: true });
@@ -1063,7 +1061,7 @@ test('separates toolbar key tips and cancels tips on ordinary navigation', async
 });
 
 test('Tokens starts in the grid and menus only show their own key tips', async ({ page }) => {
-  await page.goto('/');
+  await openExampleProject(page);
   const controls = page.getByRole('region', { name: 'Token controls' });
   const grid = page.getByRole('grid', { name: 'Tokens' });
   const lastCell = grid.getByRole('button', { name: 'Value for reference.color.paper', exact: true });
@@ -1087,7 +1085,7 @@ test('Tokens starts in the grid and menus only show their own key tips', async (
   await expect(lastCell).toBeFocused();
   await rail.getByRole('button', { name: 'Tokens', exact: true }).click();
   await expect(lastCell).toBeFocused();
-  await rail.getByRole('button', { name: 'Workspace', exact: true }).click();
+  await rail.getByRole('button', { name: 'Project', exact: true }).click();
   await skip.getByRole('link', { name: 'Skip to token grid' }).press('Enter');
   await expect(lastCell).toBeFocused();
 
@@ -1098,7 +1096,7 @@ test('Tokens starts in the grid and menus only show their own key tips', async (
   const fileMenu = page.getByRole('menu', { name: 'File' });
   const status = page.getByRole('status').filter({ hasText: /^Key tips/u });
   await expect(fileMenu).toBeVisible();
-  await expect(status).toContainText('O for Open files');
+  await expect(status).toContainText('O for Open project');
   await expect(status).not.toContainText(/for (Tokens|Token grid|Focus grid)/u);
   await expect(page.locator('.workspace-key-tips kbd')).toHaveCount(0);
   await page.keyboard.press('Alt');
@@ -1109,7 +1107,7 @@ test('Tokens starts in the grid and menus only show their own key tips', async (
 });
 
 test('row and group menus show shortcut letters and can be skipped', async ({ page }) => {
-  await page.goto('/');
+  await openExampleProject(page);
   const cell = page.getByRole('button', { name: 'Name for reference.color.paper', exact: true });
   const menu = page.getByRole('menu', { name: 'Token actions for reference.color.paper' });
   await cell.click();
@@ -1144,10 +1142,10 @@ test('row and group menus show shortcut letters and can be skipped', async ({ pa
 });
 
 test('tabs between rail and toolbar groups and skips the grid column handles', async ({ page }) => {
-  await page.goto('/');
+  await openExampleProject(page);
   const rail = page.getByRole('navigation', { name: 'Foundry' });
   const tokens = rail.getByRole('button', { name: 'Tokens', exact: true });
-  const workspace = rail.getByRole('button', { name: 'Workspace', exact: true });
+  const workspace = rail.getByRole('button', { name: 'Project', exact: true });
   await tokens.focus();
   await page.keyboard.press('ArrowDown');
   await expect(rail.getByRole('button', { name: 'Variants', exact: true })).toBeFocused();
@@ -1185,7 +1183,7 @@ test('tabs between rail and toolbar groups and skips the grid column handles', a
 });
 
 test('the grid has one Tab stop and blank clicks preserve the active cell and checked rows', async ({ page }) => {
-  await page.goto('/');
+  await openExampleProject(page);
   const grid = page.getByRole('grid', { name: 'Tokens' });
   const container = page.locator('[data-slot="table-container"]').filter({ has: grid });
   const first = grid.getByRole('button', { name: 'Name for reference.color.ink', exact: true });
@@ -1248,7 +1246,7 @@ test('the grid has one Tab stop and blank clicks preserve the active cell and ch
 });
 
 test('key tip menus support native keyboard navigation and dismissal', async ({ page }) => {
-  await page.goto('/');
+  await openExampleProject(page);
   const cell = page.getByRole('button', { name: 'Name for reference.color.ink', exact: true });
   const menu = page.getByRole('menu', { name: 'View', exact: true });
   const help = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
@@ -1308,7 +1306,7 @@ test('key tip menus support native keyboard navigation and dismissal', async ({ 
 });
 
 test('key tips preserve typing and modifier chords in token search', async ({ page }) => {
-  await page.goto('/');
+  await openExampleProject(page);
   const search = page.getByRole('searchbox', { name: 'Search tokens in group' });
   const tips = page.locator('.workspace-key-tips');
   await search.focus();
@@ -1323,7 +1321,7 @@ test('key tips preserve typing and modifier chords in token search', async ({ pa
 });
 
 test('grid shortcuts jump to edges, select rows and open token actions', async ({ page }) => {
-  await page.goto('/');
+  await openExampleProject(page);
   const grid = page.getByRole('grid', { name: 'Tokens' });
   const firstCell = grid.getByRole('button', { name: 'Name for reference.color.ink', exact: true });
   const firstValue = grid.getByRole('button', { name: 'Value for reference.color.ink', exact: true });
@@ -1447,7 +1445,7 @@ test('extends and shrinks keyboard row ranges while preserving checked rows', as
 });
 
 test('keeps the same range anchor after selecting disjoint rows by mouse or Space', async ({ page }) => {
-  await page.goto('/');
+  await openExampleProject(page);
   const rows = page.getByRole('grid', { name: 'Tokens' }).locator('[data-token-row]');
   const cell = (row: number) => rows.nth(row - 1).locator('[data-edit-column="name"]');
   const checked = () => rows.evaluateAll(items => items.flatMap((item, index) =>
@@ -1522,7 +1520,7 @@ test('keeps the same range anchor after selecting disjoint rows by mouse or Spac
 
 test('keeps keyboard focus in the grid independently of checked rows', async ({ page }) => {
   await page.route('**/git/session', route => route.fulfill({ status: 401, json: {} }));
-  await page.goto('/');
+  await openExampleProject(page);
   const grid = page.getByRole('grid', { name: 'Tokens' });
   const name = (path: string) => grid.getByRole('button', { name: 'Name for reference.color.' + path, exact: true });
   const check = (path: string) => grid.locator('[data-token-row="reference.color.' + path + '"]').getByRole('checkbox');
@@ -1578,14 +1576,14 @@ test('keeps keyboard focus in the grid independently of checked rows', async ({ 
 
 test('opens and dismisses command menus with the keyboard', async ({ page }) => {
   await page.route('**/git/session', route => route.fulfill({ status: 401, json: {} }));
-  await page.goto('/');
+  await openExampleProject(page);
   const file = page.getByRole('button', { name: 'File', exact: true });
   await file.focus();
   await page.keyboard.press('ArrowDown');
   const menu = page.getByRole('menu', { name: 'File', exact: true });
-  await expect(menu.getByRole('menuitem', { name: 'Open files…' })).toBeFocused();
+  await expect(menu.getByRole('menuitem', { name: 'New project…' })).toBeFocused();
   await page.keyboard.press('ArrowDown');
-  await expect(menu.getByRole('menuitem', { name: 'Open folder…' })).toBeFocused();
+  await expect(menu.getByRole('menuitem', { name: 'Open project…' })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(menu).toBeHidden();
   await expect(file).toBeFocused();
@@ -2267,7 +2265,7 @@ test('creates a Resolver and authors named sets, modifier contexts and ordered i
   await expect(table.getByRole('row').filter({ has: page.getByRole('button', { name: 'Name for gap', exact: true }) }).getByText('30', { exact: true })).toBeVisible();
 
   const downloading = page.waitForEvent('download');
-  await command(page, 'File', 'Download a copy…');
+  await command(page, 'File', 'Download project…');
   const files = openProjectArchive(await readFile(await (await downloading).path()));
   const source = files.find(file => file.path === 'density-example.resolver.json');
   if (!source) throw new Error('Authored Resolver was not saved.');
@@ -2292,7 +2290,7 @@ test('saves a newly authored Resolver in its original folder', async ({ page, br
     };
   });
   await page.goto('/');
-  await command(page, 'File', 'Open folder…');
+  await openProject(page, 'folder');
   await expect(page.locator('[data-workspace-name]')).toHaveText('resolver-fixture');
   await page.getByRole('button', { name: 'Set up variants', exact: true }).click();
   const create = page.getByRole('dialog', { name: 'Set up variants', exact: true });
@@ -2327,7 +2325,7 @@ test('reviews source file moves, blocks broken links, and keeps file history und
     { name: 'base.tokens.json', mimeType: 'application/json', buffer: Buffer.from(base) },
     { name: 'consumer.tokens.json', mimeType: 'application/json', buffer: Buffer.from(consumer) },
   ]);
-  await page.getByRole('button', { name: 'Workspace', exact: true }).click();
+  await page.getByRole('button', { name: 'Project', exact: true }).click();
   const management = page.getByRole('main', { name: 'Workspace management' });
   const newFile = management.getByRole('button', { name: 'New source file' });
   await newFile.click();
@@ -2395,9 +2393,9 @@ test('preserves a UTF-8 BOM when saving a moved source to its folder', async ({ 
     };
   });
   await page.goto('/');
-  await command(page, 'File', 'Open folder…');
+  await openProject(page, 'folder');
   await expect(page.locator('[data-workspace-name]')).toHaveText('source-move-fixture');
-  await page.getByRole('button', { name: 'Workspace', exact: true }).click();
+  await page.getByRole('button', { name: 'Project', exact: true }).click();
   await page.getByRole('button', { name: 'Actions for base.tokens.json' }).click();
   await page.getByRole('menuitem', { name: 'Rename or move…' }).click();
   await page.getByRole('textbox', { name: 'File path' }).fill('theme/brand colors.tokens.json');
@@ -2681,7 +2679,7 @@ test('validates raw shared source in Resolver contexts and repeats the impact at
     { name: 'base.tokens.json', mimeType: 'application/json', buffer: Buffer.from('{"gap":{"$type":"number","$value":4}}') },
   ]);
   await expect(page.getByRole('main', { name: 'Token library' })).toBeVisible();
-  await page.getByRole('button', { name: 'Workspace', exact: true }).click();
+  await page.getByRole('button', { name: 'Project', exact: true }).click();
   const source = page.getByRole('main', { name: 'Workspace management' });
   await source.getByRole('button', { name: 'base.tokens.json', exact: true }).click();
   const form = page.getByRole('dialog', { name: 'Edit token source' });
@@ -2803,7 +2801,7 @@ test('keeps the authored library available when a variant needs a choice', async
   await expect(pane.getByRole('button', { name: 'Value for shared', exact: true })).toHaveText('6');
 
   const nav = page.getByRole('navigation', { name: 'Foundry' });
-  await nav.getByRole('button', { name: 'Workspace', exact: true }).click();
+  await nav.getByRole('button', { name: 'Project', exact: true }).click();
   const workspace = page.getByRole('main', { name: 'Workspace management' });
   await expect(workspace.getByRole('heading', { name: 'Workspace sync' })).toBeVisible();
   await expect(workspace.getByRole('heading', { name: 'Changes' })).toHaveCount(0);
@@ -2991,7 +2989,7 @@ test('paginates high-fan-out references without mounting every consumer', async 
 });
 
 test('column resizing responds to pointer and keyboard without changing an unrelated column', async ({ page }) => {
-  await page.goto('/');
+  await openExampleProject(page);
   const nameColumn = page.getByRole('columnheader', { name: /^Name(?: |$)/u });
   const typeColumn = page.getByRole('columnheader', { name: /^Type(?: |$)/u });
   const descriptionColumn = page.getByRole('columnheader', { name: /^Description(?: |$)/u });
@@ -3022,4 +3020,3 @@ test('column resizing responds to pointer and keyboard without changing an unrel
   await resizeDescription.press('Enter');
   expect(await descriptionWidth()).toBeLessThan(descriptionBefore);
 });
-

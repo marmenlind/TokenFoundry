@@ -13,10 +13,14 @@ export interface WorkspaceConnection {
 }
 
 export interface WorkspaceConnectorProps {
-  presentation?: 'menu' | 'workspace';
+  presentation?: 'menu' | 'workspace' | 'open';
   disabled: boolean;
   canReplace: (proceed: () => void, cancel?: () => void) => void;
   connect: (connection: WorkspaceConnection) => void;
   attach?: (connection: WorkspaceConnection) => void;
   paths?: readonly string[];
+  connection?: WorkspaceConnection | undefined;
+  check?: (() => Promise<void>) | undefined;
+  publish?: (() => void) | undefined;
+  onOpen?: (() => void) | undefined;
 }

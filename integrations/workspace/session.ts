@@ -46,10 +46,12 @@ export class WorkspaceClient {
   sync(client: string, context: WorkspaceClientContext, choices?: RepositoryChoice[]): Promise<void> {
     const running = this.#running.get(client);
     if (!choices && running) return running;
+    const epoch = this.#epochs.get(client);
     const update = async (selected?: RepositoryChoice[]): Promise<void> => {
-      if (context.current().client !== client) return;
+      if (context.current().client !== client || this.#epochs.get(client) !== epoch) return;
       const before = context.current().snapshot;
       await this.#synchronize(client, context, selected);
+      if (this.#epochs.get(client) !== epoch) return;
       const state = this.get(client);
       if (state.phase === 'offline' || state.phase === 'conflict' || state.phase === 'updates' || state.phase === 'invalid' || sameSourceValue(before, context.current().snapshot)) return;
       return update();
@@ -57,6 +59,11 @@ export class WorkspaceClient {
     const queued = (this.#queues.get(client) ?? Promise.resolve()).then(() => update(choices))
       .finally(() => { if (this.#running.get(client) === queued) this.#running.delete(client); });
     this.#queues.set(client, queued); this.#running.set(client, queued); return queued;
+  }
+  release(client: string): void {
+    this.#epochs.set(client, (this.#epochs.get(client) ?? 0) + 1);
+    this.#states.delete(client); this.#checked.delete(client); this.#queues.delete(client); this.#running.delete(client);
+    for (const listener of this.#listeners) listener();
   }
   async #synchronize(client: string, context: WorkspaceClientContext, choices?: RepositoryChoice[]): Promise<void> {
       if (context.current().client !== client) return undefined;

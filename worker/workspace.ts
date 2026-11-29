@@ -248,7 +248,7 @@ export class SharedWorkspaceStore {
         // Git requests run outside the storage lock. Other clients keep saving
         // their newer draft; completion advances only the reviewed checkpoint.
         const github = new GitHub(operation.request.repository, token, this.transport);
-        const result = await github.recoverProposal(operation.request) ?? await github.propose(operation.root, operation.request, async () => {
+        const result = await github.recoverProposal(operation.request, !!operation.started) ?? await github.propose(operation.root, operation.request, async () => {
           await this.#locked(async () => {
             const current = await readWorkspaceRecord(this.state.storage);
             if (!isStored(current)) fail(503, 'The reviewed repository save is unavailable.');

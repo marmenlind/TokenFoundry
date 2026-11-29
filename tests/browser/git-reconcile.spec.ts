@@ -1,3 +1,4 @@
+import { projectSources } from '../../lib/project.ts';
 import { openSaveReview } from './save-review.ts';
 import { expect, test } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
@@ -8,7 +9,7 @@ import { recoveryCopies } from './recovery-helpers.ts';
 for (const choice of ['independent', 'draft', 'repository', 'custom', 'cancel', 'changed-again', 'resume', 'resume-invalid']) {
   test('repository reconciliation handles ' + choice + ' without downloading a patch', async ({ page }) => {
     const repository = 'example/tokens';
-    const sources = await Promise.all(['reference.tokens.json', 'system.tokens.json'].map(async path => ({ path, text: await readFile(new URL('../../examples/' + path, import.meta.url), 'utf8') })));
+    const sources = projectSources('Repository draft', await Promise.all(['reference.tokens.json', 'system.tokens.json'].map(async path => ({ path, text: await readFile(new URL('../../examples/' + path, import.meta.url), 'utf8') }))));
     const revision = 'a'.repeat(40); let latest = 'b'.repeat(40); let submissions = 0;
     const remoteSmall = choice === 'independent' ? 8 : 10;
     let remoteFiles = sources.map(source => ({ ...source, text: source.path === 'reference.tokens.json' ? source.text.replace('"value": 8', '"value": ' + remoteSmall).replace('"value": 16', '"value": 24') : source.text }));
@@ -16,7 +17,7 @@ for (const choice of ['independent', 'draft', 'repository', 'custom', 'cancel', 
       const path = new URL(route.request().url()).pathname;
     if (path.startsWith('/git/workspaces')) return route.continue();
       if (path === '/git/session') return route.fulfill({ json: { login: 'designer', repositories: [repository] } });
-      if (path === '/git/open') return route.fulfill({ json: { repository, revision: submissions ? latest : revision, root: 'tokens', files: submissions ? remoteFiles : sources } });
+      if (path === '/git/open') return route.fulfill({ json: { repository, revision: submissions ? latest : revision, root: '', files: submissions ? remoteFiles : sources } });
       if (path !== '/git/propose') throw new Error('Unexpected Git request.');
       const proposal: unknown = route.request().postDataJSON(); if (!isProposal(proposal)) throw new Error('Invalid proposal.');
       submissions++;
@@ -35,8 +36,7 @@ for (const choice of ['independent', 'draft', 'repository', 'custom', 'cancel', 
       return route.fulfill({ json: { url: 'https://github.com/example/tokens/pull/8', branch: 'token-editor/' + 'A'.repeat(43), revision: 'd'.repeat(40) } });
     });
     await page.goto('/');
-    await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Workspace', exact: true }).click();
-    await page.getByRole('button', { name: 'Choose repository', exact: true }).click();
+    await page.getByRole('button', { name: 'Open GitHub repository', exact: true }).click();
 
     await page.getByRole('button', { name: 'Open repository', exact: true }).click();
     await page.getByRole('banner').getByRole('button', { name: 'File', exact: true }).click();
@@ -64,7 +64,7 @@ for (const choice of ['independent', 'draft', 'repository', 'custom', 'cancel', 
         if (choice === 'resume-invalid') await dialog.getByLabel('Value (px)', { exact: true }).fill('unfinished');
         await expect.poll(async () => (await recoveryCopies(page)).find(copy => copy.repositoryReview?.snapshot.revision === latest)?.repositoryReview?.choices[0]?.text).toBe(choice === 'resume' ? '12' : 'unfinished');
         await page.reload();
-        await page.getByRole('dialog', { name: 'Recover local work' }).getByRole('button', { name: 'Resume', exact: true }).click();
+
         await expect(dialog).toBeVisible();
         if (choice === 'resume-invalid') {
           await expect(dialog.getByLabel('Value (px)', { exact: true })).toHaveValue('unfinished');

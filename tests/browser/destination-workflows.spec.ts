@@ -1,3 +1,4 @@
+import { folderAction, openProject, tokensPage } from './project-actions.ts';
 import { expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { test } from './runtime-test.ts';
@@ -17,8 +18,7 @@ async function command(page: Page, label: string) {
   await page.getByRole('menuitem', { name: label, exact: true }).click();
 }
 async function saveFolder(page: Page) {
-  await command(page, 'Save as…');
-  await page.getByRole('dialog', { name: 'Save as', exact: true }).getByRole('button', { name: 'Folder', exact: true }).click();
+  await folderAction(page, 'Connect folder');
 }
 async function load(page: Page) {
   await page.goto('/');
@@ -33,9 +33,9 @@ async function edit(page: Page, before: number, after: number) {
   await page.getByRole('button', { name: 'Apply to workspace', exact: true }).click();
 }
 async function chooseGit(page: Page, root: string, empty: boolean) {
-  await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Workspace', exact: true }).click();
-  await page.getByRole('button', { name: 'Save project to GitHub', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: 'Save project to GitHub', exact: true });
+  await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Project', exact: true }).click();
+  await page.getByRole('button', { name: 'Connect repository', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Connect repository', exact: true });
   await dialog.getByRole('textbox', { name: 'Token folder', exact: true }).fill(root);
   await dialog.getByRole('button', { name: 'Review destination', exact: true }).click();
   if (empty) await dialog.getByRole('button', { name: 'Initialize repository', exact: true }).click();
@@ -62,14 +62,15 @@ test('an external rename plus rewrite can be matched and merged with the browser
     await stream.write('{"gap":{"$type":"number","$value":8},"extra":{"$type":"number","$value":5}}'); await stream.close();
     await directory.removeEntry('base.tokens.json');
   });
-  await command(page, 'Refresh folder');
+  await folderAction(page, 'Check for updates');
   const moves = page.getByRole('dialog', { name: 'Review source moves', exact: true });
   await chooseOption(moves.getByRole('combobox'), { label: 'theme.tokens.json' });
   await moves.getByRole('button', { name: 'Review changes', exact: true }).click();
   await expect(moves).toBeHidden();
+  await tokensPage(page);
   await expect(page.getByRole('button', { name: 'Value for gap', exact: true })).toHaveText('12');
   await expect(page.getByRole('button', { name: 'Value for extra', exact: true })).toHaveText('5');
-  await command(page, 'Save to folder'); await page.getByRole('button', { name: 'Save to folder', exact: true }).click();
+  await folderAction(page, 'Save'); await page.getByRole('button', { name: 'Save to folder', exact: true }).click();
   await expect(page.locator('[data-service=folder] .workspace-status-light')).toHaveAttribute('data-status', 'good');
   const after = await page.evaluate(async () => {
     const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle('moves');
@@ -83,7 +84,7 @@ for (const empty of [false, true]) test('save current project to ' + (empty ? 'a
   await load(page); await edit(page, 8, 12);
   await chooseGit(page, 'design/tokens', empty);
   await page.getByRole('dialog', { name: 'Review changes', exact: true }).getByRole('button', { name: 'Create merge request', exact: true }).click();
-  await expect(page.getByRole('link', { name: 'View merge request', exact: true })).toBeVisible();
+  await expect(page.getByRole('banner').getByRole('link', { name: 'View merge request', exact: true })).toBeVisible();
   expect(git.pulls.size).toBe(1);
   const branch = requireValue([...git.pulls.keys()][0], 'proposal branch');
   const first = requireValue(git.commits.get(requireValue(git.refs.get(branch), 'commit')), 'sources');
@@ -95,7 +96,7 @@ for (const empty of [false, true]) test('save current project to ' + (empty ? 'a
   await page.getByRole('banner').getByRole('button', { name: 'Review changes', exact: true }).click();
   await page.getByRole('button', { name: 'Review and update merge request', exact: true }).click();
   await page.getByRole('dialog', { name: 'Review changes', exact: true }).getByRole('button', { name: 'Update merge request', exact: true }).click();
-  await expect(page.getByRole('link', { name: 'View merge request', exact: true })).toBeVisible();
+  await expect(page.getByRole('banner').getByRole('link', { name: 'View merge request', exact: true })).toBeVisible();
   expect(git.pulls.size).toBe(1);
   const after = requireValue(git.commits.get(requireValue(git.refs.get(branch), 'updated commit')), 'sources');
   expect(after.get('design/tokens/base.tokens.json')).toBe(original.replace('8', '14'));
@@ -131,15 +132,13 @@ test('save current project to a folder, keep unrelated files, reconcile external
     const added = await (await directory.getFileHandle('added.tokens.json', { create: true })).createWritable();
     await added.write('{"new":{"$type":"number","$value":3}}'); await added.close();
   });
-  await command(page, 'Refresh folder');
-  await command(page, 'Save to folder');
+  await folderAction(page, 'Check for updates');
+  await folderAction(page, 'Save');
   await page.getByRole('dialog', { name: 'Review changes', exact: true }).getByRole('button', { name: 'Save to folder', exact: true }).click();
   await expect(page.locator('[data-service=folder] .workspace-status-light')).toHaveAttribute('data-status', 'good');
   await edit(page, 13, 14);
   await expect.poll(async () => (await recoveryCopies(page)).some(record => record.folderLocation && record.files.some(file => file.text.includes(':14')))).toBe(true);
   await page.reload();
-  const recover = page.getByRole('dialog', { name: 'Recover local work', exact: true });
-  await recover.getByRole('button', { name: 'Resume', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Review changes', exact: true })).toBeVisible();
   await page.getByRole('dialog', { name: 'Review changes', exact: true }).getByRole('button', { name: 'Save to folder', exact: true }).click();
   await expect(page.locator('[data-service=folder] .workspace-status-light')).toHaveAttribute('data-status', 'good');
@@ -157,7 +156,7 @@ test('an untracked Git source move preserves browser edits and its mapping survi
   const git = githubFixture(); await installGitWorker(page, git.transport);
   await load(page); await chooseGit(page, 'design/tokens', false);
   await page.getByRole('button', { name: 'Create merge request', exact: true }).click();
-  await expect(page.getByRole('link', { name: 'View merge request', exact: true })).toBeVisible();
+  await expect(page.getByRole('banner').getByRole('link', { name: 'View merge request', exact: true })).toBeVisible();
   const branch = requireValue([...git.pulls.keys()][0], 'proposal branch');
   const first = requireValue(git.commits.get(requireValue(git.refs.get(branch), 'commit')), 'sources');
   const identity = parseProject(requireValue(first.get('design/tokens/foundry.project.json'), 'manifest')).sourceIds['base.tokens.json'];
@@ -174,7 +173,7 @@ test('an untracked Git source move preserves browser edits and its mapping survi
   await chooseOption(moves.getByRole('combobox'), { label: 'design/tokens/theme.tokens.json' });
   await expect.poll(async () => (await recoveryCopies(page)).some(record => record.repositoryReview?.renames?.some(choice => choice.to === 'design/tokens/theme.tokens.json'))).toBe(true);
   await page.reload();
-  await page.getByRole('dialog', { name: 'Recover local work', exact: true }).getByRole('button', { name: 'Resume', exact: true }).click();
+
   await expect(moves.getByRole('combobox')).toHaveValue('design/tokens/theme.tokens.json');
   await moves.getByRole('button', { name: 'Review changes', exact: true }).click();
   await page.getByRole('button', { name: 'Update merge request', exact: true }).click();
@@ -202,7 +201,7 @@ test('live GitHub saves the project twice to one private test merge request thro
   const root = 'destination-e2e/' + crypto.randomUUID();
   await chooseGit(page, root, false);
   await page.getByRole('dialog', { name: 'Review changes', exact: true }).getByRole('button', { name: 'Create merge request', exact: true }).click();
-  const link = page.getByRole('link', { name: 'View merge request', exact: true });
+  const link = page.getByRole('banner').getByRole('link', { name: 'View merge request', exact: true });
   await expect(link).toBeVisible({ timeout: 30_000 }); const url = await link.getAttribute('href');
   await edit(page, 12, 14);
   await page.getByRole('banner').getByRole('button', { name: 'Review changes', exact: true }).click();
@@ -257,7 +256,7 @@ for (const gitFirst of [false, true]) test('folder and Git saves keep independen
   await edit(page, 12, 14);
   await expect(folder).toHaveAttribute('data-status', 'pending');
   await expect(github).toHaveAttribute('data-status', 'pending');
-  await command(page, 'Save to folder');
+  await folderAction(page, 'Save');
   await page.getByRole('dialog', { name: 'Review changes', exact: true }).getByRole('button', { name: 'Save to folder', exact: true }).click();
   await expect(folder).toHaveAttribute('data-status', 'good');
   await expect(github).toHaveAttribute('data-status', 'pending');
@@ -284,8 +283,8 @@ test('real shell branch switches, resets, member removal and browser saves recon
   await writeFile(join(checkout, 'unrelated.txt'), 'Keep me\n');
   git('add', '.'); git('commit', '-m', 'Initial tokens');
   await checkoutFolder(page, checkout);
-  await page.goto('/'); await command(page, 'Open folder…');
-  await command(page, 'Save to folder');
+  await page.goto('/'); await openProject(page, 'folder');
+  await folderAction(page, 'Save');
   await page.getByRole('button', { name: 'Save to folder', exact: true }).click();
   await expect(page.locator('[data-service=folder] .workspace-status-light')).toHaveAttribute('data-status', 'good');
   git('add', '.'); git('commit', '-m', 'Portable project');
@@ -296,43 +295,43 @@ test('real shell branch switches, resets, member removal and browser saves recon
   git('add', '.'); git('commit', '-m', 'Alternative value'); git('switch', 'main');
   await edit(page, 8, 12);
   git('switch', 'alternate'); const head = git('rev-parse', 'HEAD');
-  await command(page, 'Refresh folder');
+  await folderAction(page, 'Check for updates');
   const conflict = page.getByRole('dialog', { name: 'Reconcile folder changes', exact: true });
   await chooseOption(conflict.getByRole('combobox'), { label: 'Keep your draft' });
   await conflict.getByRole('button', { name: 'Review merged changes', exact: true }).click();
-  await command(page, 'Save to folder');
+  await folderAction(page, 'Save');
   await page.getByRole('button', { name: 'Save to folder', exact: true }).click();
   await expect(page.locator('[data-service=folder] .workspace-status-light')).toHaveAttribute('data-status', 'good');
   expect(await readFile(join(checkout, 'base.tokens.json'), 'utf8')).toBe(original.replace('8', '12'));
   expect(git('rev-parse', 'HEAD')).toBe(head);
   expect(git('show', 'HEAD:base.tokens.json')).toContain('16');
-  git('reset', '--hard', 'HEAD'); await command(page, 'Refresh folder');
+  git('reset', '--hard', 'HEAD'); await folderAction(page, 'Check for updates');
   await expect(page.getByRole('button', { name: 'Value for gap', exact: true })).toHaveText('16');
   // Removing membership leaves the physical source untouched and must not re-import it.
   const manifest = readProject([{ path: 'foundry.project.json', text: manifestText }, { path: 'base.tokens.json', text: original }]);
   await writeFile(manifestPath, JSON.stringify({ ...manifest, files: [] }, null, 2) + '\n');
-  await command(page, 'Refresh folder'); await command(page, 'Refresh folder');
+  await folderAction(page, 'Check for updates'); await folderAction(page, 'Check for updates');
   await expect(page.getByRole('button', { name: 'Value for gap', exact: true })).toHaveCount(0);
   await expect.poll(async () => (await recoveryCopies(page)).some(record => record.folderLocation?.excluded.includes('base.tokens.json'))).toBe(true);
   await forgetCheckoutHandle(page);
   await page.reload();
-  await page.getByRole('dialog', { name: 'Recover local work', exact: true }).getByRole('button', { name: 'Resume', exact: true }).click();
-  await command(page, 'Reconnect folder…');
+
+  await folderAction(page, 'Reconnect');
   await page.getByRole('dialog', { name: 'Review changes', exact: true }).getByRole('button', { name: 'Save to folder', exact: true }).click();
-  await command(page, 'Refresh folder');
+  await folderAction(page, 'Check for updates');
   await expect(page.getByRole('button', { name: 'Value for gap', exact: true })).toHaveCount(0);
   expect(await readFile(join(checkout, 'base.tokens.json'), 'utf8')).toBe(original.replace('8', '16'));
   expect(await readFile(join(checkout, 'unrelated.txt'), 'utf8')).toBe('Keep me\n');
   expect(git('branch', '--show-current')).toBe('alternate');
-  git('reset', '--hard', 'HEAD'); await command(page, 'Refresh folder');
+  git('reset', '--hard', 'HEAD'); await folderAction(page, 'Check for updates');
   await edit(page, 16, 20); await unlink(join(checkout, 'base.tokens.json'));
-  await command(page, 'Refresh folder');
+  await folderAction(page, 'Check for updates');
   await chooseOption(conflict.getByRole('combobox'), { label: 'Keep your draft' });
   await expect.poll(async () => (await recoveryCopies(page)).some(record => record.folderLocation?.choices?.some(choice => choice.keep === 'draft'))).toBe(true);
   await forgetCheckoutHandle(page);
   await page.reload();
-  await page.getByRole('dialog', { name: 'Recover local work', exact: true }).getByRole('button', { name: 'Resume', exact: true }).click();
-  await command(page, 'Reconnect folder…');
+
+  await folderAction(page, 'Reconnect');
   await expect(conflict.getByRole('combobox')).toHaveValue('Keep your draft');
   // A different disk definition invalidates the restored choice before any write.
   await writeFile(join(checkout, 'base.tokens.json'), original.replace('8', '24'));
@@ -342,14 +341,14 @@ test('real shell branch switches, resets, member removal and browser saves recon
   await conflict.getByRole('button', { name: 'Discard earlier input', exact: true }).click();
   await chooseOption(conflict.getByRole('combobox'), { label: 'Keep your draft' });
   await conflict.getByRole('button', { name: 'Review merged changes', exact: true }).click();
-  await command(page, 'Save to folder'); await page.getByRole('button', { name: 'Save to folder', exact: true }).click();
+  await folderAction(page, 'Save'); await page.getByRole('button', { name: 'Save to folder', exact: true }).click();
   await expect(page.locator('[data-service=folder] .workspace-status-light')).toHaveAttribute('data-status', 'good');
   expect(await readFile(join(checkout, 'base.tokens.json'), 'utf8')).toBe(original.replace('8', '20'));
   expect(git('rev-parse', 'HEAD')).toBe(head);
   await unlink(join(checkout, 'base.tokens.json'));
-  await command(page, 'Refresh folder');
+  await folderAction(page, 'Check for updates');
   await expect(page.getByRole('button', { name: 'Value for gap', exact: true })).toHaveCount(0);
-  await command(page, 'Save to folder'); await page.getByRole('button', { name: 'Save to folder', exact: true }).click();
+  await folderAction(page, 'Save'); await page.getByRole('button', { name: 'Save to folder', exact: true }).click();
   await expect(page.locator('[data-service=folder] .workspace-status-light')).toHaveAttribute('data-status', 'good');
   expect(parseProject(await readFile(manifestPath, 'utf8'))).toMatchObject({ projectId: manifest?.projectId, files: [] });
 });
@@ -368,9 +367,9 @@ for (const foreign of [false, true]) test('Git destination collisions preserve u
   await page.goto('/');
   await page.locator('input[type=file][multiple]').setInputFiles({ name: path, mimeType: 'application/json', buffer: Buffer.from(original) });
   await expect(page.getByRole('button', { name: 'Value for gap', exact: true })).toHaveText('8');
-  await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Workspace', exact: true }).click();
-  await page.getByRole('button', { name: 'Save project to GitHub', exact: true }).click();
-  await page.getByRole('dialog', { name: 'Save project to GitHub', exact: true }).getByRole('button', { name: 'Review destination', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Project', exact: true }).click();
+  await page.getByRole('button', { name: 'Connect repository', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Connect repository', exact: true }).getByRole('button', { name: 'Review destination', exact: true }).click();
   const conflict = page.getByRole('dialog', { name: 'Review destination files', exact: true });
   await expect(conflict).toBeVisible(); expect(git.pulls.size).toBe(0);
   await (await conflict.getByRole('combobox').all()).reduce(async (before, field) => { await before; await chooseOption(field, { label: 'Keep your draft' }); }, Promise.resolve());
@@ -383,7 +382,7 @@ for (const foreign of [false, true]) test('Git destination collisions preserve u
     await page.getByRole('button', { name: 'Review latest revision', exact: true }).click();
     await page.getByRole('button', { name: 'Create merge request', exact: true }).click();
   }
-  await expect(page.getByRole('link', { name: 'View merge request', exact: true })).toBeVisible();
+  await expect(page.getByRole('banner').getByRole('link', { name: 'View merge request', exact: true })).toBeVisible();
   const saved = requireValue(git.commits.get(requireValue(git.refs.get(requireValue([...git.pulls.keys()][0], 'branch')), 'head')), 'commit');
   expect(saved.get(path)).toBe(original);
   expect(saved.get('unlisted.tokens.json')).toBe(existing.get('unlisted.tokens.json'));
@@ -440,6 +439,7 @@ test('declined folder permission and unavailable recovery storage block writes a
       return result;
     } });
     window.showDirectoryPicker = async () => Object.assign(await (await navigator.storage.getDirectory()).getDirectoryHandle('permission', { create: true }), {
+      queryPermission: () => Promise.resolve(localStorage.getItem('deny-write') === 'yes' ? 'denied' as const : 'granted' as const),
       requestPermission: () => Promise.resolve(localStorage.getItem('deny-write') === 'yes' ? 'denied' as const : 'granted' as const),
     });
   });

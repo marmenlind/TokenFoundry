@@ -153,8 +153,11 @@ export async function saveWorkspace(state: SharedWorkspace, before: string, inpu
   if (draft.revision === state.draft && baseline.revision === state.baseline && sameSourceValue(input.repository, state.repository)) return state;
   // A stale client cannot silently move the repository checkpoint backwards.
   if (before !== state.draft && baseline.revision !== state.baseline) throw new Error('The repository baseline changed during this edit. Refresh the workspace before saving.');
-  const { repository: oldPin, ...rest } = withSource(withSource(state, draft), baseline); void oldPin;
-  return advance({ ...rest, draft: draft.revision, baseline: baseline.revision, ...(input.repository ? { repository: input.repository } : {}) }, 'edited');
+  const { repository: oldPin, repositorySave, ...rest } = withSource(withSource(state, draft), baseline);
+  // A completed request's receipt belongs to its old checkpoint. Keeping it after
+  // rebasing a closed request could replay that result for an identical new save.
+  const keepReceipt = repositorySave && (!repositorySave.result || sameSourceValue(oldPin, input.repository));
+  return advance({ ...rest, ...(keepReceipt ? { repositorySave } : {}), draft: draft.revision, baseline: baseline.revision, ...(input.repository ? { repository: input.repository } : {}) }, 'edited');
 }
 export function renameWorkspace(state: SharedWorkspace, before: string, name: string) {
   if (!name.trim() || name.trim().length > 120) throw new Error('Use a workspace name between 1 and 120 characters.');

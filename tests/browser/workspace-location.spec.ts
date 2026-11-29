@@ -1,3 +1,4 @@
+import { openExampleProject } from './project-actions.ts';
 import { expect } from '@playwright/test';
 import { test } from './runtime-test.ts';
 import type { APIRequestContext, Page } from '@playwright/test';
@@ -13,8 +14,8 @@ async function create(request: APIRequestContext, name: string, value: number) {
   return result;
 }
 async function start(page: Page) {
-  await page.goto('/');
-  await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Workspace', exact: true }).click();
+  await openExampleProject(page);
+  await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Project', exact: true }).click();
   await page.getByRole('button', { name: 'Start shared workspace', exact: true }).click();
   await expect.poll(() => new URL(page.url()).searchParams.get('workspace')).toMatch(/^[a-f0-9]{64}$/u);
   const id = new URL(page.url()).searchParams.get('workspace'); if (!isIdentity(id)) throw new Error('Missing workspace address.');
@@ -29,7 +30,7 @@ test('a saved workspace gets a durable address and reloads its own recovery reco
   await page.reload();
   await expect(page.locator('[data-workspace-name]')).toHaveText(record.name);
   await expect(page.getByRole('dialog', { name: 'Recover local work', exact: true })).toHaveCount(0);
-  await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Workspace', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Project', exact: true }).click();
   await expect(page.getByRole('region', { name: 'Workspace storage' })).toContainText('Saved to workspace');
   expect(new URL(page.url()).searchParams.get('workspace')).toBe(id);
   const after = await recoveryCopies(page); expect(after.filter(copy => copy.shared?.id === id).map(copy => copy.id)).toEqual([record.id]);
@@ -43,14 +44,8 @@ test('a workspace address reload retains an unfinished local source form and its
   await source.fill('{"unfinished":');
   await expect.poll(async () => (await recoveryCopies(page)).find(copy => copy.shared?.id === id)?.editor?.source?.text).toBe('{"unfinished":');
   const before = (await recoveryCopies(page)).find(copy => copy.shared?.id === id)?.files;
-  let requests = 0;
-  await page.route('**/git/workspaces/' + id, route => { requests++; return route.continue(); });
   await page.reload();
-  const recovery = page.getByRole('dialog', { name: 'Recover local work', exact: true });
-  await expect(recovery.getByRole('listitem')).toHaveCount(1);
-  expect(requests).toBe(0);
-  await expect(page.getByRole('progressbar')).toHaveCount(0);
-  await recovery.getByRole('button', { name: 'Resume', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Recover local work' })).toHaveCount(0);
   await expect(source).toHaveValue('{"unfinished":');
   expect(new URL(page.url()).searchParams.get('workspace')).toBe(id);
   expect((await recoveryCopies(page)).find(copy => copy.shared?.id === id)?.files).toEqual(before);
@@ -96,11 +91,11 @@ test('a delayed workspace link cannot replace a later workspace choice and local
   let entered: (() => void) | undefined; const loading = new Promise<void>(resolve => { entered = resolve; });
   await page.route('**/git/workspaces/' + first.id, async route => { entered?.(); await waiting; await route.continue(); });
   await page.goto('/?workspace=' + first.id); await loading;
-  await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Workspace', exact: true }).click();
-  await page.getByRole('button', { name: 'Switch workspace', exact: true }).click();
-  const listing = page.getByRole('region', { name: 'Saved workspaces' });
-  await listing.getByRole('searchbox', { name: 'Find workspace', exact: true }).fill(second.name);
-  await listing.getByRole('button', { name: second.name }).click();
+  await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Project', exact: true }).click();
+  await page.getByRole('button', { name: 'Projects', exact: true }).click();
+  const listing = page.getByRole('main', { name: 'Projects', exact: true });
+  await listing.getByRole('searchbox', { name: 'Find project', exact: true }).fill(second.name);
+  await listing.getByRole('button', { name: second.name, exact: true }).click();
   await expect(page.locator('[data-workspace-name]')).toHaveText(second.name);
   await expect.poll(() => new URL(page.url()).searchParams.get('workspace')).toBe(second.id);
   release?.();

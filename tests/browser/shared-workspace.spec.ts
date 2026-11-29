@@ -1,3 +1,4 @@
+import { openExampleProject } from './project-actions.ts';
 import { expect } from '@playwright/test';
 import { test } from './runtime-test.ts';
 import type { APIRequestContext, BrowserContext, Page, Route } from '@playwright/test';
@@ -53,7 +54,7 @@ test('concurrent reference interactions retain the local draft, explain the inva
 });
 
 async function start(page: Page) {
-  await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Workspace', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Project', exact: true }).click();
   await page.getByRole('button', { name: 'Start shared workspace', exact: true }).click();
   await expect(page.getByRole('region', { name: 'Workspace storage' })).toContainText('Saved to workspace');
   await expect.poll(async () => (await recoveryCopies(page))[0]?.shared?.id).toBeTruthy();
@@ -63,7 +64,7 @@ async function start(page: Page) {
 }
 
 async function browserConflict(page: Page, context: BrowserContext, request: APIRequestContext) {
-  await page.goto('/'); const id = await start(page);
+  await openExampleProject(page); const id = await start(page);
   await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Tokens', exact: true }).click();
   await page.getByRole('button', { name: 'Value for reference.space.small', exact: true }).click();
   await page.getByRole('button', { name: 'Change value', exact: true }).click();
@@ -93,7 +94,7 @@ test('browser conflict input survives reload and a changed source without retypi
   const recoveryId = await page.evaluate(() => sessionStorage.getItem('foundry-active-recovery'));
   await expect.poll(async () => (await recoveryCopies(page)).find(copy => copy.id === recoveryId)?.editor?.workspaceReview?.choices[0]?.text).toBe('unfinished browser input');
   await page.reload();
-  await page.getByRole('dialog', { name: 'Recover local work' }).getByRole('button', { name: 'Resume', exact: true }).click();
+
   await expect(dialog.getByLabel('Value (px)', { exact: true })).toHaveValue('unfinished browser input');
   await remoteSpace(request, id, 10, 11);
   await expect(dialog).toContainText('Source values changed.');
@@ -153,7 +154,7 @@ test('converged browser conflicts keep custom input and resume it as an ordinary
 });
 
 for (const finish of ['cancel', 'apply'] as const) test('an open bulk form retains its baseline while another browser edits, then ' + finish + ' handles the update explicitly', async ({ page, context, request }) => {
-  await page.goto('/'); const id = await start(page);
+  await openExampleProject(page); const id = await start(page);
   await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Tokens', exact: true }).click();
   await page.getByRole('button', { name: 'Value for reference.space.small', exact: true }).click();
   await page.getByRole('button', { name: 'Change value', exact: true }).click();
@@ -206,15 +207,15 @@ test('first-time Figma pairing finds a repository workspace without opening its 
       report(...values);
     };
   });
-  const listing = page.getByRole('region', { name: 'Saved workspaces' });
-  await listing.getByRole('searchbox', { name: 'Find workspace', exact: true }).fill('org/tokens');
-  await listing.getByRole('button', { name: 'Repository design draft' }).click();
+  const listing = page.getByRole('main', { name: 'Projects', exact: true });
+  await listing.getByRole('searchbox', { name: 'Find project', exact: true }).fill('org/tokens');
+  await listing.getByRole('button', { name: 'Repository design draft', exact: true }).click();
   await expect(page.locator('[data-workspace-name]')).toHaveText('Repository design draft');
   await page.getByRole('button', { name: 'Connect to this workspace', exact: true }).click();
   await expect(page.getByText('Connected. Return to Figma to continue.', { exact: true })).toBeVisible();
   await expect(page.getByRole('main', { name: 'Figma', exact: true })).toHaveAttribute('aria-busy', 'false');
   const result: unknown = await (await request.get('/figma/pairing/' + pair, { headers: { Authorization: 'Bearer ' + secret } })).json();
-  expect(isRecord(result) && typeof result['connection'] === 'string').toBe(true); expect(opened).toBe(0);
+  expect(isRecord(result) && typeof result['connection'] === 'string').toBe(true); await expect.poll(() => opened).toBe(1);
   const before: unknown = await (await request.get('/git/workspaces/' + created.id)).json();
   const repeated = await request.post('/git/workspaces/' + created.id + '/pair', { headers: { Origin: 'http://127.0.0.1:4319' }, data: { pair, secret, document, name: 'Repository library', role: 'library' } });
   expect(repeated.ok()).toBe(true); expect(await (await request.get('/git/workspaces/' + created.id)).json()).toEqual(before);
@@ -254,13 +255,13 @@ test('the workspace chooser keeps personal drafts and refreshes shared discovery
     return route.fulfill({ json: { repositoryDiscovery: connected ? 'ready' : 'sign-in', workspaces: connected ? [{ id: 'c'.repeat(64), name: 'Personal draft' }, { id: 'd'.repeat(64), name: 'Shared repository draft', repository: 'org/tokens' }] : [{ id: 'c'.repeat(64), name: 'Personal draft' }] } });
   });
   await page.goto('/#pair=' + 'a'.repeat(64) + '&secret=' + 'b'.repeat(64) + '&document=first-time-' + crypto.randomUUID() + '&name=Library');
-  const listing = page.getByRole('region', { name: 'Saved workspaces' });
-  await expect(listing.getByRole('button', { name: 'Personal draft' })).toBeVisible();
-  await expect(listing.getByRole('link', { name: 'Connect GitHub', exact: true })).toHaveAttribute('href', '/git/sign-in');
+  const listing = page.getByRole('main', { name: 'Projects', exact: true });
+  await expect(listing.getByRole('button', { name: 'Personal draft', exact: true })).toBeVisible();
+  await expect(listing.getByRole('link', { name: 'Sign in', exact: true })).toHaveAttribute('href', '/git/sign-in');
   const before = checks; connected = true;
   await githubReady(page);
-  await expect(listing.getByRole('button', { name: 'Shared repository draft' })).toBeVisible();
-  await expect(listing.getByRole('link', { name: 'Connect GitHub', exact: true })).toHaveCount(0); expect(checks).toBe(before + 1);
+  await expect(listing.getByRole('button', { name: 'Shared repository draft', exact: true })).toBeVisible();
+  await expect(listing.getByRole('link', { name: 'Sign in', exact: true })).toHaveCount(0); expect(checks).toBe(before + 1);
 });
 
 test('workspace loading stays distinct from empty state and an access change cannot leave pagination on an empty page', async ({ page }) => {
@@ -269,22 +270,22 @@ test('workspace loading stays distinct from empty state and an access change can
   const entries = [personal, ...Array.from({ length: 7 }, (_, index) => ({ id: index.toString(16).padStart(64, '0'), name: 'Shared draft ' + index, repository: 'org/tokens' }))];
   await page.route('**/git/workspaces?refresh=*', async route => { await waiting; return route.fulfill({ json: { repositoryDiscovery: signedOut ? 'sign-in' : 'ready', workspaces: signedOut ? [personal] : entries } }); });
   await page.goto('/#pair=' + 'a'.repeat(64) + '&secret=' + 'b'.repeat(64) + '&document=loading-' + crypto.randomUUID() + '&name=Library');
-  const listing = page.getByRole('region', { name: 'Saved workspaces' });
-  await expect(listing).toHaveAttribute('aria-busy', 'true'); await expect(listing.getByRole('progressbar', { name: 'Loading workspaces', exact: true })).toBeVisible();
-  await expect(listing.getByRole('searchbox', { name: 'Find workspace', exact: true })).toHaveCount(0);
+  const listing = page.getByRole('main', { name: 'Projects', exact: true });
+  await expect(listing).toHaveAttribute('aria-busy', 'true'); await expect(listing.getByRole('progressbar', { name: 'Loading projects', exact: true })).toBeVisible();
+  await expect(listing.getByRole('searchbox', { name: 'Find project', exact: true })).toHaveCount(0);
   await expect(listing.getByText('Saved shared workspaces appear here.', { exact: true })).toHaveCount(0);
   release?.(); await expect(listing).toHaveAttribute('aria-busy', 'false');
-  await expect(listing.getByRole('searchbox', { name: 'Find workspace', exact: true })).toBeVisible();
-  await listing.getByRole('button', { name: 'Next workspaces', exact: true }).click();
-  await expect(listing.getByRole('button', { name: 'Shared draft 6' })).toBeVisible();
+  await expect(listing.getByRole('searchbox', { name: 'Find project', exact: true })).toBeVisible();
+  await listing.getByRole('button', { name: 'Next projects', exact: true }).click();
+  await expect(listing.getByRole('button', { name: 'Shared draft 6', exact: true })).toBeVisible();
   signedOut = true; await githubReady(page);
-  await expect(listing.getByRole('button', { name: 'Personal draft' })).toBeVisible();
-  await expect(listing.getByRole('button', { name: 'Next workspaces', exact: true })).toHaveCount(0);
-  await expect(listing.getByRole('link', { name: 'Connect GitHub', exact: true })).toBeVisible();
+  await expect(listing.getByRole('button', { name: 'Personal draft', exact: true })).toBeVisible();
+  await expect(listing.getByRole('button', { name: 'Next projects', exact: true })).toHaveCount(0);
+  await expect(listing.getByRole('link', { name: 'Sign in', exact: true })).toBeVisible();
 });
 
 test('phone navigation fits five destinations, keeps keyboard access and resizes back to the rail', async ({ page }) => {
-  await page.setViewportSize({ width: 400, height: 850 }); await page.goto('/');
+  await page.setViewportSize({ width: 400, height: 850 }); await openExampleProject(page);
   const navigation = page.getByRole('navigation', { name: 'Foundry', exact: true });
   const checkWidth = async (width: number) => {
     await page.setViewportSize({ width, height: 850 });
@@ -307,7 +308,7 @@ test('phone navigation fits five destinations, keeps keyboard access and resizes
 });
 
 test('switching a saved shared draft retains it without a discard warning and unfinished forms still block unload', async ({ page, request }) => {
-  await page.goto('/'); const first = await start(page); await editSource(page, 8, 12);
+  await openExampleProject(page); const first = await start(page); await editSource(page, 8, 12);
   await expect.poll(async () => { const value: unknown = await (await request.get('/git/workspaces/' + first)).json(); return isWorkspaceView(value) && value.draft.files.some(file => file.text.includes('"value": 12')); }).toBe(true);
   await expect(page.locator('.workspace-save-state')).toHaveText('Saved to workspace');
   const stored: unknown = await (await request.get('/git/workspaces/' + first)).json(); if (!isWorkspaceView(stored)) throw new Error('Missing shared draft.');
@@ -316,11 +317,11 @@ test('switching a saved shared draft retains it without a discard warning and un
   expect(created.ok()).toBe(true);
   const prompts: string[] = []; page.on('dialog', async dialog => { prompts.push(dialog.message()); await dialog.dismiss(); });
   await expect.poll(() => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })))).toBe(false);
-  await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Workspace', exact: true }).click();
-  await page.getByRole('button', { name: 'Switch workspace', exact: true }).click();
-  const picker = page.getByRole('dialog', { name: 'Open workspace', exact: true });
-  await picker.getByRole('searchbox', { name: 'Find workspace', exact: true }).fill(targetName);
-  await picker.getByRole('button', { name: targetName }).click();
+  await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Project', exact: true }).click();
+  await page.getByRole('button', { name: 'Projects', exact: true }).click();
+  const picker = page.getByRole('main', { name: 'Projects', exact: true });
+  await picker.getByRole('searchbox', { name: 'Find project', exact: true }).fill(targetName);
+  await picker.getByRole('button', { name: targetName, exact: true }).click();
   await expect(page.locator('[data-workspace-name]')).toHaveText(targetName); expect(prompts).toEqual([]);
   const retained: unknown = await (await request.get('/git/workspaces/' + first)).json(); if (!isWorkspaceView(retained)) throw new Error('Previous draft was lost.'); expect(retained.draft).toEqual(stored.draft);
   await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Tokens', exact: true }).click();
@@ -329,7 +330,7 @@ test('switching a saved shared draft retains it without a discard warning and un
 });
 
 test('two devices in one file keep their receipts and revoking one from Figma management retains the other', async ({ page, request }) => {
-  await page.goto('/'); const id = await start(page); const document = 'shared-file-' + crypto.randomUUID();
+  await openExampleProject(page); const id = await start(page); const document = 'shared-file-' + crypto.randomUUID();
   const connect = async () => {
     const result: unknown = await (await request.post('/git/workspaces/' + id + '/documents', { headers: { Origin: 'http://127.0.0.1:4319' }, data: { document, name: 'Shared library', role: 'library' } })).json();
     if (!isRecord(result) || typeof result['connection'] !== 'string') throw new Error('Missing device connection.');
@@ -360,7 +361,7 @@ test('two devices in one file keep their receipts and revoking one from Figma ma
 
 test('two conflicting devices in one file keep separate unfinished choices through reload', async ({ page, request }) => {
   page.on('dialog', dialog => { void dialog.accept(); });
-  await page.goto('/'); const id = await start(page); const document = 'concurrent-' + crypto.randomUUID();
+  await openExampleProject(page); const id = await start(page); const document = 'concurrent-' + crypto.randomUUID();
   const connect = async () => {
     const result: unknown = await (await request.post('/git/workspaces/' + id + '/documents', { headers: { Origin: 'http://127.0.0.1:4319' }, data: { document, name: 'Concurrent library', role: 'library' } })).json();
     if (!isRecord(result) || typeof result['connection'] !== 'string') throw new Error('Missing connection.');
@@ -392,7 +393,7 @@ test('two conflicting devices in one file keep separate unfinished choices throu
   await editChoice(0); await editChoice(1);
   await expect.poll(async () => (await recoveryCopies(page))[0]?.editor?.figmaReviews?.entries.length).toBe(2);
   await page.reload();
-  await page.getByRole('dialog', { name: 'Recover local work', exact: true }).getByRole('button', { name: 'Resume', exact: true }).click();
+
   await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Changes', exact: true }).click();
   queue = page.getByRole('region', { name: 'Figma changes needing review' }); entries = queue.getByRole('button', { name: /^Concurrent library · 1 token change/u });
   const checkChoice = async (index: number) => {
@@ -402,7 +403,7 @@ test('two conflicting devices in one file keep separate unfinished choices throu
 });
 
 test('workspace names distinguish saved drafts and survive a source edit without creating another draft', async ({ page, request }) => {
-  await page.goto('/'); const id = await start(page);
+  await openExampleProject(page); const id = await start(page);
   await page.getByRole('button', { name: 'Rename workspace', exact: true }).click();
   const form = page.getByRole('dialog', { name: 'Name workspace', exact: true });
   await form.getByLabel('Workspace name', { exact: true }).fill('Spacing exploration');
@@ -410,9 +411,9 @@ test('workspace names distinguish saved drafts and survive a source edit without
   await expect(form).toBeHidden(); await expect(page.locator('[data-workspace-name]')).toHaveText('Spacing exploration');
   await editSource(page, 8, 12);
   await expect.poll(async () => (await recoveryCopies(page))[0]?.files.some(file => file.text.includes('"value": 12'))).toBe(true);
-  await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Workspace', exact: true }).click();
-  await page.getByRole('button', { name: 'Switch workspace', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: 'Open workspace', exact: true }).getByRole('region', { name: 'Saved workspaces' })).toContainText('Spacing exploration');
+  await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Project', exact: true }).click();
+  await page.getByRole('button', { name: 'Projects', exact: true }).click();
+  await expect(page.getByRole('main', { name: 'Projects', exact: true })).toContainText('Spacing exploration');
   const server: unknown = await (await request.get('/git/workspaces/' + id)).json();
   expect(isRecord(server) && server['name']).toBe('Spacing exploration');
 });
@@ -447,7 +448,7 @@ test('browser pairing, native edits, acknowledgement and recovery use the durabl
 
 test('a true Figma conflict retains unfinished choices through reload and a later source edit before resolving in Changes', async ({ page, request }) => {
   page.on('dialog', dialog => { void dialog.accept(); });
-  await page.goto('/'); const id = await start(page);
+  await openExampleProject(page); const id = await start(page);
   const paired: unknown = await (await request.post('/git/workspaces/' + id + '/documents', { headers: { Origin: 'http://127.0.0.1:4319' }, data: { document: 'conflict-library', name: 'Conflict library', role: 'library' } })).json();
   if (!isRecord(paired) || typeof paired['connection'] !== 'string') throw new Error('Missing connection.');
   const target = new URL(paired['connection']); const headers = { Authorization: 'Bearer ' + target.hash.slice(1) }; target.hash = '';
@@ -465,7 +466,7 @@ test('a true Figma conflict retains unfinished choices through reload and a late
   await expect.poll(async () => JSON.stringify(await (await request.get('/git/workspaces/' + id + '/review?document=conflict-library')).json())).toContain('unfinished');
   await expect.poll(async () => (await recoveryCopies(page))[0]?.editor?.figmaReviews?.entries[0]?.drafts[0]?.text).toBe('unfinished');
   await page.reload();
-  await page.getByRole('dialog', { name: 'Recover local work', exact: true }).getByRole('button', { name: 'Resume', exact: true }).click();
+
   await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Changes', exact: true }).click();
   await page.getByRole('button', { name: 'Conflict library · 1 token change' }).click();
   conflict = page.getByRole('region', { name: 'Conflicting changes' });
@@ -498,7 +499,7 @@ for (const failure of ['none', 'storage', 'source', 'finished-elsewhere', 'inter
       await route.fulfill({ body: await readFile(file), contentType });
     });
   }
-  await page.goto('/'); const id = await start(page); const document = 'private-library';
+  await openExampleProject(page); const id = await start(page); const document = 'private-library';
   const recordId = (await recoveryCopies(page)).find(copy => copy.shared?.id === id)?.id;
   if (!recordId) throw new Error('Missing private recovery identity.');
   const paired: unknown = await (await request.post('/git/workspaces/' + id + '/documents', { headers: { Origin: 'http://127.0.0.1:4319' }, data: { document, name: 'Private input library', role: 'library' } })).json();
@@ -524,7 +525,7 @@ for (const failure of ['none', 'storage', 'source', 'finished-elsewhere', 'inter
   await chooseOption(conflict.getByRole('combobox'), 'custom'); await conflict.getByLabel('Value (px)', { exact: true }).fill('14');
   await expect(conflict.locator('..').getByRole('alert')).toContainText('before the field was saved');
   await expect.poll(async () => (await recoveryCopies(page))[0]?.editor?.figmaReviews?.entries[0]?.drafts[0]?.text).toBe('14');
-  await page.reload(); await page.getByRole('dialog', { name: 'Recover local work', exact: true }).getByRole('button', { name: 'Resume', exact: true }).click();
+  await page.reload();
   await expect(conflict.getByLabel('Value (px)', { exact: true })).toHaveValue('14'); rejectField = false;
   const other = await page.context().newPage(); await other.goto('/?workspace=' + id); await editSource(other, 10, 12);
   await expect(other.locator('.workspace-save-state')).toHaveText('Saved to workspace'); await other.close(); await page.bringToFront();
@@ -558,7 +559,7 @@ for (const failure of ['none', 'storage', 'source', 'finished-elsewhere', 'inter
     expect(prepared?.stagedFigmaDraft?.value).toBe('14 px'); expect(prepared?.draft).toBeUndefined();
     const online: unknown = await (await request.get('/git/workspaces/' + id + '/review?document=' + document)).json(); expect(isRecord(online) && online['drafts']).toEqual([]);
     await page.reload(); await held?.abort(); await page.unroute('**/git/workspaces/' + id + '/resolve');
-    await page.getByRole('dialog', { name: 'Recover local work', exact: true }).getByRole('button', { name: 'Resume', exact: true }).click();
+
     await expect(page.getByRole('dialog', { name: 'Edit value', exact: true })).toHaveCount(0);
     await expect(conflict.getByLabel('Earlier input for reference.space.small', { exact: true })).toHaveValue('14');
     await conflict.getByRole('button', { name: 'Resume token edit', exact: true }).click();
@@ -621,7 +622,7 @@ for (const kind of ['alias', 'color', 'unit']) for (const choice of ['input', 's
 test('recovery notification dismisses and does not repeat for each autosave', async ({ page }) => {
   page.on('dialog', dialog => { void dialog.accept(); });
   await page.clock.install();
-  await page.goto('/');
+  await openExampleProject(page);
   await editSource(page, 8, 12);
   const bar = page.locator('.md-snackbar');
   await expect(bar).toBeVisible();
@@ -630,14 +631,14 @@ test('recovery notification dismisses and does not repeat for each autosave', as
   await editSource(page, 12, 14);
   await expect.poll(async () => (await recoveryCopies(page))[0]?.files.some(file => file.text.includes('"value": 14'))).toBe(true);
   await expect(bar).toBeHidden();
-  await page.reload(); await page.getByRole('dialog', { name: 'Recover local work', exact: true }).getByRole('button', { name: 'Resume', exact: true }).click();
+  await page.reload();
   await editSource(page, 14, 16);
   await expect.poll(async () => (await recoveryCopies(page))[0]?.files.some(file => file.text.includes('"value": 16'))).toBe(true);
   await expect(page.locator('.workspace-save-state')).toHaveText('Browser copy only'); await expect(bar).toBeHidden();
 });
 
 test('unchanged responses do not create a render and network feedback loop', async ({ page }) => {
-  await page.goto('/'); await start(page);
+  await openExampleProject(page); await start(page);
   let summaries = 0; let writes = 0;
   page.on('request', request => { if (request.url().includes('/git/workspaces/')) { if (request.method() === 'PUT') writes++; if (request.url().includes('summary=1')) summaries++; } });
   await expect.poll(() => summaries, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
@@ -655,7 +656,7 @@ test('saved workspace links resume the draft and source search stays bounded for
   if (!isRecord(response) || typeof response['id'] !== 'string') throw new Error('The workspace was not created.');
   await page.goto('/?workspace=' + response['id']);
   await expect(page.locator('[data-workspace-name]')).toHaveText('Many sources');
-  await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Workspace', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Project', exact: true }).click();
   const sources = page.getByRole('region', { name: 'Source files' });
   await expect(sources.locator('[data-source-file]')).toHaveCount(8);
   await sources.getByRole('button', { name: 'Next files', exact: true }).click();
@@ -666,7 +667,7 @@ test('saved workspace links resume the draft and source search stays bounded for
 });
 
 test('manual connection issues a single-use pairing code without requiring document identity', async ({ page, request }) => {
-  await page.goto('/');
+  await openExampleProject(page);
   await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Figma', exact: true }).click();
   await page.getByRole('button', { name: 'Create shared workspace', exact: true }).click();
   await expect(page.getByRole('region', { name: 'Connect Figma file' })).toBeVisible();

@@ -808,9 +808,11 @@ export function reviewRepositorySources(name: string, baseline: readonly Source[
 
 export function reviewAgainstLatest(workspace: Workspace, latest: Workspace, choices: readonly RepositoryChoice[] = [], renames: readonly SourceRenameChoice[] = []): Review | null {
   const sources = mergeRepositorySources(workspace.baseline, workspace.files, latest.files, choices, renames);
-  const files = openWorkspace(workspace.name, sources).files;
+  const name = readProject(sources)?.name ?? workspace.name;
+  const files = openWorkspace(name, sources).files;
   if (!workspaceChanges({ baseline: latest.files, files }).length) return null;
-  const next = reviewAffectedResolvers(latest, reviewFiles(latest, files, new Set(), '', { knownWorkspace: workspace }));
+  const namedLatest = { ...latest, name };
+  const next = reviewAffectedResolvers(namedLatest, reviewFiles(namedLatest, files, new Set(), '', { knownWorkspace: workspace }));
   if (next.validationErrors?.length) throw new Error(next.validationErrors.join('\n'));
   return next;
 }

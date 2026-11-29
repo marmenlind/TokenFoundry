@@ -41,17 +41,18 @@ import type { RecoveryHandle, RecoveryStatus } from './workspace-recovery.tsx';
 import { ReloadEditor } from './field-boundary.tsx';
 import { newBulkDraft } from './lib/bulk-draft.ts';
 import { useSharedWorkspace } from './lib/shared-workspace.ts';
-import { activeRecovery, navigateLocation, routeView, routeWorkspace, workspaceLocation } from './lib/workspace-location.ts';
+import { activeRecovery, clearActiveRecovery, navigateLocation, routeView, routeWorkspace, workspaceLocation } from './lib/workspace-location.ts';
 import type { WorkspaceDestination } from './lib/workspace-location.ts';
-import { FigmaWorkspace, SourceBrowser, WorkspaceChanges, WorkspaceList, WorkspaceName, WorkspaceStatus } from './workspace-pages.tsx';
-import { createSharedWorkspace, deleteSharedWorkspace, loadSharedWorkspace } from '../integrations/workspace/client.ts';
+import { FigmaWorkspace, SourceBrowser, WorkspaceChanges, WorkspaceName, WorkspaceStatus } from './workspace-pages.tsx';
+import { createSharedWorkspace, loadSharedWorkspace } from '../integrations/workspace/client.ts';
 import { isIdentity } from '../integrations/workspace/model.ts';
 import type { SharedRecovery, WorkspaceInput, WorkspaceView } from '../integrations/workspace/model.ts';
+import { listRecovery, readRecoveryExport } from './lib/recovery.ts';
 import type { RecoveryWork } from './lib/recovery.ts';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import type { Root } from 'react-dom/client';
-import { AlertCircle, Archive, ArrowLeftRight, ArrowRightLeft, ArrowUpRight, BookOpen, ChevronLeft, ChevronRight, CirclePlus, ClipboardPaste, Command, Copy, DesktopCloud, Download, FileCode, FileDiff, FileInput, FileText, FolderOpen, FolderPlus, GitCompareArrows, History, Keyboard, Moon, PanelLeftClose, PanelLeftOpen, PanelRight, PanelRightClose, Pencil, Plus, Redo2, Search, Shapes, SlidersHorizontal, Sun, TextCursorInput, Tokens, Trash2, Undo2, X } from './icons.tsx';
+import { AlertCircle, Archive, ArrowRightLeft, ArrowUpRight, ChevronLeft, ChevronRight, CirclePlus, ClipboardPaste, Command, Copy, DesktopCloud, Download, FileDiff, FileInput, FileText, FolderOpen, FolderPlus, GitCompareArrows, Keyboard, Moon, PanelLeftClose, PanelLeftOpen, PanelRight, PanelRightClose, Pencil, Plus, Redo2, Search, Shapes, SlidersHorizontal, Sun, TextCursorInput, Tokens, Trash2, Undo2, X } from './icons.tsx';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Card, ChipSelect, Disclosure, Button, ButtonLink, IconButton, Loading, NavigationBar, NavigationRail, NavigationItem, Progress, SideSheet, Select, SelectOption, TextField } from '@token-catalog/forge-react';
 import { BulkEditDialog, selectionEditLabels } from './bulk-edit-dialog.tsx';
@@ -92,13 +93,14 @@ import { displayInput, inputFormat, readInput, validateInputValue } from './lib/
 import { canEditType, defaultValue } from './lib/value-shape.ts';
 import { referenceProblems, leafName, parentPath, referenceLabel } from '../lib/document.ts';
 import { download, downloadPatch, downloadProject, openExample, openFiles } from './lib/sources.ts';
-import { isProjectFile, openProjectArchive, projectRoot, readProject } from '../lib/project.ts';
+import { isProjectFile, projectRoot, projectSources } from '../lib/project.ts';
 import { discardWorkspaceChanges, portableWorkspace, reviewAddSources } from '../lib/workspace.ts';
 import { openLocalFolder } from './lib/local-folder.ts';
 import { attachDestination, destinationSources } from '../lib/destination.ts';
-import type { ArchiveRecovery, FolderRecovery } from './lib/recovery.ts';
+import type { FolderRecovery } from './lib/recovery.ts';
 import { handleAccess, rememberDestination, savedDestinations } from './lib/saved-destinations.ts';
-import { projectFileDestination } from './lib/project-file.ts';
+import { ProjectConnection } from './project-connection.tsx';
+import { ProjectsHome } from './projects-home.tsx';
 import { SourceRenames } from '../lib/source-renames.ts';
 import type { SourceRenameChoice } from '../lib/source-renames.ts';
 import { SourceRenamesDialog } from './source-renames-dialog.tsx';
@@ -166,6 +168,10 @@ const viewTitles: Record<WorkspaceDestination, string> = {
 
 const nextFrame = () => new Promise<void>(resolve => { requestAnimationFrame(() => resolve()); });
 
+function repositoryBasis(work: Workspace, connection: WorkspaceConnection): Workspace {
+    return connection.snapshot?.completedRequest === 'closed' && connection.snapshot.reconciliationBase ?
+      { ...work, baseline: connection.snapshot.reconciliationBase } : work;
+  }
 function Editor({ Connector, proposalLink }: { Connector: ComponentType<WorkspaceConnectorProps> | null; proposalLink: string }) {
   const recoveryHandle = useRef<RecoveryHandle>(null);
   const reloadEditor = useCallback(async () => {
@@ -173,8 +179,10 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     window.location.reload();
     return true;
   }, []);
-  const [workspace, setData] = useState(openExample);
+  const [workspace, setData] = useState(() => openWorkspace('Untitled', projectSources('Untitled', [])));
   const [projectOpened, setProjectOpened] = useState(false);
+  const [closeFailed, setCloseFailed] = useState(false);
+  const [homeAction, setHomeAction] = useState<'create' | 'open'>();
   const [workspaceId, setWorkspaceId] = useState<string>(() => crypto.randomUUID());
   const [initialWorkspace] = useState(() => { const id = new URLSearchParams(window.location.search).get('workspace'); return import.meta.env.MODE !== 'static' && isIdentity(id) ? id : undefined; });
   const [startupRecord] = useState(activeRecovery);
@@ -190,10 +198,9 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
   const localSave = localSaves.get(workspaceId);
   const [sharedRecovery, setSharedRecovery] = useState<{ client: string; value?: SharedRecovery }>(() => ({ client: workspaceId }));
   const [sharedWanted, setSharedWanted] = useState(new Set<string>());
-  const [showRecoveryAtStartup] = useState(() => !window.location.hash.includes('pair='));
   useEffect(() => {
-    if (import.meta.env.MODE !== 'static' && sharedRecovery.client === workspaceId && sharedRecovery.value?.origin === window.location.origin) workspaceLocation(sharedRecovery.value.id);
-  }, [sharedRecovery, workspaceId]);
+    if (projectOpened && import.meta.env.MODE !== 'static' && sharedRecovery.client === workspaceId && sharedRecovery.value?.origin === window.location.origin) workspaceLocation(sharedRecovery.value.id);
+  }, [projectOpened, sharedRecovery, workspaceId]);
   const rememberShared = useCallback((value: SharedRecovery) => {
     setSharedRecovery(previous => previous.client === workspaceId && !sameSourceValue(previous.value, value) ? { client: workspaceId, value } : previous);
   }, [workspaceId]);
@@ -236,9 +243,11 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     if (historyMode !== 'none') navigateLocation(next, undefined, changed ? historyMode : 'replace');
   }, []);
   useEffect(() => {
-    navigateLocation(navigation.current.view, undefined, 'replace');
-  }, []);
-  const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
+    if (!initialWorkspace && !new URLSearchParams(window.location.search).has('project')) {
+      const url = new URL(window.location.href); url.pathname = '/';
+      window.history.replaceState(window.history.state, '', url);
+    } else navigateLocation(navigation.current.view, undefined, 'replace');
+  }, [initialWorkspace]);
   const [sharedConflictOpen, setSharedConflictOpen] = useState(false);
   const [sharedChoices, setSharedChoices] = useState<RepositoryChoiceDraft[]>([]);
   const [incomingReview, setIncomingReview] = useState('');
@@ -261,23 +270,18 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
   const folderLocationRef = useRef(folderLocation);
   useLayoutEffect(() => { folderLocationRef.current = folderLocation; }, [folderLocation]);
   const [destinationReview, setDestinationReview] = useState<{ observed: Snapshot; root: string; target: SaveTarget; conflicts: RepositoryConflict[]; choices: RepositoryChoiceDraft[] }>();
-  const [reviewDestination, setReviewDestination] = useState<'primary' | 'folder' | 'archive'>('primary');
-  const [archiveTarget, setArchiveTarget] = useState<{ destination: Awaited<ReturnType<typeof projectFileDestination>>; acknowledged: Snapshot; phase: 'saved' | 'saving' | 'failed' | 'checking' | 'changed' | 'permission' }>();
-  const [archiveLocation, setArchiveLocation] = useState<ArchiveRecovery>();
-  const [archiveReview, setArchiveReview] = useState<{ conflicts: RepositoryConflict[]; choices: RepositoryChoiceDraft[] }>();
-  const [saveAsOpen, setSaveAsOpen] = useState(false);
+  const [reviewDestination, setReviewDestination] = useState<'primary' | 'folder'>('primary');
   const [restoreLocations, setRestoreLocations] = useState<string>();
   const rememberedLocations = useRef<Awaited<ReturnType<typeof savedDestinations>>>({});
   const [folderState, setFolderState] = useState<'verified' | 'checking' | 'pending' | 'failed'>('pending');
   const [folderReview, setFolderReview] = useState<{ conflicts: RepositoryConflict[]; choices: RepositoryChoiceDraft[] }>();
-  const [sourceMoveReview, setSourceMoveReview] = useState<{ kind: 'folder' | 'archive' | 'repository'; questions: SourceRenames['renames']; choices: SourceRenameChoice[] }>();
+  const [sourceMoveReview, setSourceMoveReview] = useState<{ kind: 'folder' | 'repository'; questions: SourceRenames['renames']; choices: SourceRenameChoice[] }>();
   const [revisionReview, setRevisionReview] = useState<'current' | 'stale' | 'refreshed'>('current');
   const [repositoryOperation, setRepositoryOperation] = useState<RepositoryOperation>();
   const [repositoryReview, setRepositoryReview] = useState<{ draft: Review; connection: WorkspaceConnection; conflicts: RepositoryConflict[]; choices: RepositoryChoiceDraft[]; renames?: SourceRenameChoice[] }>();
   const [submittedUrl, setSubmittedUrl] = useState('');
   const [linkedProposal, setLinkedProposal] = useState(proposalLink);
   const [importChanges, setImportChanges] = useState(false);
-  const [recoveryOpen, setRecoveryOpen] = useState(false);
   const [recoveredFolder, setRecoveredFolder] = useState(false);
   const [offlineGit, setOfflineGit] = useState<RepositorySnapshot>();
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
@@ -344,7 +348,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
   const setResolution = useVariantResolution(editModel, defaultVariantInputs, largeWorkspace);
   const current = editModel ? setResolution.value : resolution;
   const data = workspace;
-  const openingLinked = loadingLinked && startupReady && !recoveryOpen;
+  const openingLinked = loadingLinked && startupReady;
   const projectLabel = loadingLinked ? openingLinked ? 'Opening workspace…' : 'TokenFoundry' : data.name;
   const currentData = useRef(data);
   useLayoutEffect(() => { currentData.current = data; }, [data]);
@@ -459,7 +463,6 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
   const selectedTokenLabel = selectionCount + (checked.size === 1 ? ' token' : ' tokens');
   const hiddenChecked = checked.size - rows.filter(([path]) => checked.has(path)).length;
   const hasChanges = useMemo(() => workspaceChanges(data).length > 0, [data]);
-  const archiveSaved = useMemo(() => archiveTarget?.phase === 'saved' && sameSources(destinationSources(archiveTarget.acknowledged), destinationSources(data.files)), [archiveTarget, data.files]);
   const sourceDirty = !!sourceLocation && sourceDraft?.file === sourceLocation.file && sourceDraft.text !== data.files.find(file => file.path === sourceLocation.file)?.text;
   useLayoutEffect(() => { editingGeneration.current++; }, [data, draft, bulkEdit, variantDirty, sourceDirty, review, finalReview, repositoryReview, sharedConflictOpen]);
   const sharedInput = useMemo<WorkspaceInput>(() => {
@@ -476,8 +479,8 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     if (remote.repository && Connector) setSaveTarget({ kind: 'pull-request', connection: snapshotConnection({ ...remote.repository, files: remote.baseline.files }) });
   }
   const shared = useSharedWorkspace({ client: workspaceId, snapshot: sharedInput, recovery: sharedRecovery.value,
-    enabled: !!sharedRecovery.value || sharedWanted.has(workspaceId) || saveTarget?.kind === 'pull-request',
-    canApplyRemote: !busy && !archiveReview && !sourceMoveReview && !folderReview && !destinationReview && !draft && !preparedIncoming && !bulkEdit && !relocate && !paste && !sourceFileAction && !variantDirty && !sourceDirty && !review && !finalReview && !repositoryReview && !sharedConflictOpen && !sharedChoices.length,
+    enabled: projectOpened && (!!sharedRecovery.value || sharedWanted.has(workspaceId) || saveTarget?.kind === 'pull-request'),
+    canApplyRemote: !busy && !sourceMoveReview && !folderReview && !destinationReview && !draft && !preparedIncoming && !bulkEdit && !relocate && !paste && !sourceFileAction && !variantDirty && !sourceDirty && !review && !finalReview && !repositoryReview && !sharedConflictOpen && !sharedChoices.length,
     replace: replaceShared, remember: rememberShared });
   const ensureShared = useCallback(async () => {
     if (shared.view) return shared.view;
@@ -488,14 +491,13 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
   }, [shared, sharedInput, workspaceId]);
   function restoreShared(remote: WorkspaceView, _openedAt = navigation.current.version, historyMode: 'push' | 'replace' | 'none' = 'push') {
     confirmReplace(() => {
-      const destination = navigation.current.view;
+      const destination = window.location.hash.includes('pair=') ? 'figma' : navigation.current.view;
       const client = crypto.randomUUID();
       const next = portableWorkspace({ ...openWorkspace(remote.name, remote.draft.files), baseline: remote.baseline.files }, remote.repository?.root);
       activate(next, remote.repository && Connector ? { kind: 'pull-request', connection: snapshotConnection({ ...remote.repository, files: remote.baseline.files }) } : null, undefined, client,
         { view: destination, sharedId: remote.id, historyMode });
       setDirty(workspaceChanges(next).length > 0);
       setSharedRecovery({ client, value: { id: remote.id, origin: window.location.origin, accepted: remote.draft, checkpoint: remote.baseline, ...(remote.repository ? { repository: remote.repository } : {}) } });
-      setRecoveryOpen(false); setWorkspacePickerOpen(false);
     }, () => workspaceLocation(shared.current().view?.id ?? sharedRecovery.value?.id));
   }
   async function resumeShared(id: string, historyMode: 'push' | 'replace' | 'none' = 'push') {
@@ -522,14 +524,14 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     ...(incomingDrafts.length ? { figmaReviews: { open: incomingReview, entries: incomingDrafts } } : {}),
   } : undefined, [activeColumn, bulkDraft, bulkEdit, comparing, definitionEdit, draft, editingSet, group, incomingDrafts, incomingReview, inspectorOpen, preparedIncoming, primary, resolverFile, secondary, selected, sharedChoices, sharedConflictOpen, sourceDirty, sourceDraft, sourceLocation, variantDirty, variantDraft]);
   const recoveryWork = useMemo<RecoveryWork>(() => ({ name: data.name, files: snapshot(data).map(({ path, text }) => ({ path, text })),
-    baseline: data.baseline.map(({ path, text }) => ({ path, text })), folder: !!folderTarget || recoveredFolder,
+    baseline: data.baseline.map(({ path, text }) => ({ path, text })),
+    ...(shared.view?.documents.length ? { figmaDocuments: shared.view.documents.length } : {}), folder: !!folderTarget || recoveredFolder,
     ...(folderLocation ? { folderLocation } : {}),
-    ...(archiveLocation ? { archiveLocation } : {}),
     ...(saveTarget?.kind === 'pull-request' && saveTarget.connection.snapshot ? { github: saveTarget.connection.snapshot } : offlineGit ? { github: offlineGit } : {}),
     ...(recoveryEditor ? { editor: recoveryEditor } : {}),
     ...(repositoryReview?.connection.snapshot ? { repositoryReview: { snapshot: repositoryReview.connection.snapshot, choices: repositoryReview.choices, ...(repositoryReview.renames ? { renames: repositoryReview.renames } : {}) } } : {}),
     ...(sharedRecovery.value ? { shared: sharedRecovery.value } : {}),
-  }), [data, offlineGit, recoveredFolder, recoveryEditor, repositoryReview, saveTarget, sharedRecovery, folderLocation, folderTarget, archiveLocation]);
+  }), [data, offlineGit, recoveredFolder, recoveryEditor, repositoryReview, saveTarget, sharedRecovery, folderLocation, folderTarget, shared.view?.documents.length]);
 
   function activate(
     next: Workspace,
@@ -541,7 +543,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     next = portableWorkspace(next, target?.kind === 'pull-request' ? target.connection.root : undefined);
     setProjectOpened(true);
     const nextId = recoveryId ?? crypto.randomUUID();
-    const nextView = routing?.view ?? 'tokens';
+    const nextView = routing?.view ?? (window.location.hash.includes('pair=') ? 'figma' : 'tokens');
     const sharedId = routing?.sharedId === undefined ? null : routing.sharedId;
     const historyMode = routing?.historyMode ?? 'push';
     initialNavigationHandled.current = true; workspaceOpen.current++;
@@ -556,7 +558,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     setIncomingDrafts([]); setIncomingReview('');
     setPreparedIncoming(undefined);
     setView(nextView, 'none');
-    if (historyMode !== 'none') navigateLocation(nextView, sharedId, historyMode);
+    if (historyMode !== 'none') navigateLocation(nextView, sharedId, historyMode, nextId);
     setData(next);
     setInitiallyExpanded(initialBranch);
     setResolverFile('');
@@ -576,8 +578,6 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     setFolderTarget(target?.kind === 'folder' ? target : null);
     setFolderLocation(target?.kind === 'folder' ? target.location : undefined);
     setReviewDestination('primary'); setDestinationReview(undefined);
-    setArchiveTarget(undefined);
-    setArchiveLocation(undefined); setArchiveReview(undefined); setSaveAsOpen(false);
     rememberedLocations.current = {}; setRestoreLocations(undefined);
     setFolderState(target?.kind === 'folder' ? 'verified' : 'pending');
     setFolderReview(undefined);
@@ -605,11 +605,6 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     } finally {
       setBusy(false);
     }
-  }
-
-  function activateRepositoryCheckpoint(...args: Parameters<typeof activate>) {
-    activate(...args);
-    setFolderTarget(folderTarget); setFolderLocation(folderLocation); setArchiveTarget(archiveTarget); setArchiveLocation(archiveLocation); setRecoveredFolder(recoveredFolder);
   }
 
   async function persistFolderLocation(location: FolderRecovery) {
@@ -700,6 +695,16 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     setError('');
     try {
       await nextFrame();
+      if (!isFolder && files.length === 1 && files[0]?.name.endsWith('.json')) {
+        const text = await files[0].text();
+        let value: unknown;
+        try { value = JSON.parse(text.replace(/^\uFEFF/u, '')); } catch { /* Token parsing reports malformed source text. */ }
+        if (isRecord(value) && value['format'] === 'token-foundry/recovery') {
+          const record = readRecoveryExport(text);
+          recoveryHandle.current?.open({ ...record, id: crypto.randomUUID(), revision: 0, updated: Date.now() });
+          return;
+        }
+      }
       activate(await openFiles(files, isFolder));
     } catch (failure) {
       setError(errorMessage(failure));
@@ -727,22 +732,6 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     finally { setBusy(false); }
   }
 
-  async function saveProjectFile(choose: boolean) {
-    if (busy) return;
-    if (!choose && archiveTarget) { await reconcileArchive(true); return; }
-    if (!window.showSaveFilePicker) { downloadProject(data); return; }
-    setBusy(true); setError('');
-    try {
-      const destination = await projectFileDestination(await window.showSaveFilePicker({
-        suggestedName: data.name.replace(/[^\p{L}\p{N}._ -]/gu, '-') + '.foundry',
-        types: [{ description: 'TokenFoundry project', accept: { 'application/zip': ['.foundry'] } }],
-      }));
-      await writeArchive(destination, data);
-    } catch (failure) {
-      if (!(failure instanceof DOMException && failure.name === 'AbortError')) setError(errorMessage(failure));
-    } finally { setBusy(false); }
-  }
-
   async function loadProposal(file: File) {
     if (draft || review || busy) return;
     setBusy(true);
@@ -757,73 +746,6 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     }
   }
 
-  async function writeArchive(destination: Awaited<ReturnType<typeof projectFileDestination>>, work: Workspace) {
-    flushSync(() => { setArchiveLocation(destination.checkpoint()); setArchiveTarget({ destination, acknowledged: [], phase: 'saving' }); });
-    try {
-      if (!await recoveryHandle.current?.flush()) throw new Error('Recovery could not be saved. Your project file was not changed.');
-      await destination.save(work);
-      const checkpoint = destination.checkpoint();
-      setArchiveLocation(checkpoint); setArchiveTarget({ destination, acknowledged: checkpoint.baseline, phase: 'saved' });
-      const next = { ...work, baseline: saveTarget ? data.baseline : work.files };
-      setData(next); setDirty(workspaceChanges(next).length > 0); setStatus('Project saved.');
-      await rememberDestination(workspaceId, 'archive', destination.handle).catch(() => setStatus('Project saved. This browser could not remember the destination.'));
-    } catch (failure) { setArchiveTarget({ destination, acknowledged: destination.checkpoint().baseline, phase: 'failed' }); throw failure; }
-  }
-
-  async function reconcileArchive(saving = false, choices: readonly RepositoryChoice[] = [], renames: readonly SourceRenameChoice[] = [], destination = archiveTarget?.destination) {
-    if (!destination || busy) return;
-    setBusy(true); setError('');
-    try {
-      if (await handleAccess(destination.handle, saving) !== 'granted') { setArchiveTarget(previous => previous ? { ...previous, phase: 'permission' } : previous); return; }
-      const before = destination.checkpoint().baseline;
-      const refreshed = await destination.refresh(data, choices, renames.length ? renames : archiveLocation?.renames);
-      const checkpoint = destination.checkpoint();
-      const externalChanged = !sameSources(before, checkpoint.baseline);
-      const updated = { ...refreshed, baseline: saveTarget ? data.baseline : refreshed.baseline };
-      if (!sameSources(data.files, updated.files)) setHistory(previous => ({ past: [...previous.past, snapshot(data)], future: [] }));
-      setData(updated); setDirty(workspaceChanges(updated).length > 0);
-      setArchiveLocation(checkpoint); setArchiveTarget({ destination, acknowledged: checkpoint.baseline, phase: 'saved' });
-      setArchiveReview(undefined); setSourceMoveReview(undefined);
-      if (saving && workspaceChanges(refreshed).length) {
-        if (externalChanged || choices.length || renames.length) {
-          setReviewDestination('archive'); setFinalReview(await runWorkspaceReview({ kind: 'save', workspace: refreshed }));
-        } else await writeArchive(destination, updated);
-      }
-    } catch (failure) {
-      if (failure instanceof SourceRenames) { setSourceMoveReview({ kind: 'archive', questions: failure.renames, choices: archiveLocation?.renames ?? [] }); setArchiveTarget(previous => previous ? { ...previous, phase: 'changed' } : previous); }
-      else if (failure instanceof RepositoryConflicts) { setArchiveReview({ conflicts: failure.conflicts, choices: archiveLocation?.choices ?? [] }); setArchiveTarget(previous => previous ? { ...previous, phase: 'changed' } : previous); }
-      else { setError(errorMessage(failure)); setArchiveTarget(previous => previous ? { ...previous, phase: 'failed' } : previous); }
-    } finally { setBusy(false); }
-  }
-
-  async function openProjectFile() {
-    if (!window.showOpenFilePicker || busy) return;
-    try {
-      const [handle] = await window.showOpenFilePicker({ types: [{ description: 'TokenFoundry project', accept: { 'application/zip': ['.foundry'] } }] });
-      if (!handle) return;
-      const files = openProjectArchive(new Uint8Array(await (await handle.getFile()).arrayBuffer()));
-      const work = openWorkspace(readProject(files)?.name ?? handle.name, files);
-      const destination = await projectFileDestination(handle, { name: handle.name, baseline: files });
-      const refreshed = await destination.refresh(work);
-      const localId = crypto.randomUUID(); activate(refreshed, null, undefined, localId);
-      setArchiveLocation(destination.checkpoint()); setArchiveTarget({ destination, acknowledged: files, phase: 'saved' });
-      await rememberDestination(localId, 'archive', handle).catch(() => setStatus('Project opened. This browser could not remember the destination.'));
-    } catch (failure) { if (!(failure instanceof DOMException && failure.name === 'AbortError')) setError(errorMessage(failure)); }
-  }
-
-  async function reconnectArchive() {
-    if (!archiveLocation || busy) return;
-    try {
-      const remembered = archiveTarget?.destination.handle ?? rememberedLocations.current.archive;
-      const handle = remembered ?? (await window.showOpenFilePicker?.({ types: [{ description: 'TokenFoundry project', accept: { 'application/zip': ['.foundry'] } }] }))?.[0];
-      if (!handle || await handleAccess(handle, true) !== 'granted') { setStatus('File access is needed.'); return; }
-      const destination = await projectFileDestination(handle, archiveLocation);
-      setArchiveTarget({ destination, acknowledged: archiveLocation.baseline, phase: 'changed' });
-      await rememberDestination(workspaceId, 'archive', handle).catch(() => setStatus('This browser could not remember the destination.'));
-      await reconcileArchive(false, [], [], destination);
-    } catch (failure) { setError(errorMessage(failure)); }
-  }
-
   const restoreFolderDestination = useEffectEvent((handle: FileSystemDirectoryHandle) => chooseFolderDestination(true, handle));
   const restoreDestinations = useEffectEvent(async (handles: Awaited<ReturnType<typeof savedDestinations>>, active: () => boolean) => {
     try {
@@ -833,14 +755,6 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
         await restoreFolderDestination(handles.folder); await nextFrame();
       }
       if (!active()) return;
-      if (handles.archive && archiveLocation) {
-        const destination = await projectFileDestination(handles.archive, archiveLocation);
-        const access = await handleAccess(handles.archive);
-        if (active()) {
-          setArchiveTarget({ destination, acknowledged: archiveLocation.baseline, phase: access === 'granted' ? 'changed' : 'permission' });
-          await nextFrame(); if (active()) await checkArchiveOnFocus();
-        }
-      }
     } catch (failure) { if (active()) setStatus('Reconnect the saved destination. ' + errorMessage(failure)); }
   });
   useEffect(() => {
@@ -852,8 +766,6 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
 
   function saveCurrentProject() {
     if (busy) return;
-    if (archiveTarget) { void saveProjectFile(false); return; }
-    if (archiveLocation) { void reconnectArchive(); return; }
     if (folderTarget) {
       setReviewDestination('folder');
       const work = { ...data, baseline: destinationSources(folderLocation?.baseline ?? [], projectRoot(data.files).replace(/\/$/u, '')) };
@@ -861,7 +773,9 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
       return;
     }
     if (recoveredFolder) { void chooseFolderDestination(true, rememberedLocations.current.folder); return; }
-    setSaveAsOpen(true);
+    if (saveTarget?.kind === 'pull-request') { void reviewForSave(); return; }
+    setView('workspace');
+    if (shared.view) void shared.sync();
   }
 
   async function reviewLinkedProposal() {
@@ -890,7 +804,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     return () => cancelAnimationFrame(frame);
   }, [focusRequest]);
 
-  const hasUnsavedWork = dirty && !shared.draftSaved && !archiveSaved || !!draft || variantDirty || sourceDirty || !!review || !!finalReview || !!repositoryReview || sharedConflictOpen || !!sharedChoices.length || !!incomingDrafts.length || !!bulkEdit || !!relocate || !!paste;
+  const hasUnsavedWork = projectOpened && (dirty && !shared.draftSaved || !!draft || variantDirty || sourceDirty || !!review || !!finalReview || !!repositoryReview || sharedConflictOpen || !!sharedChoices.length || !!incomingDrafts.length || !!bulkEdit || !!relocate || !!paste);
   useEffect(() => {
     if (!hasUnsavedWork) return undefined;
     function warn(event: BeforeUnloadEvent) {
@@ -1034,10 +948,11 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     select('');
   });
   const saveShortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (!projectOpened) return;
     if (event.defaultPrevented || event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 's') return;
     event.preventDefault();
-    if (menuDisabled || draft || sourceDirty || variantDirty || review || finalReview || importChanges || recoveryOpen || saveAsOpen || folderReview || archiveReview || sourceMoveReview || destinationReview || replacePrompt) return;
-    if (event.shiftKey) setSaveAsOpen(true); else saveCurrentProject();
+    if (menuDisabled || draft || sourceDirty || variantDirty || review || finalReview || importChanges || folderReview || sourceMoveReview || destinationReview || replacePrompt) return;
+    if (event.shiftKey) setView('workspace'); else saveCurrentProject();
   });
   const enterGridFromPage = useEffectEvent((event: KeyboardEvent) => {
     if (view !== 'tokens' || event.defaultPrevented || menuDisabled || event.altKey || event.ctrlKey ||
@@ -1066,6 +981,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     cell?.focus({ preventScroll: true });
   });
   useEffect(() => {
+    if (!projectOpened) return undefined;
     const pane = workspacePane.current;
     const footer = workspaceFooter.current;
     const onKeyDown = (event: KeyboardEvent) => handleGridShortcut(event);
@@ -1085,7 +1001,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
       window.removeEventListener('keydown', onPageKeyDown);
       window.removeEventListener('keydown', onSaveKeyDown, true);
     };
-  }, []);
+  }, [projectOpened]);
 
   function jump(path: string) {
     const parent = parentPath(path);
@@ -1538,7 +1454,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
   }
 
   function confirmReplace(proceed: () => void, onCancel?: () => void) {
-    if (!hasUnsavedWork) { proceed(); return; }
+    if (!projectOpened || !hasUnsavedWork) { proceed(); return; }
     setReplacePrompt({ proceed, cancel: onCancel });
   }
 
@@ -1548,10 +1464,9 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     if (sharedConflictOpen || sharedChoices.length) { setView('changes'); setSharedConflictOpen(true); return; }
     setBusy(true);
     setError('');
-    const archive = !!archiveTarget && !saveTarget;
-    setReviewDestination(archive ? 'archive' : 'primary');
+    setReviewDestination('primary');
     try {
-      const work = archive ? { ...data, baseline: destinationSources(archiveLocation?.baseline ?? [], projectRoot(data.files).replace(/\/$/u, '')) } : data;
+      const work = data;
       setFinalReview(await runWorkspaceReview({ kind: 'save', workspace: work }));
     } catch (failure) {
       setError(errorMessage(failure));
@@ -1561,7 +1476,6 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
   }
 
   async function saveFinalReview() {
-    if (reviewDestination === 'archive') { await saveReviewedArchive(); return; }
     const target = reviewDestination === 'folder' ? folderTarget : saveTarget;
     if (!finalReview || busy || finalReview.validationErrors?.length) return;
     if (!target) {
@@ -1595,20 +1509,20 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
         if (revisionReview === 'stale') {
           const connection = await target.connection.refresh();
           let refreshed: Review | null;
-          try { refreshed = reviewAgainstLatest(next, connection.workspace); }
+          const basis = repositoryBasis(next, connection);
+          try { refreshed = reviewAgainstLatest(basis, connection.workspace); }
           catch (failure) {
             if (failure instanceof SourceRenames) {
-              setRepositoryReview({ draft: finalReview, connection, conflicts: [], choices: [] });
+              setRepositoryReview({ draft: reviewWorkspace(basis), connection, conflicts: [], choices: [] });
               setSourceMoveReview({ kind: 'repository', questions: failure.renames, choices: [] }); setFinalReview(null); return;
             }
             if (!(failure instanceof RepositoryConflicts)) throw failure;
-            setRepositoryReview({ draft: finalReview, connection, conflicts: failure.conflicts, choices: [] });
+            setRepositoryReview({ draft: reviewWorkspace(basis), connection, conflicts: failure.conflicts, choices: [] });
             setFinalReview(null);
             return;
           }
-          const savedView = navigation.current.view;
-          activateRepositoryCheckpoint(refreshed?.next ?? connection.workspace, { kind: 'pull-request', connection }, undefined, workspaceId,
-            { view: savedView, sharedId: shared.current().view?.id ?? sharedRecovery.value?.id ?? null, historyMode: 'replace' });
+          applyRepositoryCheckpoint(refreshed?.next ?? connection.workspace, connection);
+          setFinalReview(refreshed);
           if (refreshed) {
             setDirty(true);
             setFinalReview(refreshed);
@@ -1660,28 +1574,48 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     }
   }
 
-  async function saveReviewedArchive() {
-    const destination = archiveTarget?.destination;
-    if (!destination || !finalReview || busy || finalReview.validationErrors?.length) return;
-    setBusy(true); setError('');
-    try {
-      const next = finalReview.next;
-      const refreshed = await destination.refresh(next, [], archiveLocation?.renames);
-      const updated = { ...refreshed, baseline: saveTarget ? data.baseline : refreshed.baseline };
-      setArchiveLocation(destination.checkpoint());
-      if (!sameSources(next.files, refreshed.files) || !sameSources(next.baseline, refreshed.baseline)) {
-        setData(updated); setDirty(workspaceChanges(updated).length > 0);
-        setArchiveTarget({ destination, acknowledged: destination.checkpoint().baseline, phase: 'saved' });
-        setFinalReview(workspaceChanges(refreshed).length ? await runWorkspaceReview({ kind: 'save', workspace: refreshed }) : null);
-        return;
-      }
-      await writeArchive(destination, updated); setFinalReview(null);
-    } catch (failure) {
-      if (failure instanceof SourceRenames) { setSourceMoveReview({ kind: 'archive', questions: failure.renames, choices: archiveLocation?.renames ?? [] }); setFinalReview(null); }
-      else if (failure instanceof RepositoryConflicts) { setArchiveReview({ conflicts: failure.conflicts, choices: archiveLocation?.choices ?? [] }); setFinalReview(null); }
-      else { setError(errorMessage(failure)); setArchiveTarget(previous => previous ? { ...previous, phase: 'failed' } : previous); }
-    } finally { setBusy(false); }
+  function applyRepositoryCheckpoint(work: Workspace, connection: WorkspaceConnection) {
+    if (!sameSources(data.files, work.files)) setHistory(previous => ({ past: [...previous.past, snapshot(data)], future: [] }));
+    setData(work); setDirty(workspaceChanges(work).length > 0);
+    if (Connector) setSaveTarget({ kind: 'pull-request', connection });
+    else { setOfflineGit(connection.snapshot); setSaveTarget(previous => previous?.kind === 'folder' ? previous : null); }
+    setSubmittedUrl(Connector ? connection.pullRequest ?? '' : ''); setRevisionReview('current');
   }
+  async function checkRepository() {
+    if (saveTarget?.kind !== 'pull-request' || busy || repositoryReview || review || finalReview || destinationReview || sourceMoveReview) return;
+    const generation = editingGeneration.current;
+    const connection = saveTarget.connection;
+    setBusy(true); setError(''); setRepositoryOperation({ client: workspaceId, phase: 'checking' });
+    try {
+      const latest = await connection.refresh();
+      if (generation !== editingGeneration.current) { setStatus('GitHub changed while you were editing. Check again to load its updates.'); return; }
+      const basis = repositoryBasis(data, latest);
+      let updated: Review | null;
+      try { updated = reviewAgainstLatest(basis, latest.workspace); }
+      catch (failure) {
+        if (failure instanceof SourceRenames) {
+          setRepositoryReview({ draft: reviewWorkspace(basis), connection: latest, conflicts: [], choices: [] });
+          setSourceMoveReview({ kind: 'repository', questions: failure.renames, choices: [] });
+        } else if (failure instanceof RepositoryConflicts) setRepositoryReview({ draft: reviewWorkspace(basis), connection: latest, conflicts: failure.conflicts, choices: [] });
+        else throw failure;
+        setRevisionReview('stale'); return;
+      }
+      applyRepositoryCheckpoint(updated?.next ?? latest.workspace, latest);
+      setStatus(latest.snapshot?.completedRequest === 'merged' ? 'Merge request merged. Project updated from GitHub.' : latest.snapshot?.completedRequest === 'closed' ? 'Merge request closed. Your draft is retained for a new request.' : 'GitHub is up to date.');
+    } catch (failure) { setError(errorMessage(failure)); }
+    finally { setBusy(false); setRepositoryOperation(undefined); }
+  }
+  const checkGitOnOpen = useEffectEvent(async () => {
+    await nextFrame();
+    // Attaching a destination already read its checkpoint. Keep its first review immutable.
+    if (saveTarget?.kind === 'pull-request' && !saveTarget.connection.snapshot?.destinationPaths) await checkRepository();
+  });
+  const repositoryName = saveTarget?.kind === 'pull-request' ? saveTarget.connection.snapshot?.repository : undefined;
+  useEffect(() => {
+    if (!projectOpened || !repositoryName) return undefined;
+    const timer = setTimeout(() => { void checkGitOnOpen(); }, 0);
+    return () => clearTimeout(timer);
+  }, [projectOpened, repositoryName, workspaceId]);
 
   async function resumeRepositorySave() {
     const remote = shared.current().view; const operation = remote?.repositorySave;
@@ -1708,11 +1642,9 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     if (!repositoryReview) return;
     try {
       const { draft: pending, connection } = repositoryReview;
-      const refreshed = reviewAgainstLatest(pending.next, connection.workspace, choices, renames);
-      const savedView = navigation.current.view;
-      activateRepositoryCheckpoint(refreshed?.next ?? connection.workspace, Connector ? { kind: 'pull-request', connection } : null, undefined, workspaceId,
-        { view: savedView, sharedId: shared.current().view?.id ?? sharedRecovery.value?.id ?? null, historyMode: 'replace' });
-      if (!Connector) setOfflineGit(connection.snapshot);
+      const refreshed = reviewAgainstLatest(repositoryBasis(pending.next, connection), connection.workspace, choices, renames);
+      applyRepositoryCheckpoint(refreshed?.next ?? connection.workspace, connection);
+      setRepositoryReview(undefined); setSourceMoveReview(undefined);
       if (refreshed) { setDirty(true); setFinalReview(refreshed); setRevisionReview('refreshed'); }
       else setStatus('The repository already contains the chosen definitions.');
     } catch (failure) {
@@ -1758,23 +1690,6 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     if (editingBlocked) return;
     try { applySelectiveRevert(revertTokenChange(data, filePath, tokenPath), 'Token change reverted.', true); }
     catch (failure) { setError(errorMessage(failure)); }
-  }
-
-  async function deleteWorkspace(id: string) {
-    const activeSharedId = shared.current().view?.id ?? sharedRecovery.value?.id;
-    const activeLocalId = workspaceId;
-    await deleteSharedWorkspace(id);
-    if (id === activeSharedId) {
-      setSharedWanted(wanted => {
-        const next = new Set(wanted);
-        next.delete(activeLocalId);
-        return next;
-      });
-      activate(openExample(), null, undefined, undefined, { view: navigation.current.view, sharedId: null, historyMode: 'replace' });
-      await recoveryHandle.current?.remove(activeLocalId).catch(() => undefined);
-      setStatus('Workspace deleted.');
-    }
-    await recoveryHandle.current?.removeShared(id).catch(() => undefined);
   }
 
   const suggestedEdit: SelectionEdit = activeColumn === 'name' ? 'rename' : activeColumn === 'resolved' ? 'value' : activeColumn;
@@ -1830,31 +1745,41 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     if (menuDisabled || sourceDirty || review || finalReview) { setFolderState('pending'); return; }
     await refreshFolder();
   });
-  const checkArchiveOnFocus = useEffectEvent(async () => {
-    if (!archiveTarget || archiveTarget.phase === 'saving' || archiveTarget.phase === 'permission' || busy || draft || sourceDirty || review || finalReview || archiveReview || sourceMoveReview || variantDirty) return;
-    await reconcileArchive();
-  });
-  const archiveDestination = archiveTarget?.destination;
   const checkingDestinations = useRef(false);
+  const checkGitOnFocus = useEffectEvent(async () => {
+    if (projectOpened && !document.hidden) await checkRepository();
+  });
   const checkDestinationsOnFocus = useEffectEvent(async () => {
     if (checkingDestinations.current) return;
     checkingDestinations.current = true;
-    try { await checkFolderOnFocus(); await nextFrame(); await checkArchiveOnFocus(); }
+    try { if (projectOpened) await checkFolderOnFocus(); await nextFrame(); await checkGitOnFocus(); }
     finally { checkingDestinations.current = false; }
   });
   useEffect(() => {
-    if (!archiveDestination && !folderTarget) return undefined;
+    if (!folderTarget && !repositoryName) return undefined;
     const check = () => { void checkDestinationsOnFocus(); };
     window.addEventListener('focus', check);
     return () => window.removeEventListener('focus', check);
-  }, [archiveDestination, folderTarget]);
+  }, [folderTarget, repositoryName]);
   const changedTokens = useMemo(() => workspaceTokenChanges(data), [data]);
   const saveMode = saveTarget?.kind === 'pull-request' ? (saveTarget.connection.branch ? 'pull-request-update' : 'pull-request')
-    : saveTarget?.kind === 'folder' ? 'folder' : archiveTarget ? 'project-file' : 'patch';
+    : saveTarget?.kind === 'folder' ? 'folder' : 'patch';
   useEffect(() => {
-    document.title = loadingLinked ? openingLinked ? 'Opening workspace · TokenFoundry' : 'TokenFoundry' : `${viewTitles[view]} · ${data.name} · TokenFoundry`;
-  }, [data.name, loadingLinked, openingLinked, view]);
+    document.title = !projectOpened && !loadingLinked ? 'Projects · TokenFoundry' : loadingLinked ? openingLinked ? 'Opening workspace · TokenFoundry' : 'TokenFoundry' : `${viewTitles[view]} · ${data.name} · TokenFoundry`;
+  }, [data.name, loadingLinked, openingLinked, projectOpened, view]);
   const handlePopState = useEffectEvent(() => {
+    const nextProject = new URLSearchParams(window.location.search).get('project');
+    const nextShared = routeWorkspace(window.location);
+    if (!nextProject && !nextShared) { void closeProject('none'); return; }
+    if (nextProject && nextProject !== workspaceId || nextProject && !projectOpened) {
+      void (async () => {
+        if (projectOpened && !await recoveryHandle.current?.flush()) return;
+        const record = (await listRecovery()).find(copy => copy.id === nextProject);
+        if (record) recoveryHandle.current?.open(record);
+        else setError('This browser copy is unavailable.');
+      })().catch((cause: unknown) => setError(errorMessage(cause)));
+      return;
+    }
     const currentSharedId = shared.current().view?.id ?? sharedRecovery.value?.id;
     if (navigationDisabled) {
       navigateLocation(view, currentSharedId ?? null, 'replace');
@@ -1891,7 +1816,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     }
   }
   const canCreate = !menuDisabled && (current ? sourceChoices.size > 0 : folder.files.size > 0);
-  const rovingButtons = useWorkspaceRovingButtons(view, menuDisabled, !!checked.size && bulkable, canCreate, desktop);
+  const rovingButtons = useWorkspaceRovingButtons(projectOpened ? view : 'home', menuDisabled, !!checked.size && bulkable, canCreate, desktop);
   const canAddGroupValue = canCreate && !!displayedGroup && !graph.tokens.has(displayedGroup + '.$root');
   const canCompare = !!model?.modifiers.size && !!resolution;
   function setUpVariants() {
@@ -1912,24 +1837,9 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
   const menus: Menu[] = [
     { label: 'File', sections: [
       [
-        { label: 'Open files…', icon: <FileCode aria-hidden="true" />, run: () => { fileIntent.current = 'open'; fileInput.current?.click(); }, disabled: busy },
-        ...(window.showOpenFilePicker ? [{ label: 'Open project…', icon: <Archive aria-hidden="true" />, run: () => confirmReplace(() => { void openProjectFile(); }), disabled: busy }] : []),
-        { label: 'Open folder…', icon: <FolderOpen aria-hidden="true" />, run: () => { loadFolder(); }, disabled: busy },
-        ...(folderTarget ? [
-          { label: 'Refresh folder', icon: <FolderOpen aria-hidden="true" />, run: () => { void refreshFolder(); }, disabled: menuDisabled },
-          { label: 'Save to folder', icon: <FolderOpen aria-hidden="true" />, run: () => {
-            setReviewDestination('folder');
-            const work = { ...data, baseline: destinationSources(folderLocation?.baseline ?? [], projectRoot(data.files).replace(/\/$/u, '')) };
-            void runWorkspaceReview({ kind: 'save', workspace: work }).then(setFinalReview).catch((failure: unknown) => setError(errorMessage(failure)));
-          }, disabled: menuDisabled },
-        ] : []),
-        ...(window.showDirectoryPicker && recoveredFolder ? [{ label: 'Reconnect folder…', icon: <FolderOpen aria-hidden="true" />, run: () => { void chooseFolderDestination(true, rememberedLocations.current.folder); }, disabled: menuDisabled }] : []),
-        ...(shared.hosted ? [{ label: 'Switch workspace…', icon: <ArrowLeftRight aria-hidden="true" />,
-          run: () => setWorkspacePickerOpen(true), disabled: menuDisabled }] : []),
-        { label: 'Recover local work…', icon: <History aria-hidden="true" />, run: () => setRecoveryOpen(true), disabled: busy },
-      ],
-      [
-        { label: 'Open example', icon: <BookOpen aria-hidden="true" />, run: () => confirmReplace(() => activate(openExample())), disabled: busy },
+        { label: 'New project…', icon: <Plus aria-hidden="true" />, disabled: busy, run: () => { void closeProject('push', false, 'create'); } },
+        { label: 'Open project…', icon: <FolderOpen aria-hidden="true" />, disabled: busy, run: () => { void closeProject('push', false, 'open'); } },
+        { label: 'Close project', icon: <X aria-hidden="true" />, disabled: busy, run: () => { void closeProject(); } },
       ],
       [
         { label: 'Add tokens…', icon: <FileInput aria-hidden="true" />, disabled: menuDisabled,
@@ -1939,9 +1849,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
       ],
       [
         { label: 'Save', icon: <Archive aria-hidden="true" />, disabled: menuDisabled, run: saveCurrentProject },
-        { label: 'Save as…', icon: <Archive aria-hidden="true" />, disabled: menuDisabled, run: () => setSaveAsOpen(true) },
-        ...(archiveTarget ? [{ label: 'Refresh project file', icon: <Archive aria-hidden="true" />, disabled: menuDisabled, run: () => { void reconcileArchive(); } }] : []),
-        { label: 'Download a copy…', icon: <Download aria-hidden="true" />, disabled: menuDisabled,
+        { label: 'Download project…', icon: <Download aria-hidden="true" />, disabled: menuDisabled,
           run: () => downloadProject(data) },
         { label: 'Review changes', icon: <GitCompareArrows aria-hidden="true" />,
           disabled: menuDisabled || !dirty || !hasChanges, run: manageChanges },
@@ -2105,7 +2013,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
         disabled={navigationDisabled} onClick={() => focusTokenArea('token-grid')} />
       <NavigationItem data-key-tip="V" label="Variants" icon={<SlidersHorizontal />} aria-current={view === 'variants' ? 'page' : undefined}
         disabled={navigationDisabled} onClick={manageVariants} />
-      <NavigationItem data-key-tip="W" label="Workspace" icon={<DesktopCloud />} aria-current={view === 'workspace' ? 'page' : undefined}
+      <NavigationItem data-key-tip="W" label="Project" icon={<DesktopCloud />} aria-current={view === 'workspace' ? 'page' : undefined}
         disabled={navigationDisabled} onClick={() => {
           setView('workspace');
           requestAnimationFrame(() => document.getElementById('workspace-management')?.focus());
@@ -2128,10 +2036,95 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
         ? { href: '#workspace-figma', label: 'Skip to Figma' }
         : { href: '#workspace-management', label: 'Skip to workspace' };
 
-  return <ReloadEditor value={reloadEditor}><div data-component-assets className="workspace" {...rovingButtons}>
+  async function closeProject(historyMode: 'push' | 'none' = 'push', discard = false, action?: 'create' | 'open') {
+    if (busy) return;
+    flushSync(() => setBusy(true));
+    if (projectOpened && !discard && !await recoveryHandle.current?.flush()) {
+      setBusy(false); setCloseFailed(true);
+      if (historyMode === 'none') navigateLocation(view, shared.current().view?.id ?? null, 'replace', workspaceId);
+      return;
+    }
+    recoveryHandle.current?.release();
+    shared.release();
+    activate(openWorkspace('Untitled', projectSources('Untitled', [])), null, undefined, undefined, { historyMode: 'none' });
+    setLoadingLinked(false); setProjectOpened(false); setCloseFailed(false); setHomeAction(action); setBusy(false); clearActiveRecovery();
+    if (historyMode !== 'none') window.history.pushState({}, '', '/' + (window.location.hash.includes('pair=') ? window.location.hash : ''));
+  }
+  const persistence = (
+      <WorkspaceRecovery ref={recoveryHandle} id={workspaceId} startup={startup} work={recoveryWork} enabled={projectOpened} reportStatus={setLocalSave} statusNotice={status} errorNotice={!draft && !review && !finalReview && !importChanges && !folderReview && !repositoryReview ? error || shared.problem || '' : ''} clearStatusNotice={() => setStatus('')}
+        canReplace={confirmReplace} resume={record => {
+          const restored = { ...openWorkspace(record.name, record.files), baseline: record.baseline };
+          const connection = record.github && Connector ? snapshotConnection(record.github) : undefined;
+          if (record.editor?.source && !restored.files.some(file => file.path === record.editor?.source?.location.file)) throw new Error('The recovered source form has no matching file. Download this copy before repairing it.');
+          if (record.editor?.bulk && !restored.files.some(isResolverFile) && record.editor.bulk.paths.some(path => !restored.graph.tokens.has(path))) throw new Error('The recovered selection contains tokens absent from its source. Download this copy before repairing it.');
+          let pendingRepository: typeof repositoryReview;
+          let pendingMoves: typeof sourceMoveReview;
+          if (record.repositoryReview) {
+            const latestConnection = snapshotConnection(record.repositoryReview.snapshot);
+            try { reviewAgainstLatest(repositoryBasis(restored, latestConnection), latestConnection.workspace); }
+            catch (failure) {
+              if (failure instanceof SourceRenames) {
+                pendingMoves = { kind: 'repository', questions: failure.renames, choices: record.repositoryReview.renames ?? [] };
+                pendingRepository = { draft: reviewWorkspace(restored), connection: latestConnection, conflicts: [], choices: record.repositoryReview.choices, renames: record.repositoryReview.renames ?? [] };
+              } else {
+                if (!(failure instanceof RepositoryConflicts)) throw failure;
+                pendingRepository = { draft: reviewWorkspace(restored), connection: latestConnection, conflicts: failure.conflicts, choices: record.repositoryReview.choices, renames: record.repositoryReview.renames ?? [] };
+              }
+            }
+          }
+          const resumeView: WorkspaceDestination = record.editor?.workspaceReview || record.editor?.figmaReviews && !record.editor.draft ? 'changes' : record.editor?.draft ? 'tokens' : navigation.current.view;
+          activate(restored, connection ? { kind: 'pull-request', connection } : null, undefined, record.id,
+            { view: resumeView, sharedId: record.shared?.id ?? null, historyMode: new URLSearchParams(window.location.search).get('project') === record.id ? 'replace' : 'push' });
+          setSharedRecovery({ client: record.id, ...(record.shared ? { value: record.shared } : {}) });
+          setRecoveredFolder(record.folder);
+          setFolderLocation(record.folderLocation ?? (record.folder ? { name: record.name, baseline: destinationSources(record.baseline), excluded: [] } : undefined));
+          setRestoreLocations(record.id);
+          setOfflineGit(Connector ? undefined : record.github);
+          if (record.editor) {
+            const saved = record.editor;
+            setGroup(saved.group); setSelected(saved.selected); setActiveColumn(saved.column); setInspectorOpen(saved.inspector);
+            setResolverFile(saved.resolverFile); setPrimary(saved.primary); setSecondary(saved.secondary); setComparing(saved.comparing); setEditingSet(saved.editingSet);
+            setDraft(saved.draft ?? null); setVariantDraft(saved.variant?.draft); setVariantEdit(saved.variant?.target); setVariantDirty(!!saved.variant);
+            setSourceLocation(saved.source?.location ?? null); setSourceDraft(saved.source ? { file: saved.source.location.file, text: saved.source.text } : undefined);
+            setBulkEdit(saved.bulk ? { paths: saved.bulk.paths, action: saved.bulk.action } : null); setBulkDraft(saved.bulk?.form ?? newBulkDraft());
+            setSharedChoices(saved.workspaceReview?.choices ?? []); setSharedConflictOpen(saved.workspaceReview?.open === true); if (saved.workspaceReview) setView('changes');
+            setIncomingDrafts(saved.figmaReviews?.entries ?? []); setIncomingReview(saved.figmaReviews?.open ?? ''); if (saved.figmaReviews && !saved.draft) setView('changes');
+          }
+          setDirty(workspaceChanges(restored).length > 0);
+          if (pendingRepository) { setRepositoryReview(pendingRepository); setRevisionReview('stale'); }
+          if (pendingMoves) setSourceMoveReview(pendingMoves);
+          setStatus('');
+        }} />
+  );
+  const inputs = <>        <input ref={fileInput} type="file" accept=".foundry,.json,.tokens,application/json" hidden multiple onChange={(event) => {
+          const files = Array.from(event.target.files ?? []);
+          if (fileIntent.current === 'add') void addFiles(files);
+          else load(files, false);
+          fileIntent.current = 'open';
+          event.target.value = '';
+        }} />
+        <input ref={folderInput} type="file" hidden onChange={(event) => {
+          load(Array.from(event.target.files ?? []), true);
+          event.target.value = '';
+        }} />
+</>;
+  if (!projectOpened && !loadingLinked) return <ReloadEditor value={reloadEditor}>
+    {persistence}{inputs}
+    <ProjectsHome busy={busy} initialAction={homeAction} create={(name, example) => {
+      const sources = example ? openExample().files : [];
+      activate(openWorkspace(name, projectSources(name, sources)));
+    }} openRecord={record => recoveryHandle.current?.open(record)} openShared={resumeShared}
+      openFiles={() => { fileIntent.current = 'open'; fileInput.current?.click(); }} openFolder={loadFolder}
+      connect={connection => activate(connection.workspace, { kind: 'pull-request', connection })}
+      Connector={Connector} />
+  </ReloadEditor>;
+  return <ReloadEditor value={reloadEditor}>{persistence}{inputs}<div data-component-assets className="workspace" {...rovingButtons}>
+    <ActionDialog open={closeFailed} onOpenChange={setCloseFailed} title="Close without saving?"
+      description="The browser copy could not be updated. Your latest work will be lost if you close."
+      actions={<><Button variant="text" onClick={() => setCloseFailed(false)}>Keep editing</Button><Button color="error" onClick={() => { void closeProject('push', true); }}>Close without saving</Button></>} />
     <KeyTips ref={keyTips} blocked={menuDisabled} jump={jumpByKeyTip} />
-    <div className="workspace-progress-slot" hidden={recoveryOpen || !(busy || resolvingVariant || openingLinked)}>
-      {(busy || resolvingVariant || openingLinked) && !recoveryOpen && <Progress style={{ inlineSize: '100%' }} label={openingLinked ? 'Opening workspace' : resolvingVariant ? 'Resolving variants' : 'Working'} />}
+    <div className="workspace-progress-slot" hidden={!(busy || resolvingVariant || openingLinked)}>
+      {(busy || resolvingVariant || openingLinked) && <Progress style={{ inlineSize: '100%' }} label={openingLinked ? 'Opening workspace' : resolvingVariant ? 'Resolving variants' : 'Working'} />}
     </div>
     <div className="workspace-top">
       <nav aria-label="Skip links" className="workspace-skip-links sr-only focus-within:not-sr-only">
@@ -2148,17 +2141,6 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
       </nav>
       <header className="workspace-header">
         <CommandBar menus={menus} />
-        <input ref={fileInput} type="file" accept=".foundry,.json,.tokens,application/json" hidden multiple onChange={(event) => {
-          const files = Array.from(event.target.files ?? []);
-          if (fileIntent.current === 'add') void addFiles(files);
-          else load(files, false);
-          fileIntent.current = 'open';
-          event.target.value = '';
-        }} />
-        <input ref={folderInput} type="file" hidden onChange={(event) => {
-          load(Array.from(event.target.files ?? []), true);
-          event.target.value = '';
-        }} />
         <input ref={proposalInput} type="file" accept=".json,application/json" hidden onChange={(event) => {
           const file = event.target.files?.[0];
           if (file) void loadProposal(file);
@@ -2171,50 +2153,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
               data-key-tip="R">Review changes</Button>}
         </div>
       </header>
-      <WorkspaceRecovery ref={recoveryHandle} id={workspaceId} startup={startup} showOnStart={showRecoveryAtStartup} work={recoveryWork} enabled={projectOpened || dirty || saveTarget !== null || !!recoveryEditor || !!sharedRecovery.value} open={recoveryOpen} setOpen={setRecoveryOpen} reportStatus={setLocalSave} statusNotice={status} errorNotice={!draft && !review && !finalReview && !importChanges && !folderReview && !archiveReview && !repositoryReview ? error || shared.problem || '' : ''} clearStatusNotice={() => setStatus('')}
-        canReplace={confirmReplace} resume={record => {
-          const restored = { ...openWorkspace(record.name, record.files), baseline: record.baseline };
-          const connection = record.github && Connector ? snapshotConnection(record.github) : undefined;
-          if (record.editor?.source && !restored.files.some(file => file.path === record.editor?.source?.location.file)) throw new Error('The recovered source form has no matching file. Download this copy before repairing it.');
-          if (record.editor?.bulk && !restored.files.some(isResolverFile) && record.editor.bulk.paths.some(path => !restored.graph.tokens.has(path))) throw new Error('The recovered selection contains tokens absent from its source. Download this copy before repairing it.');
-          let pendingRepository: typeof repositoryReview;
-          let pendingMoves: typeof sourceMoveReview;
-          if (record.repositoryReview) {
-            const latestConnection = snapshotConnection(record.repositoryReview.snapshot);
-            try { reviewAgainstLatest(restored, latestConnection.workspace); }
-            catch (failure) {
-              if (failure instanceof SourceRenames) {
-                pendingMoves = { kind: 'repository', questions: failure.renames, choices: record.repositoryReview.renames ?? [] };
-                pendingRepository = { draft: reviewWorkspace(restored), connection: latestConnection, conflicts: [], choices: record.repositoryReview.choices, renames: record.repositoryReview.renames ?? [] };
-              } else {
-                if (!(failure instanceof RepositoryConflicts)) throw failure;
-                pendingRepository = { draft: reviewWorkspace(restored), connection: latestConnection, conflicts: failure.conflicts, choices: record.repositoryReview.choices, renames: record.repositoryReview.renames ?? [] };
-              }
-            }
-          }
-          const resumeView: WorkspaceDestination = record.editor?.workspaceReview || record.editor?.figmaReviews && !record.editor.draft ? 'changes' : record.editor?.draft ? 'tokens' : navigation.current.view;
-          activate(restored, connection ? { kind: 'pull-request', connection } : null, undefined, record.id,
-            { view: resumeView, sharedId: record.shared?.id ?? null, historyMode: 'replace' });
-          setSharedRecovery({ client: record.id, ...(record.shared ? { value: record.shared } : {}) });
-          setRecoveredFolder(record.folder);
-          setFolderLocation(record.folderLocation ?? (record.folder ? { name: record.name, baseline: destinationSources(record.baseline), excluded: [] } : undefined));
-          setArchiveLocation(record.archiveLocation); setRestoreLocations(record.id);
-          setOfflineGit(Connector ? undefined : record.github);
-          if (record.editor) {
-            const saved = record.editor;
-            setGroup(saved.group); setSelected(saved.selected); setActiveColumn(saved.column); setInspectorOpen(saved.inspector);
-            setResolverFile(saved.resolverFile); setPrimary(saved.primary); setSecondary(saved.secondary); setComparing(saved.comparing); setEditingSet(saved.editingSet);
-            setDraft(saved.draft ?? null); setVariantDraft(saved.variant?.draft); setVariantEdit(saved.variant?.target); setVariantDirty(!!saved.variant);
-            setSourceLocation(saved.source?.location ?? null); setSourceDraft(saved.source ? { file: saved.source.location.file, text: saved.source.text } : undefined);
-            setBulkEdit(saved.bulk ? { paths: saved.bulk.paths, action: saved.bulk.action } : null); setBulkDraft(saved.bulk?.form ?? newBulkDraft());
-            setSharedChoices(saved.workspaceReview?.choices ?? []); setSharedConflictOpen(saved.workspaceReview?.open === true); if (saved.workspaceReview) setView('changes');
-            setIncomingDrafts(saved.figmaReviews?.entries ?? []); setIncomingReview(saved.figmaReviews?.open ?? ''); if (saved.figmaReviews && !saved.draft) setView('changes');
-          }
-          setDirty(workspaceChanges(restored).length > 0);
-          if (pendingRepository) { setRepositoryReview(pendingRepository); setRevisionReview('stale'); }
-          if (pendingMoves) setSourceMoveReview(pendingMoves);
-          setStatus(record.folder ? 'Sources recovered. Reopen the original folder before saving to disk.' : connection ? 'Local work recovered. GitHub checks the saved revision when you submit.' : record.github ? 'Sources recovered. GitHub is unavailable here; its pinned revision remains in your recovery copy.' : 'Source edits recovered from this browser.');
-        }} />
+
       {linkedProposal && <div className="workspace-proposal">
         <p className="me-auto">Linked changes apply to matching tokens in this workspace.</p>
         <Button variant="text" disabled={busy} onClick={() => setLinkedProposal('')}>Dismiss</Button>
@@ -2231,37 +2170,34 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
       <div className="workspace-management-content">
         <header className="workspace-management-header">
           <div>
-            <h2>Workspace</h2>
+            <h2>Project</h2>
             <div className="flex items-center gap-space50">
               <p className="copy-body tone-supporting">{projectLabel}</p>
               {shared.view && <WorkspaceName shared={shared} disabled={menuDisabled} />}
             </div>
           </div>
-          {shared.hosted && <Button variant="outlined" size="small" onClick={() => setWorkspacePickerOpen(true)}>Switch workspace</Button>}
+          <Button variant="outlined" size="small" onClick={() => { void closeProject(); }}>Projects</Button>
         </header>
         <div className="card-group">
-          {loadingLinked ? null : <WorkspaceStatus shared={shared} saveMode={saveMode} repository={sharedInput.repository} disabled={menuDisabled} start={() => setSharedWanted(wanted => new Set(wanted).add(workspaceId))} remove={shared.view ? () => deleteWorkspace(shared.view?.id ?? '') : undefined} />}
-          {sharedInput.repository && (
-            <Card variant="outlined" as="section" aria-label="Repository" headline="Repository" headlineAs="h3"
-              supporting={`${sharedInput.repository.repository} · ${sharedInput.repository.branch ?? 'Default branch'} · ${sharedInput.repository.revision.slice(0, 8)}`}
-              actions={sharedInput.repository.pullRequest ? (
-                <ButtonLink size="small" variant="text" href={sharedInput.repository.pullRequest} target="_blank" rel="noreferrer">Open merge request in GitHub</ButtonLink>
-              ) : undefined}
-            />
-          )}
+          {loadingLinked ? null : <WorkspaceStatus shared={shared} disabled={menuDisabled} start={() => setSharedWanted(wanted => new Set(wanted).add(workspaceId))} />}
+          <ProjectConnection name="Folder" label="Project folder"
+            summary={folderTarget ? `${folderTarget.handle.name} · ${folderState === 'verified' ? 'Verified on disk' : 'Needs checking'}` : recoveredFolder ? `${folderLocation?.name ?? 'Saved folder'} · Access needed` : 'Not connected'}
+            actions={window.showDirectoryPicker ? <>
+              {folderTarget && <><Button variant="outlined" size="small" disabled={menuDisabled} onClick={() => { void refreshFolder(); }}>Check for updates</Button><Button size="small" disabled={menuDisabled} onClick={saveCurrentProject}>Save</Button></>}
+              <Button variant="text" size="small" disabled={menuDisabled} onClick={() => { void chooseFolderDestination(recoveredFolder, recoveredFolder ? rememberedLocations.current.folder : undefined); }}>{recoveredFolder ? 'Reconnect' : folderTarget ? 'Change folder' : 'Connect folder'}</Button>
+            </> : <Button variant="text" size="small" disabled={menuDisabled} onClick={() => downloadProject(data)}>Download project</Button>}>
+            {!window.showDirectoryPicker && <p className="copy-small tone-supporting">This browser can open folder copies. Updating a folder directly requires a browser with writable folder access.</p>}
+          </ProjectConnection>
           {Connector
             ? <Connector presentation="workspace" disabled={menuDisabled} canReplace={confirmReplace} connect={connection => activate(connection.workspace, { kind: 'pull-request', connection })}
-              paths={destinationSources(data.files).map(file => file.path)}
+              paths={destinationSources(data.files).map(file => file.path)} connection={saveTarget?.kind === 'pull-request' ? saveTarget.connection : undefined} check={checkRepository} publish={() => { void reviewForSave(); }}
               attach={connection => attachPrepared({ kind: 'pull-request', connection }, connection.workspace.files, connection.root)} />
             : <Card variant="outlined" as="section" headline="GitHub" headlineAs="h3" supporting="GitHub accounts are available in the hosted editor." />}
           {!loadingLinked && <section ref={sourceManagement}><SourceBrowser data={data} disabled={menuDisabled} open={file => setSourceLocation({ file, path: [] })} action={setSourceFileAction} /></section>}
         </div>
       </div>
     </main>}
-    <ActionDialog title="Open workspace" open={workspacePickerOpen} onOpenChange={setWorkspacePickerOpen} style={{ inlineSize: '36rem' }}>
-      {workspacePickerOpen && <WorkspaceList current={shared.view?.id} repository={shared.view?.repository?.repository} open={resumeShared} onDelete={deleteWorkspace} />}
-    </ActionDialog>
-    {view === 'figma' && !loadingLinked && <FigmaWorkspace key={'figma:' + workspaceId} shared={shared} resume={resumeShared} onDelete={deleteWorkspace} disabled={menuDisabled} ensureShared={ensureShared} changes={() => setView('changes')} downloadSnapshot={async () => {
+    {view === 'figma' && !loadingLinked && <FigmaWorkspace key={'figma:' + workspaceId} shared={shared} projects={() => { void closeProject(); }} disabled={menuDisabled} ensureShared={ensureShared} changes={() => setView('changes')} downloadSnapshot={async () => {
       setBusy(true);
       try {
         await nextFrame();
@@ -2556,6 +2492,13 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
           </div>
         </section>
         <div ref={grid} aria-busy={busy || resolvingVariant} className="min-h-0 flex-1 [&>[data-slot=table-container]]:h-full [&>[data-slot=table-container]]:overflow-auto">
+          {!librarySources.length && !resolvers.length && <section className="project-empty grid gap-space150" aria-label="Start project">
+            <h2 className="copy-body copy-emphasis">Add tokens to {data.name}</h2>
+            <div className="flex flex-wrap gap-space100">
+              <Button size="small" disabled={menuDisabled} onClick={() => { fileIntent.current = 'add'; fileInput.current?.click(); }}>Import files</Button>
+              <Button variant="outlined" size="small" disabled={menuDisabled} onClick={() => setSourceFileAction({ kind: 'create' })}>New source file</Button>
+            </div>
+          </section>}
           {editModel && !current ? (setResolution.error ? <output className="block pad-space200 copy-body">{setResolution.error}</output> : <div className="workspace-loading-center"><Loading label="Loading token definitions" /></div>) :
           <TokenGrid narrow={!desktop} variant={!!current} data={gridData}
             {...{ previewLabel, resolvedHeading }} group={displayedGroup}
@@ -2565,7 +2508,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
           <span>{rowCount.toLocaleString('en')} {rowCount === 1 ? 'token' : 'tokens'}</span>
           {draft && !draft.create && draft.mode === 'inline' && error ?
             <output id="inline-edit-error" role="alert" className="tone-error">{error}</output> :
-            <output>{busy ? 'Working…' : dirty ? archiveSaved || shared.draftSaved ? 'Draft changes' : 'Unsaved changes' : ''}</output>}
+            <output>{busy ? 'Working…' : dirty ? shared.draftSaved ? 'Draft changes' : 'Unsaved changes' : ''}</output>}
           {!loadingLinked && (
             <div className="workspace-footer-end">
               {pages > 1 && !alternative && <div className="workspace-pagination">
@@ -2598,8 +2541,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
           title={projectLabel}
           disabled={menuDisabled}
           onClick={() => {
-            if (shared.hosted) setWorkspacePickerOpen(true);
-            else setView('workspace');
+            setView('workspace');
           }}
         >
           {projectLabel}
@@ -2611,9 +2553,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
           operation={repositoryOperation?.client === workspaceId ? repositoryOperation : undefined}
           folderState={folderState}
           folderDirty={!sameSources(destinationSources(data.files), folderLocation?.baseline ?? [])}
-          archive={archiveTarget ? { name: archiveTarget.destination.name, state: archiveTarget.phase !== 'saved' ? archiveTarget.phase : archiveSaved ? 'saved' : 'pending' } : archiveLocation ? { name: archiveLocation.name, state: 'permission' } : undefined}
           folder={folderTarget ? 'opened' : recoveredFolder ? 'reconnect' : undefined} />
-        {archiveLocation && (!archiveTarget || archiveTarget.phase === 'permission') && <Button size="xsmall" variant="text" onClick={() => { void reconnectArchive(); }}>Reconnect</Button>}
       </div>
     </footer>
     {newResolver && <VariantSetupDialog workspace={data} files={librarySources.map(file => file.path)}
@@ -2802,21 +2742,12 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
         setAddingSources(undefined); setReview(pending);
       } catch (failure) { setError(errorMessage(failure)); }
     }} />}
-    {saveAsOpen && <ActionDialog open title="Save as" onOpenChange={setSaveAsOpen}>
-      <div className="flex flex-wrap gap-space100"><Button variant="outlined" onClick={() => { setSaveAsOpen(false); void saveProjectFile(true); }}><Archive aria-hidden="true" />Project file</Button>
-        {window.showDirectoryPicker && <Button variant="outlined" onClick={() => { setSaveAsOpen(false); void chooseFolderDestination(); }}><FolderOpen aria-hidden="true" />Folder</Button>}</div>
-    </ActionDialog>}
     {sourceMoveReview && <SourceRenamesDialog key={sourceMoveReview.questions.map(question => question.id).join('|')} questions={sourceMoveReview.questions} choices={sourceMoveReview.choices} busy={busy}
       close={() => { if (sourceMoveReview.kind === 'repository' && repositoryReview) { setFinalReview(repositoryReview.draft); setRepositoryReview(undefined); } setSourceMoveReview(undefined); }} change={choices => {
         setSourceMoveReview({ ...sourceMoveReview, choices });
         if (sourceMoveReview.kind === 'folder') setFolderLocation(previous => previous ? { ...previous, renames: choices } : previous);
-        else if (sourceMoveReview.kind === 'archive') setArchiveLocation(previous => previous ? { ...previous, renames: choices } : previous);
         else setRepositoryReview(previous => previous ? { ...previous, renames: choices } : previous);
-      }} apply={choices => { const kind = sourceMoveReview.kind; setSourceMoveReview(undefined); if (kind === 'folder') void refreshFolder(undefined, choices); else if (kind === 'archive') void reconcileArchive(true, [], choices); else reconcileRepository([], choices); }} />}
-    {archiveReview && <RepositoryConflictReview title="Reconcile project file" remoteLabel="Project file" busy={busy} conflicts={archiveReview.conflicts} drafts={archiveReview.choices}
-      saveDraft={choice => { const choices = [...archiveReview.choices.filter(saved => repositoryChoiceKey(saved.id) !== repositoryChoiceKey(choice.id)), choice]; setArchiveReview({ ...archiveReview, choices }); setArchiveLocation(previous => previous ? { ...previous, choices } : previous); }}
-      discardDraft={choice => { const choices = archiveReview.choices.filter(saved => saved.id !== choice.id); setArchiveReview({ ...archiveReview, choices }); setArchiveLocation(previous => previous ? { ...previous, choices } : previous); }}
-      error={error} close={() => setArchiveReview(undefined)} apply={choices => { void reconcileArchive(true, choices); }} />}
+      }} apply={choices => { const kind = sourceMoveReview.kind; setSourceMoveReview(undefined); if (kind === 'folder') void refreshFolder(undefined, choices); else reconcileRepository([], choices); }} />}
     {folderReview && <RepositoryConflictReview title="Reconcile folder changes" remoteLabel="Folder" busy={busy} conflicts={folderReview.conflicts} drafts={folderReview.choices}
       saveDraft={choice => {
         const choices = [...folderReview.choices.filter(saved => repositoryChoiceKey(saved.id) !== repositoryChoiceKey(choice.id)), choice];
@@ -2835,7 +2766,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
       secondaryAction={!saveTarget && finalReview && <Button variant="text" disabled={busy} onClick={() => { downloadPatch(finalReview.next); setFinalReview(null); }}>Export patch</Button>}
       notice={revisionReview === 'stale' ? 'The repository changed. Review its latest revision before saving.' :
         revisionReview === 'refreshed' ? 'This diff and its resolved values use the latest revision.' : ''}
-      confirm={reviewDestination === 'archive' ? 'Save' : reviewDestination === 'folder' ? 'Save to folder' : revisionReview === 'stale' ? 'Review latest revision' : saveTarget?.kind === 'folder' ? 'Save to folder' : saveTarget?.kind === 'pull-request' ? saveTarget.connection.branch ? 'Update merge request' : 'Create merge request' : 'Download project'}
+      confirm={reviewDestination === 'folder' ? 'Save to folder' : revisionReview === 'stale' ? 'Review latest revision' : saveTarget?.kind === 'folder' ? 'Save to folder' : saveTarget?.kind === 'pull-request' ? saveTarget.connection.branch ? 'Update merge request' : 'Create merge request' : 'Download project'}
       close={() => { setFinalReview(null); setError(''); }} save={() => { void saveFinalReview(); }} />
   </div></ReloadEditor>;
 }
@@ -2844,7 +2775,7 @@ const app = document.getElementById('app');
 if (!app) throw new Error('Missing editor root.');
 const fragment = location.hash;
 const proposalLink = fragment.startsWith('#proposal=') && fragment.length <= 8010 ? new URLSearchParams(fragment.slice(1)).get('proposal') ?? '' : '';
-if (fragment.startsWith('#proposal=')) history.replaceState(history.state, '', location.pathname + location.search);
+if (fragment.startsWith('#proposal=')) window.history.replaceState(window.history.state, '', location.pathname + location.search);
 const rootCache: unknown = import.meta.hot?.data;
 const cachedRoot = isRecord(rootCache) ? rootCache['root'] : undefined;
 const isReactRoot = (value: unknown): value is Root => isRecord(value) && typeof value['render'] === 'function' && typeof value['unmount'] === 'function';

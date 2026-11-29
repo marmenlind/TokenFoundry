@@ -1,3 +1,4 @@
+import { openExampleProject } from './project-actions.ts';
 import { expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { test } from './runtime-test.ts';
@@ -66,8 +67,8 @@ test('changes badge counts authored tokens across files and reverts without coun
 });
 
 test('workspace connection and sync indicators follow actual offline and reconnect states', async ({ page, context }) => {
-  await page.goto('/');
-  await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Workspace', exact: true }).click();
+  await openExampleProject(page);
+  await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Project', exact: true }).click();
   await page.getByRole('button', { name: 'Start shared workspace', exact: true }).click();
   const connection = page.locator('[data-service=workspace]');
   const sync = page.locator('[data-service=workspace]');
@@ -89,27 +90,27 @@ test('an unconfigured GitHub account stays separate from a saved cloud workspace
   await page.route('**/git/session', route => {
     return signedIn ? route.fulfill({ json: { login: 'designer', repositories: ['example/tokens'] } }) : route.fulfill({ status: 401, json: {} });
   });
-  await page.goto('/');
+  await openExampleProject(page);
   const github = page.locator('[data-service=github]');
   await expect(github.locator('.workspace-status-light')).toHaveAttribute('data-status', 'bad');
-  await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Workspace', exact: true }).click();
-  await expect(page.getByRole('region', { name: 'GitHub', exact: true })).toContainText('Connected as @designer');
+  await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Project', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'GitHub', exact: true })).toContainText('Choose a repository for this project.');
   await page.getByRole('button', { name: 'Start shared workspace', exact: true }).click();
   await expect(page.locator('[data-service=workspace]')).toContainText('Saved to workspace');
   signedIn = false;
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-  await expect(page.getByRole('button', { name: 'Connect account', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Connect repository', exact: true })).toBeVisible();
   await expect(github.locator('.workspace-status-light')).toHaveAttribute('data-status', 'bad');
   await expect(page.locator('[data-service=workspace] .workspace-status-light')).toHaveAttribute('data-status', 'good');
   signedIn = true;
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-  await expect(page.getByRole('region', { name: 'GitHub', exact: true })).toContainText('Connected as @designer');
+  await expect(page.getByRole('region', { name: 'GitHub', exact: true })).toContainText('Choose a repository for this project.');
   await expect(github.locator('.workspace-status-light')).toHaveAttribute('data-status', 'bad');
 });
 
 test('Figma footer follows real pairing, acknowledged revision, and single-device revocation', async ({ page, request, context }) => {
-  await page.goto('/');
-  await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Workspace', exact: true }).click();
+  await openExampleProject(page);
+  await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Project', exact: true }).click();
   await page.getByRole('button', { name: 'Start shared workspace', exact: true }).click();
   await expect.poll(() => new URL(page.url()).searchParams.get('workspace')).toBeTruthy();
   const id = new URL(page.url()).searchParams.get('workspace');

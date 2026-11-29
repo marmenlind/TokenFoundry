@@ -38,9 +38,10 @@ export function routeWorkspace(location: { search: string } = window.location): 
   const id = new URLSearchParams(location.search).get('workspace');
   return isIdentity(id) ? id : undefined;
 }
-export function navigateLocation(view: WorkspaceDestination, workspaceId?: string | null, mode: 'push' | 'replace' = 'push'): void {
+export function navigateLocation(view: WorkspaceDestination, workspaceId?: string | null, mode: 'push' | 'replace' = 'push', projectId?: string): void {
   const url = new URL(window.location.href);
   url.pathname = viewPaths[view];
+  if (projectId) url.searchParams.set('project', projectId);
   if (workspaceId === null) url.searchParams.delete('workspace');
   else if (typeof workspaceId === 'string') url.searchParams.set('workspace', workspaceId);
   if (view !== 'figma' || !url.hash.includes('pair=')) url.hash = '';

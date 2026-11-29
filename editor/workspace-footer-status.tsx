@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
-import { Archive, Database, DesktopCloud, FolderOpen, GitBranch } from './icons.tsx';
+import { Database, DesktopCloud, FolderOpen, GitBranch } from './icons.tsx';
 import { FigmaIcon } from './service-icons.tsx';
 import { useGitHubSession } from '../integrations/github/connect.tsx';
 import type { RepositoryPin, WorkspaceView } from '../integrations/workspace/model.ts';
@@ -31,14 +31,13 @@ function ServiceIndicator({ name, kind, icon, status }: { name: string; kind: st
   </span>;
 }
 
-export function WorkspaceFooterStatus({ phase, connected, loading, localState, view, gitEnabled, repository, dirty, stale, operation, folder, folderState, folderDirty, archive }: {
+export function WorkspaceFooterStatus({ phase, connected, loading, localState, view, gitEnabled, repository, dirty, stale, operation, folder, folderState, folderDirty }: {
   phase: WorkspaceClientState['phase']; connected: boolean; loading: boolean;
   localState: RecoveryStatus['state'] | undefined; view: WorkspaceView | undefined;
   gitEnabled: boolean; repository: RepositoryPin | undefined; dirty: boolean; stale: boolean;
   operation: RepositoryOperation | undefined; folder: 'opened' | 'reconnect' | undefined;
   folderState: 'verified' | 'checking' | 'pending' | 'failed';
   folderDirty: boolean;
-  archive: { name: string; state: 'saved' | 'saving' | 'pending' | 'failed' | 'checking' | 'changed' | 'permission' } | undefined;
 }) {
   const online = useSyncExternalStore(subscribeNetwork, onlineSnapshot);
   const offline = !online || phase === 'offline';
@@ -71,17 +70,11 @@ export function WorkspaceFooterStatus({ phase, connected, loading, localState, v
     sync: { state: folderState === 'failed' ? 'bad' : folder !== 'opened' || folderState !== 'verified' || folderDirty ? 'pending' : 'good',
       label: folder !== 'opened' ? 'Reopen the source folder' : folderState === 'failed' ? 'Folder could not be verified. Refresh and try again.' : folderState === 'checking' ? 'Checking folder…' : folderState === 'pending' ? 'Review folder changes' : folderDirty ? 'Changes waiting to be saved' : 'Verified on disk' },
   };
-  const archiveLabel = archive?.state === 'saved' ? 'Project file saved' : archive?.state === 'saving' ? 'Saving project file…' : archive?.state === 'checking' ? 'Checking project file…' :
-    archive?.state === 'permission' ? 'File access needed' : archive?.state === 'changed' ? 'Project file changed outside Foundry' : archive?.state === 'failed' ? 'Project file needs attention' : 'Project file has unsaved changes';
   return <>
-    <span className="workspace-save-state copy-small" aria-live="polite">{folder === 'reconnect' ? 'Folder access needed' : folder === 'opened' ? disk.sync.label : repository ? git.sync.label : connected ? syncLabel : archive ? archiveLabel : localLabel}</span>
+    <span className="workspace-save-state copy-small" aria-live="polite">{folder === 'reconnect' ? 'Folder access needed' : folder === 'opened' ? disk.sync.label : repository ? git.sync.label : connected ? syncLabel : localLabel}</span>
     <div className="workspace-status-indicators">
       <ServiceIndicator name="Browser copy" kind="local" icon={<Database aria-hidden="true" />} status={local} />
       {folder && <ServiceIndicator name="Source folder" kind="folder" icon={<FolderOpen aria-hidden="true" />} status={disk} />}
-      {archive && <ServiceIndicator name={archive.name} kind="project-file" icon={<Archive aria-hidden="true" />} status={{
-        connection: { state: archive.state === 'permission' ? 'pending' : 'good', label: archive.state === 'permission' ? 'File access needed' : 'Project file opened' },
-        sync: { state: archive.state === 'failed' ? 'bad' : archive.state === 'saved' ? 'good' : 'pending', label: archiveLabel },
-      }} />}
       <ServiceIndicator name="Cloud workspace" kind="workspace" icon={<DesktopCloud />} status={{ connection: { state: connectionState, label: connectionLabel }, sync: { state: syncState, label: syncLabel } }} />
       <ServiceIndicator name="GitHub" kind="github" icon={<GitBranch aria-hidden="true" />} status={git} />
       <ServiceIndicator name="Figma" kind="figma" icon={<FigmaIcon />} status={figma} />

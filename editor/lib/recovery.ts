@@ -40,6 +40,7 @@ export interface RecoveryWork {
   shared?: SharedRecovery;
   folderLocation?: FolderRecovery;
   archiveLocation?: ArchiveRecovery;
+  figmaDocuments?: number;
 }
 export interface RecoveryRecord extends RecoveryWork { id: string; revision: number; updated: number }
 const isSources = (value: unknown): value is Source[] => isUnknownArray(value) && value.every(file => isRecord(file) && typeof file['path'] === 'string' && typeof file['text'] === 'string');
@@ -74,6 +75,7 @@ export const isRecoveryRecord = (value: unknown): value is RecoveryRecord => isR
   typeof value['name'] === 'string' && isSources(value['files']) && isSources(value['baseline']) && typeof value['folder'] === 'boolean' &&
   (value['folderLocation'] === undefined || isFolderRecovery(value['folderLocation'])) &&
   (value['archiveLocation'] === undefined || isRecord(value['archiveLocation']) && isFolderRecovery({ ...value['archiveLocation'], excluded: [] })) &&
+  (value['figmaDocuments'] === undefined || typeof value['figmaDocuments'] === 'number' && Number.isSafeInteger(value['figmaDocuments']) && value['figmaDocuments'] >= 0) &&
   (value['github'] === undefined || isSnapshot(value['github'])) && (value['editor'] === undefined || isEditor(value['editor'])) &&
   (value['shared'] === undefined || isSharedRecovery(value['shared'])) &&
   (value['repositoryReview'] === undefined || isRecord(value['repositoryReview']) && isSnapshot(value['repositoryReview']['snapshot']) &&

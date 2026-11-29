@@ -43,7 +43,7 @@ export interface GitProvider {
   canEdit(): Promise<boolean>;
   open(repository: string, root: string, branch?: string, destination?: boolean): Promise<RepositorySnapshot>;
   propose(root: string, proposal: PullRequestProposal, beforeWrite?: () => Promise<void>): Promise<{ url: string; branch: string; revision: string }>;
-  recoverProposal(proposal: PullRequestProposal): Promise<{ url: string; branch: string; revision: string } | undefined>;
+  recoverProposal(proposal: PullRequestProposal, allowCompleted?: boolean): Promise<{ url: string; branch: string; revision: string } | undefined>;
 }
 
 export async function githubSession(token: string, transport: typeof fetch, appSlug?: string) {
@@ -175,7 +175,7 @@ export class GitHub implements GitProvider {
     return this.#directoryTree(oid(next['sha']), rest, create);
   }
 
-  async #project(root: string, requestedBranch?: string, destination = false, requested: readonly string[] = [], excluded?: readonly string[]): Promise<Project> {
+  async #project(root: string, requestedBranch?: string, destination = false, requested: readonly string[] = [], excluded?: readonly string[], pinnedRevision?: string): Promise<Project> {
     const metadata = object(await this.#json(this.#prefix));
     const baseBranch = metadata['default_branch'];
     if (typeof baseBranch !== 'string' || !baseBranch) fail(422, 'The repository has no default branch.');
@@ -186,7 +186,7 @@ export class GitHub implements GitProvider {
       if (!pullRequest) fail(409, 'This proposal was merged or closed. Review the latest repository version to continue your draft.', proposalUnavailable);
     }
     const branch = requestedBranch ?? baseBranch;
-    const revision = await this.#ref(branch, destination && !requestedBranch);
+    const revision = pinnedRevision ?? await this.#ref(branch, destination && !requestedBranch);
     if (!revision && destination && !requestedBranch) return { branch, baseBranch, revision: '0'.repeat(40), files: [], size: 0, documents: new Map(), entries: new Map(), excluded: [] };
     if (!revision) fail(409, 'This proposal branch is unavailable. Review the latest repository version to continue your draft.', requestedBranch ? proposalUnavailable : baseChanged);
     const commit = object(await this.#json(this.#prefix + '/git/commits/' + revision));
@@ -304,9 +304,27 @@ export class GitHub implements GitProvider {
   }
 
   async open(repository: string, root: string, branch?: string, destination = false, paths: readonly string[] = [], excluded?: readonly string[]): Promise<RepositorySnapshot> {
-    const { revision, files, documents, pullRequest, excluded: unlisted } = await this.#project(root, branch, destination, paths, excluded);
+    let project: Project;
+    let completedRequest: RepositorySnapshot['completedRequest'];
+    let reconciliationBase: RepositorySnapshot['reconciliationBase'];
+    try { project = await this.#project(root, branch, destination, paths, excluded); }
+    catch (error) {
+      if (!branch || !(error instanceof HttpError) || error.code !== proposalUnavailable) throw error;
+      const closed = await this.#closedPull(branch);
+      if (!closed) throw error;
+      completedRequest = typeof closed['merged_at'] === 'string' ? 'merged' : 'closed';
+      project = await this.#project(root, undefined, destination, paths, excluded);
+      if (completedRequest === 'closed') {
+        const head = object(closed['head']);
+        const compare = object(await this.#json(this.#prefix + '/compare/' + project.revision + '...' + oid(head['sha'])));
+        const ancestor = await this.#project(root, undefined, destination, paths, excluded, oid(object(compare['merge_base_commit'])['sha']));
+        reconciliationBase = await Promise.all(ancestor.files.map(async path => ({ path, text: ancestor.documents.get(path) ?? await this.#file(path, ancestor.revision) })));
+      }
+      branch = undefined;
+    }
+    const { revision, files, documents, pullRequest, excluded: unlisted } = project;
     const sources = await Promise.all(files.map(async (path) => ({ path, text: documents.get(path) ?? await this.#file(path, revision) })));
-    return { repository, revision, root, files: sources, excluded: unlisted, ...(revision === '0'.repeat(40) ? { empty: true } : {}), ...(branch ? { branch } : {}), ...(pullRequest ? { pullRequest } : {}) };
+    return { repository, revision, root, files: sources, excluded: unlisted, ...(reconciliationBase ? { reconciliationBase } : {}), ...(completedRequest ? { completedRequest } : {}), ...(revision === '0'.repeat(40) ? { empty: true } : {}), ...(branch ? { branch } : {}), ...(pullRequest ? { pullRequest } : {}) };
   }
 
   async initialize(repository: string, root: string): Promise<RepositorySnapshot> {
@@ -327,6 +345,14 @@ export class GitHub implements GitProvider {
     const pulls = await this.#json(this.#prefix + '/pulls?' + query.toString());
     if (!isUnknownArray(pulls)) fail(502, 'GitHub returned an unexpected pull request list.');
     return pulls.length ? this.#pullUrl(repository, object(pulls[0])) : undefined;
+  }
+
+  async #closedPull(head: string): Promise<Record<string, unknown> | undefined> {
+    const query = new URLSearchParams({ head: this.#repository.split('/')[0] + ':' + head, state: 'closed', per_page: '100' });
+    const pulls = await this.#json(this.#prefix + '/pulls?' + query.toString());
+    if (!isUnknownArray(pulls)) fail(502, 'GitHub returned an unexpected merge request list.');
+    const closed = pulls.find(pull => isRecord(pull) && pull['state'] === 'closed' && isRecord(pull['head']) && pull['head']['ref'] === head);
+    return isRecord(closed) ? closed : undefined;
   }
 
   async canEdit(): Promise<boolean> {
@@ -397,11 +423,16 @@ export class GitHub implements GitProvider {
     if (matches.includes(false)) fail(409, 'The proposal branch contains different file contents.');
   }
 
-  async recoverProposal({ repository, revision, changes, branch }: PullRequestProposal): Promise<{ url: string; branch: string; revision: string } | undefined> {
+  async recoverProposal({ repository, revision, changes, branch }: PullRequestProposal, allowCompleted = false): Promise<{ url: string; branch: string; revision: string } | undefined> {
     const ordered = changes.toSorted((left, right) => left.path.localeCompare(right.path, 'en'));
     const digest = base64url.encode(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(JSON.stringify([revision, ordered.map(({ path, after }) => [path, after])])))));
     const head = branch ?? 'token-editor/' + digest;
-    const committed = await this.#ref(head);
+    let committed = await this.#ref(head);
+    let closed: Record<string, unknown> | undefined;
+    if (!committed && allowCompleted) {
+      closed = await this.#closedPull(head);
+      if (closed) committed = oid(object(closed['head'])['sha']);
+    }
     if (!committed || committed === revision) return undefined;
     // Only the exact single commit and exact reviewed file bytes prove a lost
     // response succeeded. A newer author's commit requires another review.
@@ -412,6 +443,10 @@ export class GitHub implements GitProvider {
     if (typeof base !== 'string') fail(502, 'GitHub did not return the default branch.');
     const existing = await this.#findPull(repository, head, base);
     if (existing) return { url: existing, branch: head, revision: committed };
+    if (allowCompleted) {
+      closed ??= await this.#closedPull(head);
+      if (closed && object(closed['head'])['sha'] === committed) return { url: this.#pullUrl(repository, closed), branch: head, revision: committed };
+    }
     if (branch) fail(409, 'The proposal was merged or closed. Review the latest repository before saving.');
     if (await this.#ref(base) !== revision) return undefined;
     // The persisted write intent and exact commit verification already prove this save.

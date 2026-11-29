@@ -840,3 +840,53 @@
 .preview-marker-inset { inset-block: var(--md-sys-measurement-space50); }
 .cell-action-end { top: 50%; inset-inline-end: calc(var(--md-sys-measurement-space25) / 2); }
 .check-label-min { min-height: var(--md-sys-measurement-space400); }
+
+
+.projects-home {
+  max-inline-size: 64rem;
+  margin-inline: auto;
+  padding: var(--md-sys-measurement-space300);
+  display: grid;
+  gap: var(--md-sys-measurement-space200);
+}
+.projects-header, .project-copies {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--md-sys-measurement-space200);
+  flex-wrap: wrap;
+}
+.projects-home h1 {
+  font-family: var(--md-sys-typescale-headline-large-font);
+  font-size: var(--md-sys-typescale-headline-large-size);
+  font-weight: var(--md-sys-typescale-headline-large-weight);
+  line-height: var(--md-sys-typescale-headline-large-line-height);
+  letter-spacing: var(--md-sys-typescale-headline-large-tracking);
+}
+.project-locations { display: flex; flex-wrap: wrap; gap: var(--md-sys-measurement-space150); }
+.project-locations > span { display: inline-flex; align-items: center; gap: var(--md-sys-measurement-space50); }
+.project-locations svg { inline-size: 1rem; block-size: 1rem; }
+.project-locations > span::after {
+  content: '';
+  inline-size: var(--md-sys-measurement-space100);
+  block-size: var(--md-sys-measurement-space100);
+  border-radius: var(--md-sys-shape-corner-full);
+  /* Match the existing service lights. MD3 has no success or warning roles. */
+  background: light-dark(#806000, #f9cf58);
+}
+.project-locations > [data-status="good"]::after { background: light-dark(#2e7d32, #81c784); }
+
+.project-locations > [data-status="bad"]::after { background: var(--md-sys-color-error); }
+
+.project-empty { padding: var(--md-sys-measurement-space300); }
+
+.project-connection {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--md-sys-measurement-space200);
+  padding-block: var(--md-sys-measurement-space200);
+  border-block-end: 1px solid var(--md-sys-color-outline-variant);
+}
+.project-connection > :last-child { margin-inline-start: auto; }

@@ -1,7 +1,6 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import {
   Button,
-  ButtonLink,
   Card,
   Disclosure,
   IconButton,
@@ -10,11 +9,11 @@ import {
   Loading,
   Select,
   SelectOption,
-  Snackbar,
   TextArea,
   TextField,
 } from '@token-catalog/forge-react';
-import { ChevronLeft, ChevronRight, Download, MoreHorizontal, Pencil, Search, Trash2, X } from './icons.tsx';
+import { Download, MoreHorizontal, Pencil, Search, Trash2, X } from './icons.tsx';
+import { ProjectConnection } from './project-connection.tsx';
 import { download } from './lib/sources.ts';
 import { isProjectFile } from '../lib/project.ts';
 import { CommandMenu } from './command-bar.tsx';
@@ -29,8 +28,7 @@ import { isPullConflict } from '../integrations/figma/merge.ts';
 import type { FigmaBundle, TokenProposal } from '../integrations/figma/contract.ts';
 import type { PullChoice, PullConflict } from '../integrations/figma/merge.ts';
 import { ConflictReview } from '../integrations/figma/conflict-review.tsx';
-import { errorMessage, isRecord, isUnknownArray } from '../lib/json.ts';
-import { isIdentity } from '../integrations/workspace/model.ts';
+import { errorMessage, isUnknownArray } from '../lib/json.ts';
 import { readPairing } from '../integrations/workspace/pairing.ts';
 import { conflictInputKind, isConflictDraft } from '../integrations/figma/recovery.ts';
 import type { ConflictDraft } from '../integrations/figma/recovery.ts';
@@ -47,16 +45,7 @@ interface IncomingRecoveryProps {
 }
 
 type Shared = ReturnType<typeof useSharedWorkspace>;
-export type WorkspaceSaveMode = 'pull-request' | 'pull-request-update' | 'folder' | 'project-file' | 'patch';
-
-function targetSummary(saveMode: WorkspaceSaveMode, repository?: { repository: string; branch?: string }) {
-  if ((saveMode === 'pull-request' || saveMode === 'pull-request-update') && repository) {
-    return `GitHub merge request · ${repository.repository} · ${repository.branch ?? 'new branch on save'}`;
-  }
-  if (saveMode === 'folder') return 'Local folder · saves directly to disk.';
-  if (saveMode === 'project-file') return 'Project file · saves directly to disk.';
-  return 'Use File → Save to choose a destination, or Download a copy for an independent project.';
-}
+export type WorkspaceSaveMode = 'pull-request' | 'pull-request-update' | 'folder' | 'patch';
 
 function fileStatus(file: WorkspaceView['documents'][number], revision: string) {
   if (!file.expires) return 'No connected device';
@@ -142,97 +131,31 @@ export function SourceBrowser({ data, disabled, open, action }: {
   </Card>;
 }
 
-function WorkspaceDeletion({ deleting, problem, clearProblem, cancel, confirm }: {
-  deleting: boolean; problem: string; clearProblem: () => void; cancel: () => void; confirm: () => void;
+export function WorkspaceStatus({ shared, start, disabled }: {
+  shared: Shared; start: () => void; disabled: boolean;
 }) {
-  const cancelButton = useRef<HTMLButtonElement>(null);
-  useEffect(() => { cancelButton.current?.focus(); }, []);
-  useEffect(() => {
-    function escape(event: KeyboardEvent) {
-      if (event.key !== 'Escape') return;
-      event.preventDefault(); event.stopPropagation();
-      if (!deleting) cancel();
-    }
-    document.addEventListener('keydown', escape, true);
-    return () => document.removeEventListener('keydown', escape, true);
-  }, [cancel, deleting]);
-  return <section aria-label="Confirm workspace deletion" className="grid gap-space150">
-    <p className="copy-body">Delete this workspace? Linked Figma files lose access immediately. Existing GitHub merge requests are unaffected.</p>
-    <Snackbar open={!!problem} message={problem} duration={6000} onOpenChange={open => { if (!open) clearProblem(); }} />
-    <div className="flex justify-end gap-space100">
-      <Button ref={cancelButton} variant="text" disabled={deleting} onClick={cancel}>Cancel</Button>
-      <Button color="error" loading={deleting} onClick={confirm}>Delete workspace</Button>
-    </div>
-  </section>;
-}
-
-export function WorkspaceStatus({ shared, saveMode, repository, start, remove, disabled }: {
-  shared: Shared;
-  saveMode: WorkspaceSaveMode;
-  repository?: { repository: string; branch?: string } | undefined;
-  start: () => void;
-  remove?: (() => Promise<void>) | undefined;
-  disabled: boolean;
-}) {
-  const [confirmOpen, setConfirmOpen] = useState(false);
   const [checking, setChecking] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  const [deleteError, setDeleteError] = useState('');
-  const deleteButton = useRef<HTMLButtonElement>(null);
-  const confirming = confirmOpen && !!shared.view && !!remove;
-  const summary = shared.view
-    ? shared.phase === 'saved'
-      ? 'Saved to workspace. Linked Figma files use this draft.'
-      : shared.phase === 'saving'
-        ? 'Saving changes to workspace…'
-        : shared.phase === 'offline'
-          ? 'Offline. Local draft stays saved until reconnected.'
-          : 'Review pending changes before sharing updates.'
-    : 'Stored in this browser. Start a shared workspace to connect Figma or collaborate.';
-
-  return <Card
-    variant="outlined"
-    as="section"
-    aria-label="Workspace storage"
-    headline="Workspace sync"
-    headlineAs="h3"
-    supporting={summary}
-    actions={confirming ? undefined : <>
-      <Button size="small" variant="outlined" loading={checking || (!shared.view && shared.phase === 'saving')} disabled={disabled || deleting || !shared.hosted || shared.phase === 'saving'} onClick={shared.view ? () => { setChecking(true); void shared.sync().finally(() => setChecking(false)); } : start}>
-        {shared.view ? 'Check for updates' : 'Start shared workspace'}
-      </Button>
-      {shared.view && remove && (
-        <Button ref={deleteButton} size="small" variant="text" disabled={disabled || deleting} onClick={() => { setDeleteError(''); setConfirmOpen(true); }}>
-          Delete workspace
-        </Button>
-      )}
-    </>}
-  >
-    <p className="copy-small tone-supporting">{targetSummary(saveMode, repository)}</p>
-    {shared.problem && <p className="copy-small tone-error">{shared.problem}</p>}
+  const summary = shared.view ? shared.phase === 'saved' ? 'Saved to workspace. Linked Figma files use this draft.' :
+    shared.phase === 'saving' ? 'Saving changes to workspace…' : shared.phase === 'offline' ? 'Offline. Browser copy retained.' : 'Review pending updates.' :
+    'Not connected';
+  return <ProjectConnection name="Cloud draft" label="Workspace storage" summary={summary} actions={
+    <Button size="small" variant="outlined" loading={checking || (!shared.view && shared.phase === 'saving')} disabled={disabled || !shared.hosted || shared.phase === 'saving'}
+      onClick={shared.view ? () => { setChecking(true); void shared.sync().finally(() => setChecking(false)); } : start}>
+      {shared.view ? 'Refresh cloud draft' : 'Start shared workspace'}
+    </Button>
+  }>
     {shared.view?.repository && <p className="copy-small tone-supporting">Shared with write contributors to {shared.view.repository.repository} on GitHub.</p>}
-    {!shared.hosted && <p className="copy-small tone-supporting">Shared workspaces are available in the hosted editor.</p>}
-    {confirming && remove && (
-      <WorkspaceDeletion deleting={deleting} problem={deleteError} clearProblem={() => setDeleteError('')}
-        cancel={() => { setConfirmOpen(false); requestAnimationFrame(() => deleteButton.current?.focus()); }}
-        confirm={() => {
-          if (deleting) return;
-          setDeleting(true); setDeleteError('');
-          void remove().then(() => setConfirmOpen(false))
-            .catch((error: unknown) => setDeleteError(errorMessage(error))).finally(() => setDeleting(false));
-        }} />
-    )}
-  </Card>;
+    {!shared.hosted && <p className="copy-small tone-supporting">Available in the hosted editor.</p>}
+  </ProjectConnection>;
 }
 
-export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downloadSnapshot, resume, onDelete }: {
+export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downloadSnapshot, projects }: {
   shared: Shared;
   ensureShared: () => Promise<WorkspaceView>;
   disabled: boolean;
   changes: () => void;
   downloadSnapshot: () => Promise<void>;
-  resume: (id: string) => Promise<void>;
-  onDelete?: (id: string) => Promise<void>;
+  projects: () => void;
 }) {
   const lifetime = useRef({ active: true });
   const [role, setRole] = useState('library');
@@ -394,7 +317,7 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
           variant="outlined"
           headline={shared.hosted ? 'Connect Figma to a shared workspace' : 'Hosted editor required for live sync'}
           supporting={shared.hosted
-            ? 'Start a shared workspace from this draft or open an existing workspace below.'
+            ? 'Connect this project to a shared draft for Figma editing.'
             : 'Live Figma pairing is available in the hosted editor. Figma snapshots remain available.'}
           actions={shared.hosted ? (
             <Button size="small" loading={busy && action === 'start'} disabled={busy || disabled || shared.phase === 'saving'} onClick={() => { void startWorkspace(); }}>
@@ -404,7 +327,7 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, downlo
         />
       )}
 
-      {!shared.view && shared.hosted && <WorkspaceList framed open={resume} onDelete={onDelete} current={undefined} />}
+      {!shared.view && shared.hosted && <Button variant="text" onClick={projects}>Open another project</Button>}
 
       <Notification message={approved ? 'Connected. Return to Figma to continue.' : ''} />
       <Notification message={problem} />
@@ -576,200 +499,6 @@ export function WorkspaceName({ shared, disabled }: { shared: Shared; disabled: 
       </form>
     </ActionDialog>
   </>;
-}
-
-interface WorkspaceEntry { id: string; name: string; repository?: string; branch?: string; pullRequest?: string; updated?: number }
-const isEntry = (value: unknown): value is WorkspaceEntry =>
-  isRecord(value) &&
-  isIdentity(value['id']) &&
-  typeof value['name'] === 'string' &&
-  ['repository', 'branch', 'pullRequest'].every(key => value[key] === undefined || typeof value[key] === 'string') &&
-  (value['updated'] === undefined || (typeof value['updated'] === 'number' && Number.isFinite(value['updated'])));
-
-export function WorkspaceList({ current, repository, open, onDelete, framed = false }: {
-  current: string | undefined;
-  repository?: string | undefined;
-  open: (id: string) => Promise<void>;
-  onDelete?: ((id: string) => Promise<void>) | undefined;
-  framed?: boolean;
-}) {
-  const [entries, setEntries] = useState<WorkspaceEntry[]>([]);
-  const [problem, setProblem] = useState('');
-  const [openingId, setOpeningId] = useState<string>();
-  const busy = openingId !== undefined;
-  const [discovery, setDiscovery] = useState('');
-  const [refresh, setRefresh] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [loaded, setLoaded] = useState(false);
-  const [query, setQuery] = useState('');
-  const [page, setPage] = useState(0);
-  const [pendingDelete, setPendingDelete] = useState<WorkspaceEntry | null>(null);
-  const [deleting, setDeleting] = useState(false);
-  const [deleteError, setDeleteError] = useState('');
-  const deleteButtons = useRef(new Map<string, HTMLButtonElement>());
-  const workspaceSearch = useRef<HTMLInputElement>(null);
-  const listContent = useRef<HTMLDivElement>(null);
-  const focusAfterDelete = useRef(false);
-
-  useEffect(() => {
-    if (deleting || !focusAfterDelete.current) return;
-    focusAfterDelete.current = false;
-    (workspaceSearch.current ?? listContent.current)?.focus();
-  }, [deleting]);
-
-  function cancelDelete() {
-    const id = pendingDelete?.id;
-    setPendingDelete(null); setDeleteError('');
-    if (id) requestAnimationFrame(() => deleteButtons.current.get(id)?.focus());
-  }
-
-  useEffect(() => {
-    const channel = new BroadcastChannel('token-foundry-github');
-    channel.addEventListener('message', (event: MessageEvent<unknown>) => {
-      if (event.data === 'ready') {
-        setLoading(true);
-        setRefresh(version => version + 1);
-      }
-    });
-    return () => channel.close();
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    void Promise.allSettled([
-      workspaceRequest('?refresh=' + refresh),
-      ...(repository ? [workspaceRequest('?repository=' + encodeURIComponent(repository))] : []),
-    ]).then(results => {
-      const gathered = new Map<string, WorkspaceEntry>();
-      let issue = '';
-      let notice = '';
-      for (const result of results) {
-        if (result.status === 'rejected') {
-          issue = errorMessage(result.reason);
-          continue;
-        }
-        const values = result.value['workspaces'];
-        if (!isUnknownArray(values) || !values.every(isEntry)) {
-          issue = 'The workspace list is incomplete.';
-          continue;
-        }
-        if (['sign-in', 'partial'].includes(String(result.value['repositoryDiscovery']))) notice = String(result.value['repositoryDiscovery']);
-        for (const entry of values) gathered.set(entry.id, entry);
-      }
-      if (active) {
-        setEntries([...gathered.values()]);
-        setProblem(issue);
-        setDiscovery(notice);
-        setLoading(false);
-        setLoaded(true);
-      }
-      return undefined;
-    });
-    return () => { active = false; };
-  }, [repository, refresh]);
-
-  const found = entries.filter(entry => (entry.name + ' ' + (entry.repository ?? '')).toLowerCase().includes(query.toLowerCase()));
-  const currentPage = Math.min(page, Math.max(0, Math.ceil(found.length / 6) - 1));
-
-  const content = <div ref={listContent} tabIndex={-1} className="grid gap-space150" aria-busy={!framed ? undefined : loading}>
-    {(entries.length > 0 || query.length > 0) && (
-      <TextField
-        ref={workspaceSearch}
-        type="search"
-        label="Find workspace"
-        disabled={deleting}
-        containerClassName="search-fill"
-        leading={<Search aria-hidden="true" />}
-        trailing={query ? (
-          <IconButton size="xsmall" label="Clear workspace search" disabled={deleting} onClick={() => { setQuery(''); setPage(0); setPendingDelete(null); }}>
-            <X aria-hidden="true" />
-          </IconButton>
-        ) : undefined}
-        value={query}
-        onChange={event => { setQuery(event.target.value); setPage(0); setPendingDelete(null); }}
-      />
-    )}
-    {loading && !loaded && <div className="workspace-loading-center"><Loading label="Loading workspaces" /></div>}
-    {found.length > 0 && (
-      <List data-variant="segmented" data-actions-layout="inline">
-        {found.slice(currentPage * 6, currentPage * 6 + 6).map(entry => (
-          <li key={entry.id}>
-            {pendingDelete?.id === entry.id && onDelete ? <Card variant="filled" as="section" className="grid gap-space150">
-              <div>
-                <h4 className="copy-body copy-emphasis">{entry.name}{entry.id === current ? ' · Open' : ''}</h4>
-                <p className="copy-small tone-supporting">{(entry.repository ?? 'Cloud workspace') + (entry.pullRequest ? ' · Linked merge request' : '') + (entry.updated ? ' · Updated ' + new Date(entry.updated).toLocaleString() : '')}</p>
-              </div>
-              <WorkspaceDeletion deleting={deleting} problem={deleteError} clearProblem={() => setDeleteError('')} cancel={cancelDelete} confirm={() => {
-                if (deleting) return;
-                setDeleting(true); setDeleteError('');
-                void onDelete(entry.id).then(() => {
-                  focusAfterDelete.current = true;
-                  setEntries(currentEntries => currentEntries.filter(item => item.id !== entry.id));
-                  setPendingDelete(null);
-                  return undefined;
-                }).catch((error: unknown) => setDeleteError(errorMessage(error))).finally(() => setDeleting(false));
-              }} />
-            </Card> : <ListItemButton
-              disabled={busy || loading || deleting || entry.id === current}
-              supporting={(entry.repository ?? 'Cloud workspace') + (entry.pullRequest ? ' · Linked merge request' : '') + (entry.updated ? ' · Updated ' + new Date(entry.updated).toLocaleString() : '')}
-              trailing={openingId === entry.id ? <Loading scale={0.5} label="Opening workspace" /> : undefined}
-              actions={onDelete ? (
-                <IconButton
-                  ref={element => { if (element) deleteButtons.current.set(entry.id, element); else deleteButtons.current.delete(entry.id); }}
-                  label="Delete workspace"
-                  title={`Delete ${entry.name}`}
-                  size="xsmall"
-                  disabled={busy || loading || deleting}
-                  onClick={() => { setPendingDelete(entry); setDeleteError(''); }}
-                >
-                  <Trash2 aria-hidden="true" />
-                </IconButton>
-              ) : undefined}
-              onClick={() => {
-                setOpeningId(entry.id);
-                void open(entry.id).catch((error: unknown) => setProblem(errorMessage(error))).finally(() => setOpeningId(undefined));
-              }}
-            >
-              {entry.name}{entry.id === current ? ' · Open' : ''}
-            </ListItemButton>}
-          </li>
-        ))}
-      </List>
-    )}
-    {loaded && entries.length > 0 && !found.length && <p className="copy-body tone-supporting">No matching workspaces.</p>}
-    {loaded && <footer className="workspace-list-footer copy-small">
-      <span aria-live="polite">{found.length ? `${currentPage * 6 + 1}–${Math.min((currentPage + 1) * 6, found.length)} of ${found.length} ${found.length === 1 ? 'workspace' : 'workspaces'}` : '0 workspaces'}</span>
-      {found.length > 6 && <nav className="workspace-pagination" aria-label="Workspace pages">
-        <IconButton size="xsmall" label="Previous workspaces" disabled={deleting || !currentPage} onClick={() => { setPage(currentPage - 1); setPendingDelete(null); }}><ChevronLeft aria-hidden="true" /></IconButton>
-        <span>Page {currentPage + 1} of {Math.ceil(found.length / 6)}</span>
-        <IconButton size="xsmall" label="Next workspaces" disabled={deleting || (currentPage + 1) * 6 >= found.length} onClick={() => { setPage(currentPage + 1); setPendingDelete(null); }}><ChevronRight aria-hidden="true" /></IconButton>
-      </nav>}
-    </footer>}
-    {discovery === 'sign-in' && (
-      <div className="grid justify-items-start gap-space100">
-        <p className="copy-body tone-supporting">Sign in to GitHub to list shared repository workspaces.</p>
-        <ButtonLink variant="text" size="small" href="/git/sign-in" target="_blank" rel="noreferrer">Connect GitHub</ButtonLink>
-      </div>
-    )}
-    {discovery === 'partial' && <p className="copy-body tone-supporting">Some repository workspaces could not be checked.</p>}
-    {(discovery || problem) && (
-      <Button variant="text" size="small" className="justify-self-start" loading={loading} onClick={() => { setLoading(true); setRefresh(version => version + 1); }}>
-        Refresh workspaces
-      </Button>
-    )}
-    {loaded && !entries.length && !problem && !discovery && <p className="copy-body tone-supporting">Saved shared workspaces appear here.</p>}
-    <Notification message={problem} />
-  </div>;
-
-  return framed ? (
-    <Card variant="outlined" as="section" aria-label="Saved workspaces" headline="Saved workspaces" headlineAs="h3" aria-busy={loading}>
-      {content}
-    </Card>
-  ) : (
-    <section aria-label="Saved workspaces" aria-busy={loading}>
-      {content}
-    </section>
-  );
 }
 
 function IncomingReview({ workspace, document, replica, revision, done, retained, remember, forget, prepareInput }: IncomingRecoveryProps & {
@@ -975,7 +704,6 @@ const changesCopy: Record<WorkspaceSaveMode, { subtitle: (repo?: string) => stri
     subtitle: () => 'Download the complete project to keep an independent editable copy.',
     button: 'Review and download',
   },
-  'project-file': { subtitle: () => 'Review draft changes before saving the project file.', button: 'Review and save' },
 };
 
 export function WorkspaceChanges({ shared, saveMode, repositoryName, files, tokens, totalFiles, review, discard, discardFile, discardToken, disabled, reconcile, resumeSave, hasReview = false, incoming, setIncoming, retained, remember, forget, prepareInput }: IncomingRecoveryProps & {

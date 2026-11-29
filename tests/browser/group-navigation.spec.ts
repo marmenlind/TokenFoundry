@@ -1,9 +1,10 @@
+import { openExampleProject } from './project-actions.ts';
 import { expect } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { test } from './runtime-test.ts';
 
 test('nested group selection follows the chosen path in the sidebar and reference picker', async ({ page }) => {
-  await page.goto('/');
+  await openExampleProject(page);
   await page.locator('input[type=file][multiple]').setInputFiles({
     name: 'nested.tokens.json', mimeType: 'application/json',
     buffer: Buffer.from(JSON.stringify({ md: { comp: { 'app-bar': { 'on-scroll': { value: { $type: 'number', $value: 1 } }, search: { value: { $type: 'number', $value: 2 } } } } } })),

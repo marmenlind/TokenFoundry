@@ -29,7 +29,7 @@ test('an open production editor survives asset replacement and keeps its unappli
     // The inline worker uses a local blob URL; only server requests depend on the deployed asset manifest.
     page.on('request', request => { if (request.resourceType() === 'script' && request.url().startsWith(origin)) scripts.push(request.url()); });
     await page.goto(origin);
-    await expect(page.getByRole('banner')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
     const entry = await page.locator('script[type=module]').getAttribute('src'); expect(entry).toMatch(/\/a-/u);
     active = resolve(folder, 'b');
     expect((await page.request.get(origin + entry)).status()).toBe(404);
@@ -52,7 +52,7 @@ test('an open production editor survives asset replacement and keeps its unappli
     const fresh = await context.newPage(); await fresh.goto(origin);
     await expect(fresh.locator('script[type=module]')).toHaveAttribute('src', /\/b-/u); await fresh.close();
     page.on('dialog', dialog => { void dialog.accept(); }); await page.reload();
-    await page.getByRole('dialog', { name: 'Recover local work' }).getByRole('button', { name: 'Resume', exact: true }).click();
+
     await expect(form.getByRole('textbox', { name: 'Replacement value', exact: true })).toHaveValue('17');
     expect((await recoveryCopies(page))[0]?.files[0]?.text).toContain('"$value":13');
     expect(errors).toEqual([]);
