@@ -2446,28 +2446,9 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
                 {parentPath(displayedGroup) && <span className="workspace-ancestors">{parentPath(displayedGroup).split('.').join(' / ')} / </span>}
                 <span className="workspace-group-name">{leafName(displayedGroup) || editingLabel || 'All tokens'}</span>
               </h2>
-              {!activeResolver && <Button className="hidden shrink-0 sm:inline-flex" size="xsmall" variant="text"
+              {!activeResolver && <Button className="shrink-0" size="xsmall" variant="text"
                 disabled={menuDisabled} onClick={setUpVariants}>Set up variants</Button>}
             </div>
-            {model && <div className="workspace-variant-controls">
-              <ChipSelect label="Editing set" selectedLabel={'Edit set · ' + (editingLabel || 'All tokens')}
-                value={setName ?? editChoice?.value ?? ''} disabled={editingBlocked} onChange={event => {
-                  setEditingSet(event.target.value); setGroup(''); clearSelection(); resetScroll();
-                }}>
-                <SelectOption value="">All tokens</SelectOption>
-                {[...model.sets.keys()].map(name => <SelectOption key={name} value={name}>{name}</SelectOption>)}
-                {editChoices.map(({ modifier, options }) => <optgroup key={modifier.name} label={modifier.name}>
-                  {options.map(({ value, name }) => <SelectOption key={value} value={value}>{name}</SelectOption>)}
-                </optgroup>)}
-              </ChipSelect>
-              {model.modifiers.size ? <ContextInputs model={model} disabled={editModel ? busy : editingBlocked} label="Preview"
-                inputs={primary} update={value => {
-                  setPrimary(value);
-                  if (!editModel) clearSelection(true);
-                }} /> : <Button size="xsmall" variant="text" disabled={menuDisabled} onClick={manageVariants}>Add variant options</Button>}
-              {!!(resolution?.errors.length || model.issues.length || alternative?.errors.length) &&
-                <Button size="xsmall" variant="text" disabled={menuDisabled} onClick={manageVariants}>Variant issues</Button>}
-            </div>}
             <TextField
               ref={tokenSearch}
               type="search"
@@ -2488,6 +2469,25 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
               disabled={menuDisabled}
               onChange={event => searchTokens(event.currentTarget.value)}
             />
+            {model && <div className="workspace-variant-controls">
+              <ChipSelect label="Editing set" selectedLabel={'Edit set · ' + (editingLabel || 'All tokens')}
+                value={setName ?? editChoice?.value ?? ''} disabled={editingBlocked} onChange={event => {
+                  setEditingSet(event.target.value); setGroup(''); clearSelection(); resetScroll();
+                }}>
+                <SelectOption value="">All tokens</SelectOption>
+                {[...model.sets.keys()].map(name => <SelectOption key={name} value={name}>{name}</SelectOption>)}
+                {editChoices.map(({ modifier, options }) => <optgroup key={modifier.name} label={modifier.name}>
+                  {options.map(({ value, name }) => <SelectOption key={value} value={value}>{name}</SelectOption>)}
+                </optgroup>)}
+              </ChipSelect>
+              {model.modifiers.size ? <ContextInputs model={model} disabled={editModel ? busy : editingBlocked} label="Preview"
+                inputs={primary} update={value => {
+                  setPrimary(value);
+                  if (!editModel) clearSelection(true);
+                }} /> : <Button size="xsmall" variant="text" disabled={menuDisabled} onClick={manageVariants}>Add variant options</Button>}
+              {!!(resolution?.errors.length || model.issues.length || alternative?.errors.length) &&
+                <Button size="xsmall" variant="text" disabled={menuDisabled} onClick={manageVariants}>Variant issues</Button>}
+            </div>}
           </section>
           <div className="workspace-command-row">
             <div className="workspace-filters flex min-w-0 gap-space50">
