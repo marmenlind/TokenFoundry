@@ -4,7 +4,7 @@ import type { WorkspaceClientState } from '../../integrations/workspace/session.
 
 export interface StatusLight { state: 'good' | 'bad' | 'pending'; label: string }
 export interface ServiceStatus { connection: StatusLight; sync: StatusLight }
-export interface RepositoryOperation { client: string; phase: 'saving' | 'checking' | 'failed'; problem?: string }
+export interface RepositoryOperation { client: string; phase: 'saving' | 'checking' | 'waiting' | 'failed'; problem?: string }
 const light = (state: StatusLight['state'], label: string): StatusLight => ({ state, label });
 
 export function githubStatus({ enabled, online, session, error, repository, dirty, stale, interrupted, operation }: {
@@ -21,7 +21,7 @@ export function githubStatus({ enabled, online, session, error, repository, dirt
   const connection = repository ? light('good', 'Signed in as @' + session.login + ' · ' + repository.repository) : light('bad', 'No repository connected');
   const sync = !repository ? light('pending', 'Choose a repository') :
     operation?.phase === 'failed' ? light('bad', 'Save failed. Try again.') :
-      operation ? light('pending', operation.phase === 'saving' ? 'Saving changes…' : 'Checking for repository changes…') :
+      operation ? light('pending', operation.phase === 'saving' ? 'Saving changes…' : operation.phase === 'waiting' ? 'Updates waiting for the current edit' : 'Checking for repository changes…') :
         stale ? light('pending', 'Review the latest repository changes') :
           interrupted ? light('pending', 'Resume the unfinished save') :
             dirty ? light('pending', 'Changes waiting to be saved') :

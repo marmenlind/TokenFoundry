@@ -21,6 +21,7 @@ export interface WorkspaceConnectorProps {
   paths?: readonly string[];
   connection?: WorkspaceConnection | undefined;
   check?: (() => Promise<void>) | undefined;
+  checking?: boolean;
   publish?: (() => void) | undefined;
   onOpen?: (() => void) | undefined;
 }

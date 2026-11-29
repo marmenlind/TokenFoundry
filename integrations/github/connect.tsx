@@ -136,7 +136,7 @@ export function OpenGitHub(props: WorkspaceConnectorProps) {
   return <GitHubConnector {...props} />;
 }
 
-function GitHubConnector({ disabled, connect, canReplace, attach, paths, connection, check, publish, onOpen, presentation = 'menu' }: WorkspaceConnectorProps) {
+function GitHubConnector({ disabled, connect, canReplace, attach, paths, connection, check, checking = false, publish, onOpen, presentation = 'menu' }: WorkspaceConnectorProps) {
   const [open, setOpen] = useState(false);
   const [preferredRepository, setPreferredRepository] = useState('');
   const [root, setRoot] = useState('');
@@ -196,7 +196,7 @@ function GitHubConnector({ disabled, connect, canReplace, attach, paths, connect
       actions={<>
         {connection && <>
           {connection.pullRequest && <ButtonLink variant="text" size="small" href={connection.pullRequest} target="_blank" rel="noreferrer">View merge request</ButtonLink>}
-          <Button variant="outlined" size="small" disabled={disabled} onClick={() => { void check?.(); }}>Check for updates</Button>
+          <Button variant="outlined" size="small" loading={checking} disabled={disabled || checking} onClick={() => { void check?.(); }}>Check for updates</Button>
           <Button size="small" disabled={disabled} onClick={publish}>{connection.branch ? 'Update merge request' : 'Publish changes'}</Button>
         </>}
         <Button variant="text" size="small" disabled={disabled || Boolean(unavailable)} ref={setOpener} onClick={() => { resetConnection(); setDestination(true); setEmpty(false); setOpen(true); }}>

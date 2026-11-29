@@ -172,6 +172,8 @@ function repositoryBasis(work: Workspace, connection: WorkspaceConnection): Work
     return connection.snapshot?.completedRequest === 'closed' && connection.snapshot.reconciliationBase ?
       { ...work, baseline: connection.snapshot.reconciliationBase } : work;
   }
+const repositoryKey = (connection: WorkspaceConnection) => JSON.stringify([connection.snapshot?.repository, connection.root, connection.snapshot?.revision, connection.branch, connection.pullRequest]);
+interface RepositoryUpdate { opened: number; key: string; connection: WorkspaceConnection; operation: RepositoryOperation }
 function Editor({ Connector, proposalLink }: { Connector: ComponentType<WorkspaceConnectorProps> | null; proposalLink: string }) {
   const recoveryHandle = useRef<RecoveryHandle>(null);
   const reloadEditor = useCallback(async () => {
@@ -266,6 +268,8 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
   const [review, setReview] = useState<Review | null>(null);
   const [finalReview, setFinalReview] = useState<Review | null>(null);
   const [saveTarget, setSaveTarget] = useState<SaveTarget | null>(null);
+  const repositoryTarget = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => { repositoryTarget.current = saveTarget?.kind === 'pull-request' ? repositoryKey(saveTarget.connection) : undefined; }, [saveTarget]);
   const [folderTarget, setFolderTarget] = useState<Extract<SaveTarget, { kind: 'folder' }> | null>(null);
   const [folderLocation, setFolderLocation] = useState<FolderRecovery>();
   const folderLocationRef = useRef(folderLocation);
@@ -279,6 +283,8 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
   const [sourceMoveReview, setSourceMoveReview] = useState<{ kind: 'folder' | 'repository'; questions: SourceRenames['renames']; choices: SourceRenameChoice[] }>();
   const [revisionReview, setRevisionReview] = useState<'current' | 'stale' | 'refreshed'>('current');
   const [repositoryOperation, setRepositoryOperation] = useState<RepositoryOperation>();
+  const [repositoryUpdate, setRepositoryUpdate] = useState<RepositoryUpdate>();
+  const repositoryRead = useRef<RepositoryUpdate | undefined>(undefined);
   const [repositoryReview, setRepositoryReview] = useState<{ draft: Review; connection: WorkspaceConnection; conflicts: RepositoryConflict[]; choices: RepositoryChoiceDraft[]; renames?: SourceRenameChoice[] }>();
   const [submittedUrl, setSubmittedUrl] = useState('');
   const [linkedProposal, setLinkedProposal] = useState(proposalLink);
@@ -565,6 +571,9 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     initialNavigationHandled.current = true; workspaceOpen.current++;
     setLoadingLinked(false);
     setWorkspaceId(nextId);
+    repositoryRead.current = undefined;
+    setRepositoryUpdate(undefined);
+    setRepositoryOperation(undefined);
     setCopyGroup(undefined);
     setSharedWanted(new Set());
     setSharedRecovery(previous => previous.client === nextId ? previous : { client: nextId });
@@ -1623,13 +1632,41 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
   }
   async function checkRepository() {
     if (saveTarget?.kind !== 'pull-request' || busy || repositoryReview || review || finalReview || destinationReview || sourceMoveReview) return;
-    const generation = editingGeneration.current;
     const connection = saveTarget.connection;
-    setBusy(true); setError(''); setRepositoryOperation({ client: workspaceId, phase: 'checking' });
+    const opened = workspaceOpen.current, key = repositoryKey(connection);
+    if (repositoryRead.current?.opened === opened && repositoryRead.current.key === key || repositoryUpdate?.opened === opened && repositoryUpdate.key === key) return;
+    const operation: RepositoryOperation = { client: workspaceId, phase: 'checking' };
+    const request: RepositoryUpdate = { opened, key, connection, operation };
+    repositoryRead.current = request;
+    setError(''); setRepositoryOperation(operation);
     try {
       const latest = await connection.refresh();
-      if (generation !== editingGeneration.current) { setStatus('GitHub changed while you were editing. Check again to load its updates.'); return; }
-      const basis = repositoryBasis(data, latest);
+      if (repositoryRead.current !== request || workspaceOpen.current !== opened || repositoryTarget.current !== key) return;
+      setRepositoryUpdate({ ...request, connection: latest });
+      setRepositoryOperation(previous => previous === operation ? { client: workspaceId, phase: 'waiting' } : previous);
+    } catch (failure) {
+      if (repositoryRead.current !== request || workspaceOpen.current !== opened || repositoryTarget.current !== key) return;
+      setError(errorMessage(failure));
+      setRepositoryOperation(previous => previous === operation ? undefined : previous);
+    } finally {
+      if (repositoryRead.current === request) repositoryRead.current = undefined;
+      setRepositoryOperation(previous => previous === operation ? undefined : previous);
+    }
+  }
+  const repositoryApplyBlocked = busy || variantDirty || !!(draft || preparedIncoming || bulkEdit || sourceLocation || variantEdit || metadataLocation || sourceFileAction || addingSources || relocate || paste || review || finalReview || repositoryReview || destinationReview || sourceMoveReview || folderReview || replacePrompt || importChanges || newResolver || sharedConflictOpen || sharedChoices.length || incomingReview);
+  const applyRepositoryUpdate = useEffectEvent(() => {
+    const pending = repositoryUpdate;
+    if (!pending) return;
+    if (workspaceOpen.current !== pending.opened || saveTarget?.kind !== 'pull-request' || repositoryKey(saveTarget.connection) !== pending.key) {
+      setRepositoryUpdate(undefined);
+      setRepositoryOperation(previous => previous?.phase === 'waiting' && previous.client === pending.operation.client ? undefined : previous);
+      return;
+    }
+    if (repositoryApplyBlocked) return;
+    setRepositoryUpdate(undefined);
+    const latest = pending.connection;
+    try {
+      const basis = repositoryBasis(currentData.current, latest);
       let updated: Review | null;
       try { updated = reviewAgainstLatest(basis, latest.workspace); }
       catch (failure) {
@@ -1643,8 +1680,13 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
       applyRepositoryCheckpoint(updated?.next ?? latest.workspace, latest);
       setStatus(latest.snapshot?.completedRequest === 'merged' ? 'Merge request merged. Project updated from GitHub.' : latest.snapshot?.completedRequest === 'closed' ? 'Merge request closed. Your draft is retained for a new request.' : 'GitHub is up to date.');
     } catch (failure) { setError(errorMessage(failure)); }
-    finally { setBusy(false); setRepositoryOperation(undefined); }
-  }
+    finally { setRepositoryOperation(previous => previous?.phase === 'waiting' && previous.client === pending.operation.client ? undefined : previous); }
+  });
+  useEffect(() => {
+    if (!repositoryUpdate || repositoryApplyBlocked) return undefined;
+    const timer = setTimeout(() => applyRepositoryUpdate(), 0);
+    return () => clearTimeout(timer);
+  }, [repositoryUpdate, repositoryApplyBlocked, saveTarget]);
   const checkGitOnOpen = useEffectEvent(async () => {
     await nextFrame();
     // Attaching a destination already read its checkpoint. Keep its first review immutable.
@@ -2233,6 +2275,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
           </ProjectConnection>
           {Connector
             ? <Connector presentation="workspace" disabled={menuDisabled} canReplace={confirmReplace} connect={openRepository}
+              checking={repositoryOperation?.client === workspaceId && repositoryOperation.phase === 'checking'}
               paths={destinationSources(data.files).map(file => file.path)} connection={saveTarget?.kind === 'pull-request' ? saveTarget.connection : undefined} check={checkRepository} publish={() => { void reviewForSave(); }}
               attach={connection => attachPrepared({ kind: 'pull-request', connection }, connection.workspace.files, connection.root)} />
             : <Card variant="outlined" as="section" headline="GitHub" headlineAs="h3" supporting="GitHub accounts are available in the hosted editor." />}

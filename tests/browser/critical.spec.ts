@@ -169,9 +169,10 @@ test('cloud edits reach an authorized Figma connection without flattening source
 
 test('Git saves update one request and republish after merge without losing local or upstream edits', async ({ page }) => {
   const git = githubFixture();
+  let pause: Promise<void> | undefined;
   const initial = new Map(requireValue(git.commits.get(requireValue(git.refs.get('main'), 'main')), 'initial files'));
   initial.set('base.tokens.json', original); git.advance('main', initial);
-  await installGitWorker(page, git.transport);
+  await installGitWorker(page, async (input, options) => { await pause; return git.transport(input, options); });
   await page.goto('/'); await openProject(page, 'github');
   await page.getByRole('button', { name: 'Open repository', exact: true }).click();
   async function publish(update: boolean) {
@@ -189,15 +190,38 @@ test('Git saves update one request and republish after merge without losing loca
   const upstream = new Map(requireValue(git.commits.get(requireValue(git.refs.get('main'), 'main')), 'upstream files'));
   upstream.set('base.tokens.json', changed(14).replace('"$value":3', '"$value":5')); git.advance('main', upstream);
   await edit(page, 17); await projectPage(page);
+  const held = Promise.withResolvers<void>(); pause = held.promise;
   await page.getByRole('region', { name: 'GitHub', exact: true }).getByRole('button', { name: 'Check for updates', exact: true }).click();
+  await expect(page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Tokens', exact: true })).toBeEnabled({ timeout: 1000 });
+  await edit(page, 19);
+  await page.getByRole('button', { name: 'Value for gap', exact: true }).dblclick();
+  const field = page.getByRole('textbox', { name: 'Token value', exact: true });
+  await field.fill('21');
+  const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === '/git/open');
+  held.resolve(); pause = undefined;
+  await refreshed;
+  await expect(field).toHaveValue('21');
+  await page.keyboard.press('Enter');
   await tokensPage(page);
   await expect(page.getByRole('button', { name: 'Value for extra', exact: true })).toHaveText('5');
-  await expect(page.getByRole('button', { name: 'Value for gap', exact: true })).toHaveText('17');
+  await expect(page.getByRole('button', { name: 'Value for gap', exact: true })).toHaveText('21');
   await publish(false);
   const next = requireValue([...git.pulls.keys()][0], 'new request'); expect(next).not.toBe(branch);
   const files = requireValue(git.commits.get(requireValue(git.refs.get(next), 'new head')), 'published files');
-  expect(files.get('base.tokens.json')).toBe(changed(17).replace('"$value":3', '"$value":5'));
+  expect(files.get('base.tokens.json')).toBe(changed(21).replace('"$value":3', '"$value":5'));
   expect(files.get('unrelated.txt')).toBe('Keep this file\n');
+  await projectPage(page);
+  const closing = Promise.withResolvers<void>(); pause = closing.promise;
+  await page.getByRole('region', { name: 'GitHub', exact: true }).getByRole('button', { name: 'Check for updates', exact: true }).click();
+  await closeProject(page);
+  await page.getByRole('button', { name: 'Create project', exact: true }).click();
+  const create = page.getByRole('dialog', { name: 'Create project', exact: true });
+  await create.getByRole('textbox', { name: 'Project name', exact: true }).fill('Next project');
+  await create.getByRole('button', { name: 'Create', exact: true }).click();
+  const oldResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/git/open');
+  closing.resolve(); pause = undefined; await oldResponse;
+  await expect(page.locator('[data-workspace-name]')).toHaveText('Next project');
+  await expect(page.getByRole('button', { name: 'Value for gap', exact: true })).toHaveCount(0);
 });
 
 test('storage failure keeps edits downloadable and recoverable in a fresh browser', async ({ page, browser }) => {
