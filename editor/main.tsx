@@ -343,6 +343,8 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
   const setResolution = useVariantResolution(editModel, defaultVariantInputs, largeWorkspace);
   const current = editModel ? setResolution.value : resolution;
   const data = workspace;
+  const openingLinked = loadingLinked && startupReady && !recoveryOpen;
+  const projectLabel = loadingLinked ? openingLinked ? 'Opening workspace…' : 'TokenFoundry' : data.name;
   const currentData = useRef(data);
   useLayoutEffect(() => { currentData.current = data; }, [data]);
   const editingGeneration = useRef(0);
@@ -1849,8 +1851,8 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
   const saveMode = saveTarget?.kind === 'pull-request' ? (saveTarget.connection.branch ? 'pull-request-update' : 'pull-request')
     : saveTarget?.kind === 'folder' ? 'folder' : archiveTarget ? 'project-file' : 'patch';
   useEffect(() => {
-    document.title = `${viewTitles[view]} · ${loadingLinked ? 'Opening workspace…' : data.name} · TokenFoundry`;
-  }, [data.name, loadingLinked, view]);
+    document.title = loadingLinked ? openingLinked ? 'Opening workspace · TokenFoundry' : 'TokenFoundry' : `${viewTitles[view]} · ${data.name} · TokenFoundry`;
+  }, [data.name, loadingLinked, openingLinked, view]);
   const handlePopState = useEffectEvent(() => {
     const currentSharedId = shared.current().view?.id ?? sharedRecovery.value?.id;
     if (navigationDisabled) {
@@ -2127,6 +2129,9 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
 
   return <ReloadEditor value={reloadEditor}><div data-component-assets className="workspace" {...rovingButtons}>
     <KeyTips ref={keyTips} blocked={menuDisabled} jump={jumpByKeyTip} />
+    <div className="workspace-progress-slot" hidden={recoveryOpen || !(busy || resolvingVariant || openingLinked)}>
+      {(busy || resolvingVariant || openingLinked) && !recoveryOpen && <Progress style={{ inlineSize: '100%' }} label={openingLinked ? 'Opening workspace' : resolvingVariant ? 'Resolving variants' : 'Working'} />}
+    </div>
     <div className="workspace-top">
       <nav aria-label="Skip links" className="workspace-skip-links sr-only focus-within:not-sr-only">
         <ButtonLink size="small" href="#token-grid" onClick={event => {
@@ -2165,11 +2170,6 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
               data-key-tip="R">Review changes</Button>}
         </div>
       </header>
-      <div className="workspace-progress-slot">
-        {(busy || resolvingVariant || loadingLinked) && (
-          <Progress className="workspace-progress" label={loadingLinked ? 'Opening workspace' : resolvingVariant ? 'Resolving variants' : 'Working'} />
-        )}
-      </div>
       <WorkspaceRecovery ref={recoveryHandle} id={workspaceId} startup={startup} showOnStart={showRecoveryAtStartup} work={recoveryWork} enabled={projectOpened || dirty || saveTarget !== null || !!recoveryEditor || !!sharedRecovery.value} open={recoveryOpen} setOpen={setRecoveryOpen} reportStatus={setLocalSave} statusNotice={status} errorNotice={!draft && !review && !finalReview && !importChanges && !folderReview && !archiveReview && !repositoryReview ? error || shared.problem || '' : ''} clearStatusNotice={() => setStatus('')}
         canReplace={confirmReplace} resume={record => {
           const restored = { ...openWorkspace(record.name, record.files), baseline: record.baseline };
@@ -2225,21 +2225,21 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
         {dark ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
       </IconButton>}>{navigationItems}</NavigationRail> :
       <NavigationBar label="Foundry" className="workspace-rail">{navigationItems}</NavigationBar>}
-    {loadingLinked && view !== 'workspace' && <main aria-label="Opening workspace" aria-busy="true" className="workspace-management"><div className="workspace-loading-center"><Loading label="Opening workspace" /></div></main>}
+    {loadingLinked && view !== 'workspace' && <main aria-label={openingLinked ? 'Opening workspace' : 'Workspace'} aria-busy={openingLinked} className="workspace-management" />}
     {view === 'workspace' && <main id="workspace-management" tabIndex={-1} className="workspace-management" aria-label="Workspace management">
       <div className="workspace-management-content">
         <header className="workspace-management-header">
           <div>
             <h2>Workspace</h2>
             <div className="flex items-center gap-space50">
-              <p className="copy-body tone-supporting">{loadingLinked ? 'Opening workspace…' : data.name}</p>
+              <p className="copy-body tone-supporting">{projectLabel}</p>
               {shared.view && <WorkspaceName shared={shared} disabled={menuDisabled} />}
             </div>
           </div>
           {shared.hosted && <Button variant="outlined" size="small" onClick={() => setWorkspacePickerOpen(true)}>Switch workspace</Button>}
         </header>
         <div className="card-group">
-          {loadingLinked ? <div className="workspace-loading-center"><Loading label="Opening workspace" /></div> : <WorkspaceStatus shared={shared} saveMode={saveMode} repository={sharedInput.repository} disabled={menuDisabled} start={() => setSharedWanted(wanted => new Set(wanted).add(workspaceId))} remove={shared.view ? () => deleteWorkspace(shared.view?.id ?? '') : undefined} />}
+          {loadingLinked ? null : <WorkspaceStatus shared={shared} saveMode={saveMode} repository={sharedInput.repository} disabled={menuDisabled} start={() => setSharedWanted(wanted => new Set(wanted).add(workspaceId))} remove={shared.view ? () => deleteWorkspace(shared.view?.id ?? '') : undefined} />}
           {sharedInput.repository && (
             <Card variant="outlined" as="section" aria-label="Repository" headline="Repository" headlineAs="h3"
               supporting={`${sharedInput.repository.repository} · ${sharedInput.repository.branch ?? 'Default branch'} · ${sharedInput.repository.revision.slice(0, 8)}`}
@@ -2594,17 +2594,17 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
           type="button"
           className="workspace-document"
           data-workspace-name
-          title={loadingLinked ? 'Opening workspace…' : data.name}
+          title={projectLabel}
           disabled={menuDisabled}
           onClick={() => {
             if (shared.hosted) setWorkspacePickerOpen(true);
             else setView('workspace');
           }}
         >
-          {loadingLinked ? 'Opening workspace…' : data.name}
+          {projectLabel}
         </button>
         <span aria-hidden="true">·</span>
-        <WorkspaceFooterStatus phase={shared.phase} connected={!!shared.view} loading={loadingLinked} localState={localSave?.state}
+        <WorkspaceFooterStatus phase={shared.phase} connected={!!shared.view} loading={openingLinked} localState={localSave?.state}
           view={shared.view} gitEnabled={!!Connector} repository={sharedInput.repository} dirty={hasChanges}
           stale={revisionReview === 'stale' || !!repositoryReview}
           operation={repositoryOperation?.client === workspaceId ? repositoryOperation : undefined}

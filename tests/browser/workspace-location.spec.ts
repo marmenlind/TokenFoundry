@@ -43,9 +43,13 @@ test('a workspace address reload retains an unfinished local source form and its
   await source.fill('{"unfinished":');
   await expect.poll(async () => (await recoveryCopies(page)).find(copy => copy.shared?.id === id)?.editor?.source?.text).toBe('{"unfinished":');
   const before = (await recoveryCopies(page)).find(copy => copy.shared?.id === id)?.files;
+  let requests = 0;
+  await page.route('**/git/workspaces/' + id, route => { requests++; return route.continue(); });
   await page.reload();
   const recovery = page.getByRole('dialog', { name: 'Recover local work', exact: true });
   await expect(recovery.getByRole('listitem')).toHaveCount(1);
+  expect(requests).toBe(0);
+  await expect(page.getByRole('progressbar')).toHaveCount(0);
   await recovery.getByRole('button', { name: 'Resume', exact: true }).click();
   await expect(source).toHaveValue('{"unfinished":');
   expect(new URL(page.url()).searchParams.get('workspace')).toBe(id);
@@ -75,6 +79,8 @@ test('opening a delayed workspace hides example tokens and preserves navigation 
   await page.route('**/git/workspaces/' + target.id, async route => { entered?.(); await waiting; await route.continue(); });
   await page.goto('/?workspace=' + target.id); await loading;
   await expect(page.getByRole('main', { name: 'Opening workspace', exact: true })).toBeVisible();
+  await expect(page.getByRole('progressbar')).toHaveCount(1);
+  await expect(page.getByRole('progressbar', { name: 'Opening workspace', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Value for reference.space.small', exact: true })).toBeHidden();
   await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Tokens', exact: true }).click();
   release?.(); await expect(page.locator('[data-workspace-name]')).toHaveText(target.name);

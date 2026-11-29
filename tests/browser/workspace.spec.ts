@@ -5,6 +5,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { baseChanged, isProposal } from '../../integrations/github/contract.ts';
 import { parseJson } from '../../lib/json.ts';
+import { openProjectArchive } from '../../lib/project.ts';
 import type { JsonValue } from '../../lib/json.ts';
 import type { PullRequestProposal } from '../../integrations/github/contract.ts';
 import { chooseOption, selectPopup } from './select-field.ts';
@@ -2161,7 +2162,7 @@ test('opens a Resolver, compares contexts, edits the intended context, and expor
   await expect(pane.getByRole('button', { name: 'Value for gap', exact: true })).toHaveText('6');
 });
 
-test('creates a Resolver and authors named sets, modifier contexts and ordered inline entries', async ({ page }, info) => {
+test('creates a Resolver and authors named sets, modifier contexts and ordered inline entries', async ({ page }) => {
   await page.goto('/');
   await page.locator('input[type=file][multiple]').setInputFiles({
     name: 'base.tokens.json', mimeType: 'application/json',
@@ -2191,7 +2192,7 @@ test('creates a Resolver and authors named sets, modifier contexts and ordered i
   await manager.getByRole('button', { name: 'New token set', exact: true }).click();
   const set = page.getByRole('dialog', { name: 'New token set', exact: true });
   await set.getByRole('textbox', { name: 'Set name' }).fill('Extras');
-  await chooseOption(set.getByRole('combobox', { name: 'Open file or set' }), { label: 'base.tokens.json' });
+  await chooseOption(set.getByRole('combobox', { name: 'File, group or set' }), { label: 'base.tokens.json' });
   await set.getByRole('button', { name: 'Add source' }).click();
   await set.getByRole('button', { name: 'Add inline tokens' }).click();
   await set.getByRole('button', { name: 'Add inline token', exact: true }).click();
@@ -2202,12 +2203,15 @@ test('creates a Resolver and authors named sets, modifier contexts and ordered i
   await inline.getByRole('button', { name: 'Review changes' }).click();
   await expect(inline).toBeHidden();
   await set.getByRole('button', { name: 'Move source 2 up' }).click();
+  await set.getByRole('button', { name: 'Edit reference', exact: true }).click();
+  await set.getByRole('textbox', { name: 'Source 2 reference', exact: true }).fill('base.tokens.json#');
   await set.getByRole('button', { name: 'Add reference' }).click();
   await set.getByRole('button', { name: 'Remove source 3' }).click();
   await expect(set.getByRole('button', { name: 'Add reference' })).toBeFocused();
   await set.getByRole('button', { name: 'Review changes' }).click();
   await page.getByRole('dialog', { name: 'Review changes', exact: true }).getByRole('button', { name: 'Back to edit' }).click();
   await expect(set.getByRole('textbox', { name: 'Set name' })).toHaveValue('Extras');
+  await expect(set.getByRole('textbox', { name: 'Source 2 reference', exact: true })).toHaveValue('base.tokens.json#');
   await set.getByRole('button', { name: 'Review changes' }).click();
   await apply();
 
@@ -2222,7 +2226,6 @@ test('creates a Resolver and authors named sets, modifier contexts and ordered i
   await modifier.getByRole('button', { name: 'Remove option 3' }).click();
   await expect(modifier.getByRole('button', { name: 'Add option' })).toBeFocused();
   const spacious = modifier.getByRole('region', { name: 'Option 2' });
-  await spacious.getByText('0 sources', { exact: true }).click();
   await spacious.getByRole('button', { name: 'Add inline tokens' }).click();
   await spacious.getByText('Inline source JSON', { exact: true }).click();
   await spacious.getByRole('textbox', { name: 'Source 1 · Inline tokens' }).fill('{"gap":{"$type":"number","$value":16}}');
@@ -2263,17 +2266,15 @@ test('creates a Resolver and authors named sets, modifier contexts and ordered i
   await chooseOption(pane.getByRole('group', { name: 'Preview' }).getByRole('combobox', { name: 'density', exact: true }), 'compact');
   await expect(table.getByRole('row').filter({ has: page.getByRole('button', { name: 'Name for gap', exact: true }) }).getByText('30', { exact: true })).toBeVisible();
 
-  await openSaveReview(page);
-  const patch = page.waitForEvent('download');
-  await page.getByRole('dialog').getByRole('button', { name: 'Export patch', exact: true }).click();
-  const directory = info.outputPath('patch-checkout');
-  await mkdir(directory, { recursive: true });
-  execFileSync('git', ['init', '--quiet'], { cwd: directory });
-  execFileSync('git', ['apply', await (await patch).path()], { cwd: directory });
-  const manifest = parseJson(await readFile(info.outputPath('patch-checkout', 'density-example.resolver.json'), 'utf8'));
+  const downloading = page.waitForEvent('download');
+  await command(page, 'File', 'Download a copy…');
+  const files = openProjectArchive(await readFile(await (await downloading).path()));
+  const source = files.find(file => file.path === 'density-example.resolver.json');
+  if (!source) throw new Error('Authored Resolver was not saved.');
+  const manifest = parseJson(source.text);
   expect(manifest).toMatchObject({
     version: '2025.10',
-    sets: { Extras: { sources: [{ accent: { $type: 'number', $value: 7 } }, { $ref: 'base.tokens.json' }] } },
+    sets: { Extras: { sources: [{ accent: { $type: 'number', $value: 7 } }, { $ref: 'base.tokens.json#' }] } },
   });
 });
 

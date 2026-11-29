@@ -1,5 +1,5 @@
 import { useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { ChipSelect, Button, Card, Disclosure, IconButton, Progress, TextField, Select, SelectOption } from '@token-catalog/forge-react';
+import { ChipSelect, Button, Disclosure, IconButton, Progress, TextField, Select, SelectOption } from '@token-catalog/forge-react';
 import { ArrowDown, ArrowRightLeft, ArrowUp, MoreHorizontal, Pencil, Plus, Search, Trash2, X } from './icons.tsx';
 import { ActionDialog } from '@/components/ui/dialog';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -162,7 +162,7 @@ function AuthorDialog({ target, tree, file, files, author, close, reviewing, che
       {kind === 'modifier' && <>
         {contexts.length > 0 && <div className="card-group">
           {contexts.map((context, index) => (
-            <Card key={context.id} variant="outlined" as="section" aria-label={'Option ' + (index + 1)}>
+            <section key={context.id} className="resolver-option" aria-label={'Option ' + (index + 1)}>
               <div className="grid gap-space100">
                 <TextField required label={'Option ' + (index + 1) + ' name'} value={context.name}
                   onChange={event => setContexts(contexts.map(item => item.id === context.id ? { ...item, name: event.target.value } : item))}
@@ -172,12 +172,10 @@ function AuthorDialog({ target, tree, file, files, author, close, reviewing, che
                       if (defaultContext === context.id) setDefault(-1);
                       setContexts(contexts.filter(item => item.id !== context.id));
                     }}><Trash2 aria-hidden="true" /></IconButton>} />
-                <Disclosure compact label={`${context.sources.length} ${context.sources.length === 1 ? 'source' : 'sources'}`}>
-                  <ResolverSourceFields sources={context.sources} options={sourceOptions} file={file}
-                    setSources={next => setContexts(contexts.map(item => item.id === context.id ? { ...item, sources: next } : item))} />
-                </Disclosure>
+                <ResolverSourceFields sources={context.sources} options={sourceOptions} file={file}
+                  setSources={next => setContexts(contexts.map(item => item.id === context.id ? { ...item, sources: next } : item))} />
               </div>
-            </Card>
+            </section>
           ))}
         </div>}
         <Button ref={addContext} type="button" size="small" variant="tonal" className="justify-self-start" onClick={() => {

@@ -166,11 +166,12 @@
   padding-block: var(--md-sys-measurement-space50);
 }
 .workspace-progress-slot {
-  block-size: 4px;
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 40;
+  block-size: var(--md-sys-measurement-space50);
   overflow: hidden;
-}
-.workspace-progress {
-  inline-size: 100%;
+  pointer-events: none;
 }
 .workspace-loading-center {
   display: grid;
@@ -806,6 +807,11 @@
 .popover-wide { width: min(38rem, calc(100vw - 2 * var(--md-sys-measurement-space200))); }
 .field-row > * { min-width: min(100%, 9rem); }
 .resolver-field-min { min-width: min(100%, 12rem); }
+.resolver-source-row + .resolver-source-row,
+.resolver-option + .resolver-option {
+  border-block-start: 1px solid var(--md-sys-color-outline-variant);
+  padding-block-start: var(--md-sys-measurement-space150);
+}
 .table-head-row { height: var(--md-sys-measurement-space500); }
 .table-col-half { width: 50%; }
 .table-col-quarter { width: 25%; }
