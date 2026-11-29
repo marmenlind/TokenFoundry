@@ -184,6 +184,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
   const [closeFailed, setCloseFailed] = useState(false);
   const [homeAction, setHomeAction] = useState<'create' | 'open'>();
   const [workspaceId, setWorkspaceId] = useState<string>(() => crypto.randomUUID());
+  const [copyGroup, setCopyGroup] = useState<RecoveryWork['copyGroup']>();
   const [initialWorkspace] = useState(() => { const id = new URLSearchParams(window.location.search).get('workspace'); return import.meta.env.MODE !== 'static' && isIdentity(id) ? id : undefined; });
   const [startupRecord] = useState(activeRecovery);
   const [startupReady, setStartupReady] = useState(!initialWorkspace);
@@ -492,7 +493,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
   function restoreShared(remote: WorkspaceView, _openedAt = navigation.current.version, historyMode: 'push' | 'replace' | 'none' = 'push') {
     confirmReplace(() => {
       const destination = window.location.hash.includes('pair=') ? 'figma' : navigation.current.view;
-      const client = crypto.randomUUID();
+      const client = 'cloud-' + remote.id;
       const next = portableWorkspace({ ...openWorkspace(remote.name, remote.draft.files), baseline: remote.baseline.files }, remote.repository?.root);
       activate(next, remote.repository && Connector ? { kind: 'pull-request', connection: snapshotConnection({ ...remote.repository, files: remote.baseline.files }) } : null, undefined, client,
         { view: destination, sharedId: remote.id, historyMode });
@@ -502,8 +503,22 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
   }
   async function resumeShared(id: string, historyMode: 'push' | 'replace' | 'none' = 'push') {
     initialNavigationHandled.current = true;
-    const request = ++workspaceOpen.current; const openedAt = navigation.current.version; const remote = await loadSharedWorkspace(id);
+    const request = ++workspaceOpen.current; const openedAt = navigation.current.version;
+    if (await recoveryHandle.current?.openShared(id)) return;
+    const remote = await loadSharedWorkspace(id);
     if (request === workspaceOpen.current) restoreShared(remote, openedAt, historyMode);
+  }
+  function openRepository(connection: WorkspaceConnection) {
+    void (async () => {
+      if (projectOpened && !await recoveryHandle.current?.flush()) return;
+      const destination = connection.snapshot;
+      const existing = destination && (await listRecovery()).find(record => {
+        const pinned = record.github ?? record.shared?.repository;
+        return pinned?.repository === destination.repository && pinned.root === destination.root;
+      });
+      if (existing) recoveryHandle.current?.open(existing, true);
+      else activate(connection.workspace, { kind: 'pull-request', connection });
+    })().catch((failure: unknown) => setError(errorMessage(failure)));
   }
   const openLinkedWorkspace = useEffectEvent((remote: WorkspaceView, openedAt: number) => restoreShared(remote, openedAt, 'replace'));
   useEffect(() => {
@@ -524,6 +539,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     ...(incomingDrafts.length ? { figmaReviews: { open: incomingReview, entries: incomingDrafts } } : {}),
   } : undefined, [activeColumn, bulkDraft, bulkEdit, comparing, definitionEdit, draft, editingSet, group, incomingDrafts, incomingReview, inspectorOpen, preparedIncoming, primary, resolverFile, secondary, selected, sharedChoices, sharedConflictOpen, sourceDirty, sourceDraft, sourceLocation, variantDirty, variantDraft]);
   const recoveryWork = useMemo<RecoveryWork>(() => ({ name: data.name, files: snapshot(data).map(({ path, text }) => ({ path, text })),
+    ...(copyGroup ? { copyGroup } : {}),
     baseline: data.baseline.map(({ path, text }) => ({ path, text })),
     ...(shared.view?.documents.length ? { figmaDocuments: shared.view.documents.length } : {}), folder: !!folderTarget || recoveredFolder,
     ...(folderLocation ? { folderLocation } : {}),
@@ -531,7 +547,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     ...(recoveryEditor ? { editor: recoveryEditor } : {}),
     ...(repositoryReview?.connection.snapshot ? { repositoryReview: { snapshot: repositoryReview.connection.snapshot, choices: repositoryReview.choices, ...(repositoryReview.renames ? { renames: repositoryReview.renames } : {}) } } : {}),
     ...(sharedRecovery.value ? { shared: sharedRecovery.value } : {}),
-  }), [data, offlineGit, recoveredFolder, recoveryEditor, repositoryReview, saveTarget, sharedRecovery, folderLocation, folderTarget, shared.view?.documents.length]);
+  }), [copyGroup, data, offlineGit, recoveredFolder, recoveryEditor, repositoryReview, saveTarget, sharedRecovery, folderLocation, folderTarget, shared.view?.documents.length]);
 
   function activate(
     next: Workspace,
@@ -549,6 +565,8 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     initialNavigationHandled.current = true; workspaceOpen.current++;
     setLoadingLinked(false);
     setWorkspaceId(nextId);
+    setCopyGroup(undefined);
+    setSharedWanted(new Set());
     setSharedRecovery(previous => previous.client === nextId ? previous : { client: nextId });
     setRecoveredFolder(false);
     setOfflineGit(undefined);
@@ -595,6 +613,12 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     setError('');
     try {
       const directory = await window.showDirectoryPicker({ id: 'token-workspace', mode: 'read' });
+      const existing = await Promise.all((await listRecovery()).filter(record => record.folderLocation).map(async record => {
+        const remembered = await savedDestinations(record.id);
+        return { record, same: !!remembered.folder && await directory.isSameEntry(remembered.folder) };
+      }));
+      const match = existing.find(candidate => candidate.same);
+      if (match) { recoveryHandle.current?.open(match.record); return; }
       const raw = await openLocalFolder(directory, { journal: persistFolderLocation });
       const location: FolderRecovery = { name: directory.name, baseline: [...raw.workspace.baseline], excluded: [...raw.excluded] };
       const localId = crypto.randomUUID();
@@ -2091,6 +2115,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
           const resumeView: WorkspaceDestination = record.editor?.workspaceReview || record.editor?.figmaReviews && !record.editor.draft ? 'changes' : record.editor?.draft ? 'tokens' : navigation.current.view;
           activate(restored, connection ? { kind: 'pull-request', connection } : null, undefined, record.id,
             { view: resumeView, sharedId: record.shared?.id ?? null, historyMode: new URLSearchParams(window.location.search).get('project') === record.id ? 'replace' : 'push' });
+          setCopyGroup(record.copyGroup);
           setSharedRecovery({ client: record.id, ...(record.shared ? { value: record.shared } : {}) });
           setRecoveredFolder(record.folder);
           setFolderLocation(record.folderLocation ?? (record.folder ? { name: record.name, baseline: destinationSources(record.baseline), excluded: [] } : undefined));
@@ -2129,9 +2154,9 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     <ProjectsHome busy={busy} initialAction={homeAction} create={(name, example) => {
       const sources = example ? openExample().files : [];
       activate(openWorkspace(name, projectSources(name, sources)));
-    }} openRecord={record => recoveryHandle.current?.open(record)} openShared={resumeShared}
+    }} openRecord={record => recoveryHandle.current?.open(record)} openCopy={record => recoveryHandle.current?.openCopy(record)} openShared={resumeShared}
       openFiles={() => { fileIntent.current = 'open'; fileInput.current?.click(); }} openFolder={loadFolder}
-      connect={connection => activate(connection.workspace, { kind: 'pull-request', connection })}
+      connect={openRepository}
       Connector={Connector} />
   </ReloadEditor>;
   return <ReloadEditor value={reloadEditor}>{persistence}{inputs}<div data-component-assets className="workspace" {...rovingButtons}>
@@ -2207,7 +2232,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
             {!window.showDirectoryPicker && <p className="copy-small tone-supporting">This browser can open folder copies. Updating a folder directly requires a browser with writable folder access.</p>}
           </ProjectConnection>
           {Connector
-            ? <Connector presentation="workspace" disabled={menuDisabled} canReplace={confirmReplace} connect={connection => activate(connection.workspace, { kind: 'pull-request', connection })}
+            ? <Connector presentation="workspace" disabled={menuDisabled} canReplace={confirmReplace} connect={openRepository}
               paths={destinationSources(data.files).map(file => file.path)} connection={saveTarget?.kind === 'pull-request' ? saveTarget.connection : undefined} check={checkRepository} publish={() => { void reviewForSave(); }}
               attach={connection => attachPrepared({ kind: 'pull-request', connection }, connection.workspace.files, connection.root)} />
             : <Card variant="outlined" as="section" headline="GitHub" headlineAs="h3" supporting="GitHub accounts are available in the hosted editor." />}

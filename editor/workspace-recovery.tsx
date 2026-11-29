@@ -6,13 +6,17 @@ import { download } from './lib/sources.ts';
 import { listRecovery, recoveryExport, saveRecovery } from './lib/recovery.ts';
 import type { RecoveryRecord, RecoveryWork } from './lib/recovery.ts';
 import { rememberActiveRecovery } from './lib/workspace-location.ts';
+import { linkedCopies, relatedCopies } from './lib/project-copies.ts';
+import { ProjectCopiesReview } from './project-copies-review.tsx';
 
 export interface StartupWorkspace { workspace: string; record?: string | undefined; valid: () => boolean; done: () => void; cancel: () => void }
 
 export interface RecoveryStatus { id: string; state: 'saving' | 'saved' | 'failed' }
 export interface RecoveryHandle {
   flush: () => Promise<boolean>;
-  open: (record: RecoveryRecord) => void;
+  open: (record: RecoveryRecord, confirmed?: boolean) => void;
+  openCopy: (record: RecoveryRecord) => void;
+  openShared: (project: string) => Promise<boolean>;
   release: () => void;
 }
 
@@ -35,6 +39,7 @@ export function WorkspaceRecovery({ ref, id, work, enabled, resume, canReplace, 
   const notified = useRef(new Set<string>());
   const [problem, setProblem] = useState<{ id?: string; message: string }>();
   const [notice, setNotice] = useState<{ id: string; message: string }>();
+  const [copies, setCopies] = useState<RecoveryRecord[]>();
   const [dismissedError, setDismissedError] = useState('');
   const [noticeDismissal, setNoticeDismissal] = useState({ message: errorNotice, dismissed: false });
   if (noticeDismissal.message !== errorNotice) setNoticeDismissal({ message: errorNotice, dismissed: false });
@@ -64,27 +69,49 @@ export function WorkspaceRecovery({ ref, id, work, enabled, resume, canReplace, 
   const release = useCallback(() => {
     versions.current.clear(); saved.current.clear(); failed.current.clear(); notified.current.clear();
   }, []);
-  const restore = useCallback((record: RecoveryRecord) => {
-    canReplace(() => {
-      const next = record;
-      try {
-        resume(next);
-        rememberActiveRecovery(next.id);
-        versions.current.set(next.id, next.revision); failed.current.delete(next.id); setProblem(undefined);
-        if (next.revision > 0) {
-          const signature = JSON.stringify({ name: next.name, files: next.files, baseline: next.baseline, folder: next.folder, ...(next.figmaDocuments ? { figmaDocuments: next.figmaDocuments } : {}), ...(next.github ? { github: next.github } : {}), ...(next.editor ? { editor: next.editor } : {}),
-            ...(next.repositoryReview ? { repositoryReview: next.repositoryReview } : {}), ...(next.shared ? { shared: next.shared } : {}), ...(next.folderLocation ? { folderLocation: next.folderLocation } : {}) });
-          saved.current.set(next.id, signature); notified.current.add(next.id); reportStatus({ id: next.id, state: 'saved' });
-        }
-        startup?.done();
-      } catch (failure) { setProblem({ id, message: errorMessage(failure) }); startup?.done(); }
-    }, () => { if (startup?.valid()) startup.cancel(); });
-  }, [canReplace, id, reportStatus, resume, startup]);
+  const restore = useCallback((next: RecoveryRecord) => {
+    try {
+      resume(next);
+      rememberActiveRecovery(next.id);
+      versions.current.set(next.id, next.revision); failed.current.delete(next.id); setProblem(undefined);
+      if (next.revision > 0) {
+        const signature = JSON.stringify({ name: next.name, files: next.files, ...(next.copyGroup ? { copyGroup: next.copyGroup } : {}), baseline: next.baseline,
+          ...(next.figmaDocuments ? { figmaDocuments: next.figmaDocuments } : {}), folder: next.folder, ...(next.folderLocation ? { folderLocation: next.folderLocation } : {}),
+          ...(next.github ? { github: next.github } : {}), ...(next.editor ? { editor: next.editor } : {}),
+          ...(next.repositoryReview ? { repositoryReview: next.repositoryReview } : {}), ...(next.shared ? { shared: next.shared } : {}) });
+        saved.current.set(next.id, signature); notified.current.add(next.id); reportStatus({ id: next.id, state: 'saved' });
+      }
+      startup?.done();
+    } catch (failure) { setProblem({ id, message: errorMessage(failure) }); startup?.done(); }
+  }, [id, reportStatus, resume, startup]);
+  const requestRestore = useCallback((record: RecoveryRecord) => canReplace(() => restore(record), () => { if (startup?.valid()) startup.cancel(); }), [canReplace, restore, startup]);
+  const openCopies = useCallback((records: RecoveryRecord[]) => {
+    if (records.length > 1) setCopies(records);
+    else if (records[0]) restore(records[0]);
+  }, [restore]);
+  const open = useCallback((record: RecoveryRecord, confirmed = false) => {
+    const proceed = () => {
+      if ((!record.shared && !record.copyGroup) || record.revision === 0) { restore(record); return; }
+      void queue.current.then(() => listRecovery()).then(values => {
+        const related = relatedCopies(values, record);
+        if (!related.length) throw new Error('This browser copy is unavailable. Reopen Projects.');
+        openCopies(related); return undefined;
+      }).catch((failure: unknown) => setProblem({ message: errorMessage(failure) }));
+    };
+    if (confirmed) proceed(); else canReplace(proceed, () => { if (startup?.valid()) startup.cancel(); });
+  }, [canReplace, openCopies, restore, startup]);
+  const openShared = useCallback(async (project: string) => {
+    await queue.current;
+    const records = linkedCopies(await listRecovery(), window.location.origin, project);
+    if (!records.length) return false;
+    canReplace(() => openCopies(records)); return true;
+  }, [canReplace, openCopies]);
   const initialRecovery = useEffectEvent((values: RecoveryRecord[]) => {
     if (startup && !startup.valid()) { startup.done(); return; }
     const selected = new URLSearchParams(window.location.search).get('project');
-    const preferred = selected ? values.find(record => record.id === selected && (!startup || record.shared?.id === startup.workspace)) : startup ? values.find(record => record.id === startup.record && record.shared?.id === startup.workspace) : undefined;
-    if (preferred) restore(preferred);
+    const linked = startup ? linkedCopies(values, window.location.origin, startup.workspace) : [];
+    const preferred = (selected ? values.find(record => record.id === selected && (!startup || linked.includes(record))) : linked.find(record => record.id === startup?.record)) ?? linked[0];
+    if (preferred) { openCopies(relatedCopies(values, preferred)); return; }
     else if (selected && !startup) setProblem({ message: 'This browser copy is unavailable. Open the project from Projects or its saved location.' });
     startup?.done();
   });
@@ -93,7 +120,7 @@ export function WorkspaceRecovery({ ref, id, work, enabled, resume, canReplace, 
     void listRecovery().then(values => { if (active) initialRecovery(values); return undefined; }, (failure: unknown) => { if (active) { setProblem({ message: errorMessage(failure) }); startup?.done(); } return undefined; });
     return () => { active = false; };
   }, [startup]);
-  useImperativeHandle(ref, () => ({ flush: () => persist(true), open: restore, release }), [persist, release, restore]);
+  useImperativeHandle(ref, () => ({ flush: () => persist(true), open, openCopy: requestRestore, openShared, release }), [persist, open, openShared, release, requestRestore]);
   const hasRecoveryError = !!error && dismissedError !== error;
   const hasErrorNotice = !!errorNotice && !noticeDismissal.dismissed;
   const hasRecoveryNotice = notice?.id === id;
@@ -111,5 +138,12 @@ export function WorkspaceRecovery({ ref, id, work, enabled, resume, canReplace, 
         }
       }}
       action={hasRecoveryError && <Button variant="text" data-snackbar-action="" onClick={() => download('foundry-recovery.json', recoveryExport({ ...work, id, revision: Math.max(1, versions.current.get(id) ?? 0), updated: Date.now() }), 'application/json')}>Download recovery copy</Button>} />;
-  return snackbar;
+  return <>{snackbar}{copies && <div data-component-assets><ProjectCopiesReview key={copies.map(copy => copy.id + ':' + copy.revision).join(',')} copies={copies}
+    refresh={async () => {
+      const first = copies[0];
+      const current = first ? relatedCopies(await listRecovery(), first) : [];
+      if (!current.length) throw new Error('These browser copies were removed. Reopen Projects.');
+      setCopies(current);
+    }}
+    complete={record => { setCopies(undefined); restore(record); }} cancel={() => { setCopies(undefined); if (startup?.valid()) startup.cancel(); }} /></div>}</>;
 }

@@ -12,10 +12,10 @@ Updated 2026-11-29. Replaces the previous lifecycle requirements and completion 
 
 ## Projects and locations
 
-- Consolidate browser records and hosted projects. A known cloud link joins their list entry; a copied portable UUID alone never grants access or joins independent copies. Preserve distinct unfinished working copies.
+- Consolidate browser records and hosted projects. A known cloud link joins their list entry; a copied portable UUID alone never grants access or joins independent copies. Reopening a cloud link, remembered folder or Git repository reuses existing browser work. Combine duplicate copies and independent edits; reconcile actual value conflicts and competing unfinished forms/destinations before removing the originals.
 - Show all known locations and states: browser, folder, cloud, GitHub and Figma. Browser-only recovery is yellow, never a durable save.
 - Resume token/source/bulk/variant forms, conflict choices and interrupted operations from the same entry. Remove the separate recovery list and workspace picker.
-- Removing browser copies never deletes disk or Git files. Hosted deletion is explicit and never deletes its repository.
+- Individual browser copies can be resumed, downloaded or removed. Deleting a cloud copy is a separate action. Confirm browser removal and cloud deletion in a modal that identifies their scope. Removing browser copies never deletes disk or Git files. Hosted deletion never deletes its repository and preserves the local grouping and per-copy merge baselines of remaining browser work.
 - Native handles stay browser-local; portable exports contain no credentials, live capabilities or device paths. Do not add migration or compatibility paths for nonexistent users.
 
 ## Save and export
