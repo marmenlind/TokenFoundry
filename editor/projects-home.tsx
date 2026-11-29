@@ -172,13 +172,22 @@ export function ProjectsHome({ busy, initialAction, create, openRecord, openCopy
     <ActionDialog open={!!pendingDelete} busy={working} title={pendingDelete?.cloud ? 'Delete cloud copy?' : (pendingDelete?.copies.length ?? 0) > 1 ? 'Remove all browser copies?' : 'Remove browser copy?'}
       onOpenChange={shown => { if (!shown && !working) setPendingDelete(undefined); }}>
       <p className="copy-body">{pendingDelete?.name}</p>
-      <p className="copy-body">{pendingDelete?.cloud ? 'Linked Figma files will lose access. Browser copies, saved folders and GitHub files remain.' : 'Saved folders, GitHub files and the cloud copy remain. Unfinished work in the selected browser copies will be removed.'}</p>
+      <p className="copy-body">{pendingDelete?.cloud
+        ? `The cloud project will be permanently deleted. ${pendingDelete.copies.length ? `${pendingDelete.copies.length} browser ${pendingDelete.copies.length === 1 ? 'copy' : 'copies'} will remain in this browser.` : 'No browser copy will remain.'}`
+        : `The selected browser ${pendingDelete?.copies.length === 1 ? 'copy and its' : 'copies and their'} unfinished work will be removed.`}</p>
+      {pendingDelete?.cloud && (entries.find(entry => entry.id === pendingDelete.project)?.hosted?.documents ?? 0) > 0 && <p className="copy-body">Linked Figma files will lose sync access.</p>}
       {pendingDelete && !pendingDelete.cloud && <ul>{pendingDelete.copies.map(copy => <li key={copy.id}>{new Date(copy.updated).toLocaleString()}</li>)}</ul>}
       <div className="flex justify-end gap-space100"><Button variant="text" data-initial-focus disabled={working} onClick={() => setPendingDelete(undefined)}>Cancel</Button>
         <Button color="error" disabled={working} onClick={() => run(async () => {
           if (!pendingDelete) return;
           if (!pendingDelete.cloud) await replaceRecoveryCopies(pendingDelete.copies);
           else {
+            const current = (await listRecovery()).filter(record => record.shared?.origin === window.location.origin && record.shared.id === pendingDelete.project);
+            if (current.length !== pendingDelete.copies.length || current.some(record => !pendingDelete.copies.some(copy => copy.id === record.id))) {
+              setPendingDelete({ ...pendingDelete, copies: current });
+              setProblem('Browser copies changed. Review what will remain before deleting.');
+              return;
+            }
             try { await deleteSharedWorkspace(pendingDelete.project); }
             catch (failure) { if (!(failure instanceof SharedWorkspaceError) || failure.status !== 404) throw failure; }
             await Promise.all((await listRecovery()).filter(record => record.shared?.origin === window.location.origin && record.shared.id === pendingDelete.project).map(({ id, revision, updated, shared, ...work }) => {
