@@ -5,6 +5,7 @@ import type { Draft } from '../editor/lib/draft.ts';
 import { FormStore } from './form-store.ts';
 import type { ConnectionStorage } from './connection.ts';
 export interface SourceTarget { file: string; path: string; id?: string; type?: string; before: JsonValue; parts?: string[]; definition?: boolean; tokenParts?: string[] }
+export interface SourceOpenRequest { id: number; native?: string; file?: string; target?: SourceTarget; form?: SourceForm }
 export interface SourceForm { key: string; target: SourceTarget; action: 'edit' | 'override' | 'restore' | 'reference' | 'replace' | 'file'; draft: Draft }
 export const isSourceTarget = (value: unknown): value is SourceTarget => isRecord(value) && typeof value['file'] === 'string' && typeof value['path'] === 'string' && isJsonValue(value['before']) &&
   (value['id'] === undefined || typeof value['id'] === 'string') && (value['type'] === undefined || typeof value['type'] === 'string') &&

@@ -1,5 +1,6 @@
+import { rebaseSourceForm } from '../source-switch.ts';
 import { TokenBrowser } from '../../editor/token-browser.tsx';
-import { useEffect, useEffectEvent, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Badge, Button, Dialog, IconButton, List, ListItemButton, TextArea } from '@token-catalog/forge-react';
 import { sameLocalValue, sameSourceValue } from '../../integrations/figma/contract.ts';
 import { importedValue } from '../../integrations/figma/merge.ts';
@@ -15,12 +16,12 @@ import { referenceLabel } from '../../lib/document.ts';
 import { errorMessage } from '../../lib/json.ts';
 import type { Draft } from '../../editor/lib/draft.ts';
 import type { Review, Workspace } from '../../lib/workspace.ts';
-import type { SourceForm } from '../source-forms.ts';
+import type { SourceForm, SourceOpenRequest } from '../source-forms.ts';
 import { nativeSourceCandidate, originalTarget, prepareSourceEdit, prepareSourceText, referencedTarget, scopedSource, sourceToken, sourceTokens, sourceNativeRows, sourceWorkspace } from '../source-editing.ts';
 import type { SourceAction, SourceTarget } from '../source-editing.ts';
 
-export function SourceTokensView({ bundle, local, forms, ready, busy, readOnly, saveForms, apply, openNative }: {
-  openNative?: string | undefined;
+export function SourceTokensView({ bundle, local, forms, ready, busy, readOnly, saveForms, apply, openRequest }: {
+  openRequest?: SourceOpenRequest | undefined;
   bundle: FigmaBundle; local: ReadonlyMap<string, LocalValue>; forms: SourceForm[]; ready: boolean; busy: boolean; readOnly: boolean;
   saveForms: (forms: SourceForm[]) => void; apply: (review: Review, form?: SourceForm) => void;
 }) {
@@ -29,13 +30,18 @@ export function SourceTokensView({ bundle, local, forms, ready, busy, readOnly, 
   const [selection, setSelection] = useState<SourceForm>();
   const [review, setReview] = useState<Review>();
   const [error, setError] = useState('');
-  const openRequested = useEffectEvent((path: string) => {
+  const [rebaseReview, setRebaseReview] = useState<SourceForm>();
+  const [lastRequest, setLastRequest] = useState<SourceOpenRequest>();
+  function openRequested(request: SourceOpenRequest) {
     if (!work.value) return;
-    const row = bundle.variables.find(item => item.path === path);
+    if (request.form) { setSelection(request.form); return; }
+    if (request.target) { select(request.target, 'edit'); return; }
+    if (request.file) { const file = work.value.files.find(item => item.path === request.file); if (file) raw(file); return; }
+    const row = bundle.variables.find(item => item.path === request.native);
     const entry = sourceTokens(work.value).find(item => row && sourceNativeRows(bundle, item).some(candidate => candidate.path === row.path));
-    if (entry) fromNative(entry, path);
-  });
-  useEffect(() => { if (openNative) openRequested(openNative); }, [openNative]);
+    if (entry && request.native) fromNative(entry, request.native);
+  }
+  if (work.value && openRequest && openRequest !== lastRequest) { setLastRequest(openRequest); openRequested(openRequest); }
   if (!work.value) return <output>{work.error}</output>;
   const current = work.value;
   const tokens = sourceTokens(current);
@@ -81,6 +87,10 @@ export function SourceTokensView({ bundle, local, forms, ready, busy, readOnly, 
   let graph: Workspace['graph'] | undefined;
   if (selection && selection.action !== 'file') { try { graph = scopedSource(current, selection.target).graph; } catch { /* Keep stale input available. */ } }
 
+  let rebased: SourceForm | undefined;
+  try { if (selection) rebased = rebaseSourceForm(current, selection); } catch { /* A removed definition stays available as retained input. */ }
+  const stale = !!selection && (!rebased || !sameSourceValue(selection.target, rebased.target));
+
   function restore(entry: SourceToken) {
     try { const token = entry.token;
       const input: Draft = { create: false, path: entry.path, name: entry.path, mode: 'details', column: 'value', type: token.type,
@@ -95,7 +105,7 @@ export function SourceTokensView({ bundle, local, forms, ready, busy, readOnly, 
       const action = referenceLabel(token.value) && !referenceLabel(candidate) ? 'replace' : token.inheritedFrom ? 'override' : 'edit';
       const draft: Draft = { create: false, mode: 'inspector', column: 'value', path: entry.path, name: entry.path, type: token.type, original: token.value,
         originalDescription: token.node.$description ?? '', description: token.node.$description ?? '', value: displayInput(token.type, candidate) };
-      setSelection({ key: JSON.stringify([entry.target.id ?? token.file, entry.path, 'native']), target: entry.target, action, draft }); setError('');
+      setSelection({ key: JSON.stringify([entry.target.id ?? token.file, entry.path, entry.target.parts ?? [], action]), target: entry.target, action, draft }); setError('');
     } catch (cause) { setError(errorMessage(cause)); }
   }
   function follow(run: () => void) { try { run(); } catch (cause) { setError(errorMessage(cause)); } }
@@ -125,15 +135,16 @@ export function SourceTokensView({ bundle, local, forms, ready, busy, readOnly, 
           return entry && (!rows.length || rows.some(row => row.projection === 'approximate')) ? <p className="copy-small tone-supporting">{rows.length ? rows[0]?.projectionReason : 'Source only. This value has no native Figma variable.'}</p> : null; })()}
         {selection.action === 'override' && <p className="copy-small tone-supporting">Create an override in this source. The original definition stays linked.</p>}
         {selection.action === 'replace' && <p className="copy-small tone-supporting">Replace this reference with an authored value.</p>}
+        {stale && <section className="plugin-stack"><p>The source definition changed. Your input is retained.</p>{rebased && <Button variant="outlined" onClick={() => setRebaseReview(rebased)}>Review current definition</Button>}</section>}
         {selection.action === 'file' ? <TextArea label="Source text" rows={16} value={selection.draft.value} disabled={busy || readOnly}
           onChange={event => retain({ ...selection, draft: { ...selection.draft, value: event.target.value } })} />
-          : graph ? <TokenEditForm key={selection.key} initialDraft={selection.draft} graph={graph} definition inspectorActive compactActions footer={footer} valueOnly={!!selection.target.parts && !selection.target.definition}
-            referenceFile={selection.target.file} busy={busy || readOnly || !ready} error={error} onDraftChange={draft => retain({ ...selection, draft })} commit={prepare}
+          : graph && !stale ? <TokenEditForm key={selection.key + JSON.stringify(selection.target.before)} initialDraft={selection.draft} graph={graph} definition inspectorActive compactActions footer={footer} valueOnly={!!selection.target.parts && !selection.target.definition}
+            referenceFile={selection.target.file} busy={busy || readOnly || !ready || stale} error={error} onDraftChange={draft => retain({ ...selection, draft })} commit={prepare}
             cancel={() => { saveForms(forms.filter(form => form.key !== selection.key)); const token = sourceToken(current, selection.target);
               setSelection({ ...selection, draft: { ...selection.draft, type: token.type, value: displayInput(token.type, selection.target.parts && !selection.target.definition ? selection.target.before : token.value), description: token.node.$description ?? '' } }); }} />
             : <><p>The source definition changed. Your input is retained.</p><TextArea label="Retained input" value={selection.draft.value} readOnly /></>}
       </div>
-      <footer className="plugin-source-footer"><div className="plugin-actions" ref={setFooter}>{selection.action === 'file' && <Button disabled={busy || readOnly} onClick={() => { prepare(selection.draft); }}><Pencil />Review changes</Button>}</div></footer>
+      <footer className="plugin-source-footer"><div className="plugin-actions" ref={setFooter}>{stale && <Button variant="text" disabled={busy} onClick={() => { saveForms(forms.filter(form => form.key !== selection.key)); setSelection(undefined); }}>Reset</Button>}{selection.action === 'file' && <Button disabled={busy || readOnly || stale} onClick={() => { prepare(selection.draft); }}><Pencil />Review changes</Button>}</div></footer>
     </>}
     <div className="plugin-source-browser-pane" hidden={!!selection}><TokenBrowser items={tokens.map(entry => {
       const native = nativeRows(entry)[0];
@@ -149,6 +160,9 @@ export function SourceTokensView({ bundle, local, forms, ready, busy, readOnly, 
     </>} /></div>
 
     {error && !selection && <output className="tone-error">{error}</output>}
+    <Dialog open={!!rebaseReview} onOpenChange={open => { if (!open) setRebaseReview(undefined); }} title="Review current definition" actions={<><Button variant="text" onClick={() => setRebaseReview(undefined)}>Cancel</Button><Button onClick={() => { if (rebaseReview) retain(rebaseReview); setRebaseReview(undefined); }}>Continue editing</Button></>}>
+      <h3>Previous definition</h3><pre>{JSON.stringify(selection?.target.before, null, 2)}</pre><h3>Current definition</h3><pre>{JSON.stringify(rebaseReview?.target.before, null, 2)}</pre><h3>Retained input</h3><pre>{selection?.draft.value}</pre>
+    </Dialog>
     <Dialog open={!!review} onOpenChange={open => { if (!open && !busy) setReview(undefined); }} title="Review source changes" actions={<>
       <Button variant="text" disabled={busy} onClick={() => setReview(undefined)}>Cancel</Button><Button disabled={busy || readOnly} onClick={() => { if (review) { apply(review, selection); setReview(undefined); setSelection(undefined); } }}><Pencil />Apply</Button></>}>
       {review?.impact.map(change => <section key={change.path}><h3>{change.path}</h3><pre>{JSON.stringify(change.before, null, 2)}</pre><pre>{JSON.stringify(change.after, null, 2)}</pre></section>)}

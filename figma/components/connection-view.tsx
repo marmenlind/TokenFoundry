@@ -5,10 +5,10 @@ import type { FileContext, PluginWorkspace } from '../ui-types.ts';
 export function ConnectionView({
   fileContext, workspace, connected, savedConnection, connectionText, pairing,
   foundryOrigin, onFoundryOriginChange,
-  busy, activeAction, nativeBusy, recovery, unitConflictCount, savedConcept, formsReady, formCount,
+  busy, activeAction, nativeBusy, recovery, unitConflictCount, savedConcept,
   hasBundle, library, libraryCompatible, nativeIssue,
   onStartPairing, onCancelPairing, onConnectionCodeChange, onPullRemote, onForgetConnection,
-  onOpenSnapshot, onLoadExample, onOpenPublicEditor, onOpenTokenForms, onDownloadForms, onOpenWorkspace, onBuildLibrary,
+  onOpenSnapshot, onLoadExample, onOpenPublicEditor, onOpenWorkspace, onBuildLibrary,
 }: {
   fileContext: FileContext;
   workspace?: PluginWorkspace | undefined;
@@ -24,8 +24,6 @@ export function ConnectionView({
   recovery: boolean;
   unitConflictCount: number;
   savedConcept: boolean;
-  formsReady: boolean;
-  formCount: number;
   hasBundle: boolean;
   library: string;
   libraryCompatible: boolean;
@@ -38,8 +36,6 @@ export function ConnectionView({
   onOpenSnapshot: () => void;
   onLoadExample: () => void;
   onOpenPublicEditor: () => void;
-  onOpenTokenForms: () => void;
-  onDownloadForms: () => void;
   onOpenWorkspace: () => void;
   onBuildLibrary: () => void;
 }) {
@@ -123,8 +119,6 @@ export function ConnectionView({
               <Button variant="tonal" loading={busy && activeAction === 'load-example'} disabled={!canOpenSnapshot} onClick={onLoadExample}>Load example tokens</Button>
               <Button variant="outlined" disabled={!canOpenSnapshot} onClick={onOpenSnapshot}>Open Figma snapshot…</Button>
               <Button variant="text" onClick={onOpenPublicEditor}>Open foundry.lindstruct.com</Button>
-              <Button variant="text" disabled={!formsReady} onClick={onOpenTokenForms}>Open token edit copy…</Button>
-              {formCount > 0 && <Button variant="text" onClick={onDownloadForms}>Download token edits</Button>}
             </div>
           </div>
         </Disclosure>

@@ -138,14 +138,6 @@ body {
   flex-wrap: wrap;
 }
 
-.plugin-tokens-browse {
-  flex: 1 1 auto;
-  display: flex;
-  flex-direction: column;
-  gap: var(--md-sys-measurement-space150);
-  min-block-size: 0;
-}
-
 .plugin-group,
 .plugin-card-group {
   display: grid;
@@ -164,60 +156,6 @@ body {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--md-sys-measurement-space100);
-}
-
-.plugin-filters {
-  display: grid;
-  gap: var(--md-sys-measurement-space100);
-}
-
-.plugin-search-field {
-  inline-size: 100%;
-}
-
-.plugin-filter-chips {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--md-sys-measurement-space100);
-  margin: 0;
-  padding: 0;
-  border: 0;
-  min-inline-size: 0;
-}
-
-.plugin-token-list {
-  max-block-size: 18rem;
-  overflow: auto;
-  border: 1px solid var(--md-sys-color-outline-variant);
-  border-radius: var(--md-sys-shape-corner-medium);
-}
-
-.plugin-tokens-browse .plugin-token-list {
-  flex: 1 1 0;
-  min-block-size: 10rem;
-  max-block-size: none;
-}
-
-.plugin-pagination {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--md-sys-measurement-space100);
-}
-
-.plugin-selection-node {
-  display: grid;
-  gap: var(--md-sys-measurement-space100);
-}
-
-.plugin-plain-list {
-  margin: 0;
-  padding-inline-start: var(--md-sys-measurement-space250);
-  display: grid;
-  gap: var(--md-sys-measurement-space50);
-  max-block-size: 14rem;
-  overflow: auto;
 }
 
 .plugin-main pre {
@@ -263,95 +201,6 @@ body {
   gap: var(--md-sys-measurement-space75);
 }
 
-.token-pending-row {
-  color: var(--md-sys-color-primary);
-}
-
-.plugin-edit-summary {
-  display: grid;
-  gap: var(--md-sys-measurement-space50);
-  padding-block: var(--md-sys-measurement-space50) var(--md-sys-measurement-space100);
-}
-
-.plugin-back-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--md-sys-measurement-space100);
-}
-
-.plugin-edit-region {
-  flex: 1 1 auto;
-  min-block-size: 0;
-}
-
-.plugin-edit-bar {
-  position: sticky;
-  inset-block-end: calc(-1 * var(--md-sys-measurement-space200));
-  z-index: 2;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--md-sys-measurement-space100);
-  margin-inline: calc(-1 * var(--md-sys-measurement-space200));
-  margin-block-end: calc(-1 * var(--md-sys-measurement-space200));
-  padding: var(--md-sys-measurement-space150) var(--md-sys-measurement-space200);
-  background: var(--md-sys-color-surface);
-  border-block-start: 1px solid var(--md-sys-color-outline-variant);
-}
-
-.plugin-token-list .md-list-item-button[data-selected="true"] {
-  background: var(--md-sys-color-secondary-container);
-  color: var(--md-sys-color-on-secondary-container);
-}
-
-.plugin-color-editor {
-  display: grid;
-  gap: var(--md-sys-measurement-space150);
-}
-
-.plugin-color-header {
-  display: flex;
-  align-items: center;
-  gap: var(--md-sys-measurement-space150);
-}
-
-.plugin-color-header > :last-child {
-  flex: 1 1 auto;
-  min-inline-size: 0;
-}
-
-.plugin-color-fields {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 6rem;
-  gap: var(--md-sys-measurement-space100);
-  align-items: start;
-}
-
-.plugin-color-channels {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--md-sys-measurement-space100);
-}
-
-.plugin-color-hex-field,
-.plugin-color-opacity-field,
-.plugin-color-channel-field {
-  min-inline-size: 0;
-  inline-size: 100%;
-}
-
-.plugin-color-picker {
-  flex: none;
-  inline-size: var(--md-sys-measurement-space450, 2.25rem);
-  block-size: var(--md-sys-measurement-space450, 2.25rem);
-  padding: 2px;
-  border: 1px solid var(--md-sys-color-outline-variant);
-  border-radius: var(--md-sys-shape-corner-small);
-  background: var(--md-sys-color-surface-container);
-  cursor: pointer;
-}
-
 .plugin-export-actions {
   display: flex;
   align-items: center;
@@ -360,19 +209,11 @@ body {
   margin-block-end: var(--md-sys-measurement-space100);
 }
 
-
 /* The app owns pane layout; Forge owns fields, lists, menus and tabs. */
 .plugin-main[data-view="tokens"][data-has-source="true"] { padding: 0; gap: 0; display: grid; grid-template-rows: minmax(0, 1fr); overflow: hidden; }
-.plugin-token-tabs .md-tab-items { inline-size: 100%; }
-.plugin-token-panel { min-block-size: 0; min-inline-size: 0; overflow: hidden; }
-.plugin-token-panel[hidden] { display: none; }
-.plugin-native-panel { padding: var(--md-sys-measurement-space200); overflow: auto; }
 .plugin-source-view { block-size: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-block-size: 0; min-inline-size: 0; }
-.plugin-source-toolbar { display: flex; align-items: center; gap: var(--md-sys-measurement-space100); padding: var(--md-sys-measurement-space150) var(--md-sys-measurement-space200); border-block-end: 1px solid var(--md-sys-color-outline-variant); background: var(--md-sys-color-surface); }
-.plugin-source-toolbar .md-search-bar { flex: 1; min-inline-size: 0; }
 .plugin-source-scroll { min-block-size: 0; min-inline-size: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
 .plugin-source-browser { padding: var(--md-sys-measurement-space100) var(--md-sys-measurement-space150); }
-.plugin-source-list .md-list-label { overflow-wrap: anywhere; font: var(--md-sys-typescale-title-small); }
 .plugin-source-support { display: grid; gap: var(--md-sys-measurement-space50); padding-block-start: var(--md-sys-measurement-space50); }
 .plugin-source-support > code { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-inline-size: 100%; font: var(--md-sys-typescale-body-medium); color: var(--md-sys-color-on-surface); }
 .plugin-source-support > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: var(--md-sys-typescale-body-small); }
@@ -383,8 +224,6 @@ body {
 .plugin-source-title { flex: 1; min-inline-size: 0; display: grid; gap: var(--md-sys-measurement-space50); }
 .plugin-source-title > p:first-child { overflow-wrap: anywhere; }
 .plugin-source-title h2 { font: var(--md-sys-typescale-title-large); overflow-wrap: anywhere; }
-.plugin-source-origin { display: flex; flex-wrap: wrap; align-items: center; gap: var(--md-sys-measurement-space75); color: var(--md-sys-color-on-surface-variant); overflow-wrap: anywhere; }
-.plugin-source-origin > svg { inline-size: 16px; block-size: 16px; flex: none; }
 .plugin-source-footer { display: flex; align-items: center; justify-content: flex-end; gap: var(--md-sys-measurement-space100); padding: var(--md-sys-measurement-space100) var(--md-sys-measurement-space200); border-block-start: 1px solid var(--md-sys-color-outline-variant); background: var(--md-sys-color-surface-container); }
 .plugin-source-footer.plugin-pagination { justify-content: space-between; }
 .plugin-source-editor { padding: var(--md-sys-measurement-space200); }
@@ -408,7 +247,6 @@ body {
 .plugin-source-editor .md-outlined-text-field, .plugin-source-editor .md-outlined-autocomplete { inline-size: 100%; min-inline-size: 0; }
 
 .plugin-source-editor .flex-col { flex-direction: column; }
-.plugin-source-type { font: var(--md-sys-typescale-label-small); color: var(--md-sys-color-on-surface-variant); margin-inline-start: auto; }
 
 .plugin-source-editor :where(.items-center) { align-items: center; }
 .plugin-source-editor :where(.items-start) { align-items: start; }
@@ -425,12 +263,6 @@ body {
 .plugin-source-editor .preview-bar { position: relative; block-size: var(--md-sys-measurement-space300); border-radius: var(--md-sys-shape-corner-full); background: var(--md-sys-color-surface-container-high); }
 .plugin-source-editor .preview-marker-inset { position: absolute; inset-block: var(--md-sys-measurement-space50); aspect-ratio: 1; border-radius: var(--md-sys-shape-corner-full); background: var(--md-sys-color-primary); }
 .plugin-source-editor .token-definition-fields { padding-inline: var(--md-sys-measurement-space100); }
-
-.plugin-mapping-review-row { padding: var(--md-sys-measurement-space150); display: grid; gap: var(--md-sys-measurement-space100); }
-.plugin-mapping-review-row h3 { font: var(--md-sys-typescale-title-medium); overflow-wrap: anywhere; }
-.plugin-mapping-values { display: grid; gap: var(--md-sys-measurement-space100); }
-.plugin-mapping-values dd { margin: 0; display: grid; gap: var(--md-sys-measurement-space50); }
-.plugin-mapping-values code { overflow-wrap: anywhere; }
 
 .plugin-source-view.is-browsing { display: block; }
 .plugin-mapping-settings { min-block-size: 0; }
@@ -460,3 +292,24 @@ body {
 
 .reference-compact-browser { --token-browser-gutter: 0px; --token-browser-list-gutter: 0px; }
 .reference-dialog[data-compact-navigation] .reference-mode-action { margin-inline-end: auto; }
+
+.plugin-source-change-browser { display: grid; grid-template-rows: auto minmax(0, 1fr); min-block-size: 24rem; block-size: min(65dvh, 36rem); }
+.plugin-source-change-browser > h2 { padding: var(--md-sys-measurement-space100); font: var(--md-sys-typescale-title-medium); }
+.plugin-change-detail { min-block-size: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.plugin-change-values { display: grid; gap: var(--md-sys-measurement-space200); }
+.plugin-change-values > div { display: grid; gap: var(--md-sys-measurement-space100); }
+.plugin-change-values dt { font: var(--md-sys-typescale-label-large); color: var(--md-sys-color-on-surface-variant); }
+.plugin-change-values dd { margin: 0; overflow-wrap: anywhere; }
+
+.plugin-main[data-view="changes"]:has(.plugin-mapping-review) { padding: 0; }
+.plugin-mapping-review { flex: 1; min-block-size: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.plugin-mapping-review-content { min-block-size: 0; }
+.plugin-mapping-review-content[hidden] { display: none; }
+.plugin-mapping-review .plugin-source-editor { display: grid; align-content: start; gap: var(--md-sys-measurement-space200); }
+.plugin-mapping-value { padding: var(--md-sys-measurement-space200); display: grid; gap: var(--md-sys-measurement-space150); }
+.plugin-mapping-value h3 { font: var(--md-sys-typescale-title-medium); }
+
+.plugin-main[data-view="changes"]:has(> .plugin-change-detail) { padding: 0; overflow: hidden; }
+.plugin-main > .plugin-change-detail { flex: 1; }
+
+.plugin-change-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }

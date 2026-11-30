@@ -6,17 +6,19 @@ import { isAcknowledgement } from '../integrations/figma/merge.ts';
 import type { FigmaAcknowledgement } from '../integrations/figma/merge.ts';
 import type { MappingChoice, MappingReview } from '../integrations/figma/mapping-review.ts';
 import { isMappingChoices } from '../integrations/figma/mapping-review.ts';
-import type { NativeTarget } from '../integrations/figma/native-mapping.ts';
+import type { NativeTarget, NativeDestination } from '../integrations/figma/native-mapping.ts';
 import { nativeGroup } from '../integrations/figma/native-mapping.ts';
+import type { JsonValue } from '../lib/json.ts';
 import { isJsonValue, isRecord, isUnknownArray } from '../lib/json.ts';
 import { hashSubmissionText } from '../integrations/figma/submission.ts';
 import { readStored, writeStored } from './storage.ts';
 import { sourceNumeric, writeNative } from './native-values.ts';
 const groupOwner = 'foundry-native-group', cellOwner = 'foundry-native-cells';
 const operation = 'foundry-mapped-operation-head';
+const implicit = new WeakMap<FigmaBundle, { collection: NativeDestination; mode: NativeDestination }>();
 export const hasMappedVariables = () => figma.root.getPluginData('foundry-mapped-native') === '1';
 export function nativeTarget(row: VariableRow, next: FigmaBundle): NativeTarget {
-  return row.target ?? { mapping: 'source', token: row.path, collection: { name: next.name + ' · Tokens', ...(figma.root.getPluginData('foundry-native-primary') ? { id: figma.root.getPluginData('foundry-native-primary') } : {}) }, mode: { name: 'Source' } };
+  return row.target ?? { mapping: 'source', token: row.path, collection: implicit.get(next)?.collection ?? { name: next.name + ' · Tokens', ...(figma.root.getPluginData('foundry-native-primary') ? { id: figma.root.getPluginData('foundry-native-primary') } : {}) }, mode: implicit.get(next)?.mode ?? { name: 'Source' } };
 }
 export function mappedMode(variable: Variable, path: string): string | undefined {
   const text = variable.getPluginData(cellOwner); if (!text) return undefined;
@@ -39,7 +41,7 @@ export async function mappedRows(source: FigmaBundle) {
   }
   return { collections, all, rows, collection: collections.find(collection => collection.id === rows.values().next().value?.variableCollectionId) };
 }
-const fingerprint = (collections: readonly VariableCollection[], variables: readonly Variable[]) => hashSubmissionText(JSON.stringify({ collections: collections.map(c => ({ id: c.id, name: c.name, modes: c.modes })),
+const fingerprint = (collections: readonly VariableCollection[], variables: readonly Variable[]) => hashSubmissionText(JSON.stringify({ source: figma.root.getPluginData('foundry-snapshot-head'), collections: collections.map(c => ({ id: c.id, name: c.name, modes: c.modes })),
   variables: variables.map(v => ({ id: v.id, name: v.name, type: v.resolvedType, collection: v.variableCollectionId, values: v.valuesByMode, group: v.getPluginData(groupOwner), cells: v.getPluginData(cellOwner) })) }));
 function collectionFor(target: NativeTarget, collections: readonly VariableCollection[]) {
   const matches = collections.filter(collection => target.collection.id ? collection.id === target.collection.id : collection.name === target.collection.name);
@@ -62,23 +64,58 @@ function boundIds(value: unknown): string[] {
   if (!isRecord(value)) return [];
   return value['type'] === 'VARIABLE_ALIAS' && typeof value['id'] === 'string' ? [value['id']] : Object.values(value).flatMap(boundIds);
 }
+export async function unmappedModes(rows: ReadonlyMap<string, Variable>) {
+  const collections = await figma.variables.getLocalVariableCollectionsAsync();
+  return collections.flatMap(collection => {
+    const cells = [...rows].filter(([, variable]) => variable.variableCollectionId === collection.id);
+    if (!cells.length) return [];
+    const mapped = new Set(cells.map(([path, variable]) => mappedMode(variable, path) ?? collection.defaultModeId));
+    const modes = collection.modes.filter(mode => !mapped.has(mode.modeId)).map(mode => mode.name);
+    return modes.length ? [{ collection: collection.name, modes }] : [];
+  });
+}
+function previewValue(value: unknown, variables: readonly Variable[]): JsonValue {
+  if (isRecord(value) && value['type'] === 'VARIABLE_ALIAS' && typeof value['id'] === 'string') return { alias: variables.find(variable => variable.id === value['id'])?.name.replaceAll('/', '.') ?? 'Unmapped reference' };
+  if (isRecord(value) && typeof value['r'] === 'number' && typeof value['g'] === 'number' && typeof value['b'] === 'number') return { r: value['r'], g: value['g'], b: value['b'], a: typeof value['a'] === 'number' ? value['a'] : 1 };
+  return isJsonValue(value) ? value : null;
+}
 export async function prepareMapping(next: FigmaBundle): Promise<MappingReview> {
   const collections = await figma.variables.getLocalVariableCollectionsAsync(), variables = await figma.variables.getLocalVariablesAsync();
+  if (!next.variables.some(row => row.target)) {
+    const primary = collections.find(collection => collection.id === figma.root.getPluginData('foundry-native-primary'));
+    const owned = collections.filter(collection => collection.getPluginData('foundry-collection') === '1');
+    const scores = collections.map(collection => ({ collection, score: next.variables.filter(row => variables.some(variable => variable.variableCollectionId === collection.id && variable.name === row.name)).length })).toSorted((a, b) => b.score - a.score);
+    const best = scores[0];
+    const collection = primary ?? (owned.length === 1 ? owned[0] : undefined) ?? (best && best.score > 0 && best.score !== scores[1]?.score ? best.collection : undefined);
+    const mode = collection?.modes.find(item => item.modeId === collection.defaultModeId);
+    if (collection && mode) implicit.set(next, { collection: { id: collection.id, name: collection.name }, mode: { id: mode.modeId, name: mode.name } });
+  }
   const replacements = next.variables.some(row => { const target = nativeTarget(row, next), collection = collectionFor(target, collections);
     return variables.some(variable => variable.variableCollectionId === collection?.id && variable.name === row.name && variable.resolvedType !== row.type); });
   if (replacements) await figma.loadAllPagesAsync();
   const nodes = replacements ? figma.root.findAll(node => 'boundVariables' in node) : [];
-  return { id: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2), fingerprint: fingerprint(collections, variables), groups: [...groups(next)].map(([key, rows]) => {
+  return { id: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2), fingerprint: fingerprint(collections, variables), unmapped: collections.flatMap(collection => {
+    const destinations = next.variables.filter(row => collectionFor(nativeTarget(row, next), collections)?.id === collection.id).map(row => modeFor(nativeTarget(row, next), collection));
+    if (!destinations.length) return []; const modes = collection.modes.filter(mode => !destinations.includes(mode.modeId)).map(mode => mode.name);
+    return modes.length ? [{ collection: collection.name, modes }] : [];
+  }), groups: [...groups(next)].map(([key, rows]) => {
     const row = rows[0]; if (!row) throw new Error('The mapping has no source value.');
     const target = nativeTarget(row, next), collection = collectionFor(target, collections);
     for (const cell of rows) if (cell.type !== row.type) throw new Error('Choose separate collections for different native types of ' + target.token + '.');
     const matching = variables.filter(variable => variable.variableCollectionId === collection?.id && (variable.getPluginData(groupOwner) === key || variable.name === row.name));
     const candidates = matching.filter(variable => variable.resolvedType === row.type);
-    const owned = candidates.find(variable => variable.getPluginData(groupOwner) === key);
+    const owned = candidates.find(variable => variable.getPluginData(groupOwner) === key && rows.some(cell => mappedMode(variable, cell.path) !== undefined));
     const selected = owned ?? (candidates.length === 1 ? candidates[0] : undefined);
     return { key, token: target.token, type: row.type, collection: target.collection.name, modes: rows.map(cell => nativeTarget(cell, next).mode.name),
-      values: rows.map(cell => { const destination = nativeTarget(cell, next), mode = collection ? modeFor(destination, collection) : undefined; const before = selected && mode ? selected.valuesByMode[mode] : undefined; const after = cell.alias ? { alias: cell.alias } : cell.value; return { path: cell.path, mode: destination.mode.name, before: isJsonValue(before) ? before : null, after: isJsonValue(after) ? after : null }; }),
-      candidates: candidates.map(variable => ({ id: variable.id, name: variable.name })), selected: owned?.id ?? (candidates.length === 1 ? candidates[0]?.id ?? '' : ''),
+      values: rows.map(cell => { const destination = nativeTarget(cell, next), mode = collection ? modeFor(destination, collection) : undefined;
+        const before = selected && mode ? selected.valuesByMode[mode] : undefined;
+        const nativeUnit = cell.scale && cell.unit === 'rem' ? 'px' : cell.type === 'TIMING' ? 's' : cell.unit;
+        return { path: cell.path, mode: destination.mode.name, before: previewValue(before, variables), after: cell.before, ...(nativeUnit ? { nativeUnit } : {}) }; }),
+      candidates: candidates.map(variable => ({ id: variable.id, name: variable.name, values: rows.map(cell => {
+        const mode = collection ? modeFor(nativeTarget(cell, next), collection) : undefined; const value: unknown = mode ? variable.valuesByMode[mode] : undefined;
+        const aliasId = isRecord(value) && value['type'] === 'VARIABLE_ALIAS' && typeof value['id'] === 'string' ? value['id'] : undefined;
+        return { path: cell.path, value: previewValue(value, variables), ...(aliasId ? { aliasId } : {}) };
+      }) })), selected: selected?.id ?? '',
       retained: matching.filter(variable => variable.resolvedType !== row.type).map(variable => ({ id: variable.id, type: variable.resolvedType,
         bindings: nodes.filter(node => 'boundVariables' in node && boundIds(node.boundVariables).includes(variable.id)).length,
         aliases: variables.reduce((count, item) => count + Object.values(item.valuesByMode).filter(value => boundIds(value).includes(variable.id)).length, 0) })) };
@@ -97,14 +134,18 @@ export async function applyMapping(next: FigmaBundle, review: MappingReview, cho
   for (const choice of choices) {
     const row = plan.get(choice.group)?.[0], variable = variables.find(item => item.id === choice.variable);
     if (!row) throw new Error('The reviewed source mapping changed.');
-    if (choice.keep?.length && (!choice.variable || choice.variable !== review.groups.find(group => group.key === choice.group)?.selected || new Set(choice.keep).size !== choice.keep.length || choice.keep.some(path => !plan.get(choice.group)?.some(cell => cell.path === path)))) throw new Error('Review the chosen native values before retaining them.');
+    if (choice.keep?.length && (!choice.variable || new Set(choice.keep).size !== choice.keep.length || choice.keep.some(path => !plan.get(choice.group)?.some(cell => cell.path === path)))) throw new Error('Review the chosen native values before retaining them.');
+    for (const path of choice.keep ?? []) {
+      const reviewed = review.groups.find(group => group.key === choice.group)?.candidates.find(candidate => candidate.id === choice.variable)?.values.find(value => value.path === path);
+      if (!reviewed || reviewed.value === null || reviewed.aliasId && !selected.includes(reviewed.aliasId)) throw new Error('The retained Figma reference needs a mapped source variable. Choose its destination or use the source value.');
+    }
     const collection = collectionFor(nativeTarget(row, next), collections);
     if (choice.variable && (!variable || variable.resolvedType !== row.type || variable.variableCollectionId !== collection?.id)) throw new Error('The chosen variable no longer matches this mapping.');
     if (!resume && !review.groups.some(group => group.key === choice.group && (!choice.variable || group.candidates.some(candidate => candidate.id === choice.variable)))) throw new Error('Review the native variable before adopting it.');
   }
   const saved = resume ? mappingJournal() : undefined;
   const before: Record<string, unknown> = saved?.before ?? Object.fromEntries(variables.flatMap(variable => Object.entries(variable.valuesByMode).map(([mode, value]) => [JSON.stringify([variable.id, mode]), value])));
-  const journal: MappingJournal = { next, choices, before, ...(sourceBase ? { sourceBase } : {}), ...(receipt ? { receipt } : {}), ...(sourceEdit ? { sourceEdit } : {}), ...(workspace ? { workspace } : {}) };
+  const journal: MappingJournal = { next, choices, before, ...(sourceBase ? { sourceBase } : {}), ...(receipt ? { receipt } : {}), ...(sourceEdit ? { sourceEdit } : {}), ...(workspace !== undefined ? { workspace } : {}) };
   writeStored(figma.root, operation, journal);
   figma.commitUndo();
   const cells = new Map<string, { variable: Variable; mode: string; scale: number }>();
@@ -116,7 +157,7 @@ export async function applyMapping(next: FigmaBundle, review: MappingReview, cho
     collection.setPluginData('foundry-collection', '1');
     if (!figma.root.getPluginData('foundry-native-primary')) figma.root.setPluginData('foundry-native-primary', collection.id);
     const choice = choices.find(item => item.group === key);
-    let variable = variables.find(item => item.id === choice?.variable) ?? variables.find(item => item.getPluginData(groupOwner) === key && item.resolvedType === row.type && item.variableCollectionId === collection.id);
+    let variable = variables.find(item => item.id === choice?.variable);
     for (const retired of variables.filter(item => item.variableCollectionId === collection.id && item.name === row.name && item.resolvedType !== row.type)) { retired.setPluginData('foundry-retired-name', row.name); retired.name = row.name + '/Previous ' + retired.resolvedType + ' ' + retired.id; retired.hiddenFromPublishing = true; }
     if (!variable) { variable = figma.variables.createVariable(row.name, collection, row.type); variable.setPluginData('foundry-native-initial', JSON.stringify({ revision: next.revision, values: variable.valuesByMode })); variables = variables.includes(variable) ? variables : [...variables, variable]; }
     variable.setPluginData(groupOwner, key);
@@ -156,7 +197,7 @@ export async function applyMapping(next: FigmaBundle, review: MappingReview, cho
   for (const variable of variables) if (variable.getPluginData(groupOwner) && ![...cells.values()].some(cell => cell.variable.id === variable.id)) {
     variable.hiddenFromPublishing = true;
     variable.description = 'Retained for existing bindings.\n' + variable.description;
-    variable.setPluginData(cellOwner, '');
+    variable.setPluginData(cellOwner, ''); variable.setPluginData(groupOwner, '');
   }
   const resolved = (target: NativeTarget): NativeTarget => {
     const collection = collectionFor(target, collections);
