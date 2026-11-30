@@ -15,6 +15,8 @@ import { proposalReview } from '../integrations/figma/projection.ts';
 import { tokenPointer } from '../lib/token-path.ts';
 import { mergeRepositorySources } from '../lib/repository-merge.ts';
 import { isResolverFile } from '../lib/resolver.ts';
+import { convertColor } from '../editor/lib/color-preview.ts';
+import { isFigmaColor } from '../integrations/figma/contract.ts';
 import { tokenFieldType } from '../lib/validate-token.ts';
 
 import type { SourceTarget } from './source-forms.ts';
@@ -118,4 +120,22 @@ export function prepareSourceEdit(work: Workspace, target: SourceTarget, draft: 
 export function prepareSourceText(work: Workspace, file: string, before: string, after: string) {
   if (work.files.find(item => item.path === file)?.text !== before) throw new Error('The source file changed. Retain this text and review the current file.');
   return reviewSource(work, file, after, true);
+}
+
+/** A native preview edit becomes a proposal in the authored representation. */
+export function nativeSourceCandidate(bundle: FigmaBundle, path: string, local: LocalValue): JsonValue {
+  const row = requireValue(bundle.variables.find(item => item.path === path), 'native source mapping');
+  if (sameSourceValue(local, importedValue(row))) return row.before;
+  if (typeof local === 'object' && 'alias' in local) return '{' + local.alias + '}';
+  let template = row.before, origin = row; const seen = new Set<string>();
+  while (origin.alias && !seen.has(origin.path)) { seen.add(origin.path); const target = bundle.variables.find(item => item.path === origin.alias); if (!target) break; template = target.before; origin = target; }
+  if (row.type === 'COLOR' && isFigmaColor(local) && isJsonObject(template) && typeof template['colorSpace'] === 'string' && template['colorSpace'] !== 'srgb') {
+    const converted = convertColor({ colorSpace: 'srgb', components: [local.r, local.g, local.b], alpha: local.a }, template['colorSpace']);
+    if (!converted || converted.clipped) throw new Error('This Figma color cannot be converted to the source color space without clipping. Edit the source color instead.');
+    const { hex, ...original } = template; void hex;
+    return { ...original, components: converted.components, alpha: local.a };
+  }
+  if (row.sourceType === 'fontFamily' && Array.isArray(template) && typeof local === 'string') return [local, ...template.slice(1)];
+  const proposal = changedValues({ ...bundle, variables: bundle.variables.map(item => ({ ...item, editable: true })) }, new Map(bundle.variables.map(item => [item.path, item.path === path ? local : importedValue(item)])));
+  return requireValue(proposal.changes.find(change => change.path === path), 'native source change').after;
 }

@@ -14,7 +14,7 @@ interface NativeVariable {
 const scaleKey = 'foundry-value-scale';
 const pendingKey = 'foundry-value-scale-pending';
 const isNative = (value: unknown): value is NativeValue => isFigmaValue(value) || isRecord(value) && (value['type'] === 'VARIABLE_ALIAS' && typeof value['id'] === 'string' || ['r', 'g', 'b'].every(key => typeof value[key] === 'number' && value[key] >= 0 && value[key] <= 1));
-const validScale = (value: unknown): value is number => value === 1 || value === 100 || value === 0.001;
+const validScale = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0;
 interface PendingScale { beforeScale: number; afterScale: number; before: NativeValue; after: NativeValue }
 function pendingScale(variable: NativeVariable): PendingScale | undefined {
   const pending = variable.getPluginData(pendingKey);

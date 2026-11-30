@@ -4,7 +4,7 @@ import { openWorkspace, reviewEdit } from '../lib/workspace.ts';
 import { figmaBundle } from '../integrations/figma/projection.ts';
 import { sourceChanges } from '../integrations/figma/source-changes.ts';
 import { proposalPull } from '../integrations/figma/proposal-pull.ts';
-import { originalTarget, prepareSourceEdit, referencedTarget, sourceTokens, sourceWorkspace } from '../figma/source-editing.ts';
+import { nativeSourceCandidate, originalTarget, prepareSourceEdit, referencedTarget, sourceTokens, sourceWorkspace } from '../figma/source-editing.ts';
 import { displayInput } from '../editor/lib/token-input.ts';
 import type { Draft } from '../editor/lib/draft.ts';
 import type { SourceTarget } from '../figma/source-forms.ts';
@@ -21,7 +21,9 @@ function draft(target: SourceTarget, value: string): Extract<Draft, { create: fa
   type: target.type, original: target.before, originalDescription: '', description: 'Keep', value }; }
 await test('source-only values, inherited overrides and pointer actions preserve authored definitions', async () => {
   const original = work(), token = (path: string) => requireValue(sourceTokens(original).find(row => row.path === path), path);
-  assert.equal((await figmaBundle(original)).variables.length, 1); // Numeric pointer field only.
+  const projected = await figmaBundle(original);
+  assert.equal(projected.variables.find(row => row.path === 'font')?.projection, 'approximate');
+  assert(!projected.variables.some(row => row.path === 'base.gap'));
   const inherited = token('derived.gap').target;
   assert.equal(originalTarget(original, inherited).path, 'base.gap');
   const override = prepareSourceEdit(original, inherited, draft(inherited, '{"value":2,"unit":"rem"}'), 'override').next;
@@ -72,4 +74,22 @@ await test('source proposals reconcile metadata and source-only edits, reject st
   const concept = pairDocument(state, { id: 'concept', name: 'Concept', role: 'concept' });
   await assert.rejects(receiveChanges(concept, 'concept', identified), /library|read.only/iu);
   assert.deepEqual(sourceWorkspace(baseline, new Map(baseline.variables.map(row => [row.path, row.value]))).files, original.files);
+});
+
+await test('approximate previews retain canonical color spaces, rem units and font stacks until an explicit source review', async () => {
+  const previewWork = openWorkspace('Preview', [{ path: 'tokens.json', text: JSON.stringify({
+    color: { $type: 'color', $value: { colorSpace: 'oklch', components: [0.6, 0.08, 240], alpha: 0.8 } },
+    gap: { $type: 'dimension', $value: { value: 1.25, unit: 'rem' } }, font: { $type: 'fontFamily', $value: ['Noto Sans', 'sans-serif'] }
+  }) }]);
+  const bundle = await figmaBundle(previewWork, { rootFontSize: 20 });
+  assert.equal(bundle.variables.find(row => row.path === 'gap')?.scale, 20);
+  assert(bundle.variables.every(row => !row.editable && row.projection === 'approximate'));
+  const unchanged = sourceWorkspace(bundle, new Map(bundle.variables.map(row => [row.path, row.value])));
+  assert.equal(unchanged.files[0]?.text, previewWork.files[0]?.text);
+  const color = nativeSourceCandidate(bundle, 'color', { r: 0.25, g: 0.4, b: 0.6, a: 0.7 });
+  assert.equal(typeof color === 'object' && color !== null && !Array.isArray(color) ? color['colorSpace'] : undefined, 'oklch');
+  assert.deepEqual(nativeSourceCandidate(bundle, 'gap', 2), { value: 2, unit: 'rem' });
+  assert.deepEqual(nativeSourceCandidate(bundle, 'font', 'Noto Serif'), ['Noto Serif', 'sans-serif']);
+  assert.equal(previewWork.files[0]?.text, bundle.files[0]?.text);
+  await assert.rejects(figmaBundle(previewWork, { rootFontSize: 0 }), /positive/u);
 });

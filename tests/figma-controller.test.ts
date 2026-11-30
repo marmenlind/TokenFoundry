@@ -954,3 +954,24 @@ await test('source-only edits and their native previews survive restart, reject 
   assert(isBundle(undone['sourceBase'])); assert.equal(undone['sourceBase'].revision, next.revision);
   assert(Number(undone['changed']) > 0); 
 });
+
+await test('configured rem previews normalize native pixels and require source review without changing authored units', async () => {
+  const app = fixture();
+  const original = openWorkspace('Rem', [{ path: 'tokens.json', text: '{"gap":{"$type":"dimension","$value":{"value":1.25,"unit":"rem"}}}' }]);
+  const bundle = await figmaBundle(original, { rootFontSize: 20 });
+  assert.equal((await app.send({ type: 'pull', bundle }))['type'], 'pulled');
+  const variable = app.variable('gap'), id = variable.id;
+  assert.equal(variable.valuesByMode['source'], 25);
+  variable.setValueForMode('source', 30);
+  const observed = await app.send({ type: 'inspect' });
+  assert.equal(JSON.stringify(observed['local']), JSON.stringify([{ path: 'gap', value: 1.5 }]));
+  assert.match(String(observed['issue']), /read.only/u);
+  const reviewed = reviewEdit(original, 'tokens.json', { path: 'gap', create: false, node: { $value: { value: 1.5, unit: 'rem' } } }).next;
+  const next = await figmaBundle(reviewed, bundle.nativeOptions);
+  const result = await app.send({ type: 'edit-source', bundle: next, revision: bundle.revision, nativeValues: observed['local'] });
+  assert.equal(result['type'], 'pulled', JSON.stringify(result));
+  assert.equal(variable.id, id); assert.equal(variable.valuesByMode['source'], 30);
+  const state = await app.send({ type: 'inspect' });
+  assert.equal(state['issue'], undefined); assert(isBundle(state['bundle']));
+  assert.equal(state['bundle'].variables[0]?.unit, 'rem');
+});

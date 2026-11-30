@@ -33,3 +33,9 @@ Verified: 55 focused Node/controller cases (about four seconds), compiler and sc
 Live MCP read on 2026-11-30: the playground currently contains 682 variables in one single-mode collection. Its first 21 variables and alias IDs match the earlier playground identities. The new development plugin build has not yet been exercised in the actual Figma UI; the harness is separate evidence.
 
 Still in progress: approximate projections and reviewed reverse conversion; explicit collections/modes/context mapping; reviewed native type replacement; source-switch disposition and further interruption/concurrent-form checks. Source edits currently retain incompatible native mappings until that migration work is implemented. Do not describe the whole request as complete.
+
+### Preview checkpoint
+
+Added approximate sRGB previews for other DTCG color spaces, first-font previews for font arrays, and rem previews with an explicitly configured root font size. The source list distinguishes exact mappings, approximate previews and source-only values. Native edits to approximate previews have an explicit source-review action. Color review converts back to the authored color space; font review retains fallback families; rem review retains rem units. No preview is adopted as source merely by importing it. Mapping configuration has an Apply/Cancel review and is stored in the native snapshot, outside canonical token files.
+
+Focused source/controller checks cover unchanged source preservation, reverse conversion and a 20px rem base through native pixel edits and source review. The built UI/controller/Worker rem workflow still passes. Multi-collection/mode mapping, native type replacement, and actual updated-plugin execution in Figma remain outstanding.

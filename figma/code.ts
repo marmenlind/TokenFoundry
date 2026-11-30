@@ -31,7 +31,7 @@ const sourceScales = new WeakMap<FigmaBundle, ReadonlyMap<string, number>>();
 function numberScale(path: string, source = bundle) {
   if (!source) return libraryAdapter?.numberScale?.(path) ?? 1;
   let scales = sourceScales.get(source);
-  if (!scales) { scales = new Map(source.variables.map(row => [row.path, row.type === 'TIMING' ? row.unit === 'ms' ? 0.001 : 1 : row.type === 'EASING' ? 1 : libraryAdapter?.numberScale?.(row.path) ?? 1])); sourceScales.set(source, scales); }
+  if (!scales) { scales = new Map(source.variables.map(row => [row.path, row.scale ?? (row.type === 'TIMING' ? row.unit === 'ms' ? 0.001 : 1 : row.type === 'EASING' ? 1 : libraryAdapter?.numberScale?.(row.path) ?? 1)])); sourceScales.set(source, scales); }
   return scales.get(path) ?? 1;
 }
 function assertNativeRoundTrip(row: VariableRow, value: LocalValue, source: FigmaBundle) {
@@ -288,7 +288,7 @@ async function pull(next: FigmaBundle, choices?: readonly PullChoice[], expected
   const targetWorkspace = journal?.workspace ?? pullWorkspace;
   const switchingWorkspace = targetWorkspace !== undefined && targetWorkspace !== snapshotWorkspace;
   const persisted = readStored(figma.root, 'foundry-snapshot-head', isSavedSnapshot);
-  const persistedTarget = persisted?.bundle.revision === next.revision && sameSourceValue(persisted.bundle.files, next.files) &&
+  const persistedTarget = persisted?.bundle.revision === next.revision && sameSourceValue(persisted.bundle.files, next.files) && sameSourceValue(persisted.bundle.nativeOptions, next.nativeOptions) &&
     (!receipt || receipt.sourceRevision !== next.revision || persisted.receipt === receipt.id);
   const resumedReversion = persisted && receipt && next.revision !== receipt.sourceRevision && persisted.bundle.revision === bundle?.revision && persisted.bundle.revision === receipt.sourceRevision &&
     sameSourceValue(persisted.bundle.files, bundle.files) && persisted.bundle.variables.length === next.variables.length &&
@@ -306,7 +306,7 @@ async function pull(next: FigmaBundle, choices?: readonly PullChoice[], expected
     post({ type: 'pulled', revision: next.revision, count: next.variables.length, unchanged: true }, { origin: '*' });
     return;
   }
-  if (!sourceBase && !pendingSourceBase && !switchingWorkspace && existing && metadataCurrent && bundle?.revision === next.revision && !journal && !figma.root.getPluginData('foundry-operation') && effective === local && [...desired].every(([path, value]) => sameLocalValue(local.get(path), value))) {
+  if (!sourceBase && !pendingSourceBase && !switchingWorkspace && existing && metadataCurrent && bundle?.revision === next.revision && sameSourceValue(bundle.nativeOptions, next.nativeOptions) && !journal && !figma.root.getPluginData('foundry-operation') && effective === local && [...desired].every(([path, value]) => sameLocalValue(local.get(path), value))) {
     if (existing.name !== next.name + ' · Tokens') existing.name = next.name + ' · Tokens';
     await inspect();
     post({ type: 'pulled', revision: next.revision, count: next.variables.length, unchanged: true }, { origin: '*' });
@@ -505,7 +505,7 @@ async function handle(message: { type?: string; bundle?: FigmaBundle; path?: str
     const current = collection ? localValues(rows, collection.defaultModeId) : new Map<string, LocalValue>();
     if (!message.nativeValues || !sameSourceValue(storedValues(current), message.nativeValues)) throw new Error('Figma values changed. Review your retained source edit again.');
     if (sourceDigest(message.bundle.files) !== message.bundle.revision) throw new Error('The source edit revision is invalid.');
-    const before = sourceBase ?? bundle;
+    const before = sourceBase ?? (sameSourceValue(bundle.files, message.bundle.files) ? undefined : bundle);
     // Authored work is saved even when a native type needs separate migration.
     if (message.bundle.variables.some(row => rows.has(row.path) && rows.get(row.path)?.resolvedType !== row.type) || collection && collection.modes.length !== 1) {
       figma.commitUndo();

@@ -526,7 +526,7 @@ function App() {
     if (!isRecord(data)) throw new Error('The workspace response was incomplete.');
     const identity = workspaceIdentity(data['workspace'], documentIdentity.current);
     const role = identity?.role ?? 'library';
-    const next = await readBundle(JSON.stringify(data));
+    const next = await readBundle(JSON.stringify(data), nativeSnapshot.current.bundle?.nativeOptions);
     await waitForNative(generation);
     syncOrder.current.accept(generation, identity);
     if (reviewSource) resumeRequired.current = false;
@@ -1374,12 +1374,19 @@ function App() {
 
       {view === 'tokens' && bundle && <div className="plugin-actions"><Button variant="text" size="xsmall" aria-pressed={tokenView === 'source'} onClick={() => setTokenView('source')}>Source</Button><Button variant="text" size="xsmall" aria-pressed={tokenView === 'figma'} onClick={() => setTokenView('figma')}>Figma</Button></div>}
       {view === 'tokens' && bundle && tokenView === 'source' && <SourceTokensView key={bundle.revision} bundle={bundle} local={reviewNative.values} forms={sourceForms}
-        ready={sourceFormsReady} busy={busy || recovery} readOnly={workspace?.role === 'concept' || savedConcept}
+        configure={options => {
+          const native = nativeSnapshot.current; if (!native.bundle) return;
+          setBusy(true);
+          void figmaBundle(sourceWorkspace(native.bundle, reviewNative.values), options).then(next => {
+            mutateNative({ type: 'edit-source', bundle: next, revision: native.bundle?.revision, ...(native.sourceBase ? { sourceRevision: native.sourceBase.revision } : {}), nativeValues: [...native.local].map(([path, localValue]) => ({ path, value: localValue })) });
+            return undefined;
+          }).catch((error: unknown) => { setBusy(false); setMessage(error instanceof Error ? error.message : String(error)); });
+        }} ready={sourceFormsReady} busy={busy || recovery} readOnly={workspace?.role === 'concept' || savedConcept}
         saveForms={next => { setSourceForms(next); send({ type: 'save-source-forms', sourceForms: next }); }}
         apply={(review, form) => {
           pendingSourceForm.current = form;
           const native = nativeSnapshot.current; setBusy(true);
-          void figmaBundle(review.next).then(next => {
+          void figmaBundle(review.next, native.bundle?.nativeOptions).then(next => {
             mutateNative({ type: 'edit-source', bundle: next, revision: native.bundle?.revision, ...(native.sourceBase ? { sourceRevision: native.sourceBase.revision } : {}),
               nativeValues: [...native.local].map(([path, localValue]) => ({ path, value: localValue })) });
             return undefined;
