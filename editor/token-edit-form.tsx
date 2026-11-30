@@ -1,9 +1,10 @@
 import type { ReactNode } from 'react';
 import { lazy, Suspense, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Link2 } from './icons.tsx';
+import { FileCode, Link2, MoreHorizontal } from './icons.tsx';
+import { CommandMenu } from './command-bar.tsx';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Button, IconButton, TextField, Select, SelectOption } from '@token-catalog/forge-react';
+import { Button, Disclosure, IconButton, TextField, Select, SelectOption } from '@token-catalog/forge-react';
 import { Textarea } from '@/components/ui/textarea';
 import { errorMessage, parseJson } from '../lib/json.ts';
 import { colorHex } from '../lib/color.ts';
@@ -31,6 +32,8 @@ interface Props {
   inspectorActive?: boolean;
   footer?: HTMLDivElement | null | undefined;
   valueOnly?: boolean;
+  metadataDisclosure?: boolean;
+  compactActions?: boolean;
   definition?: boolean;
   referenceFile?: string;
   sourceChoices?: ReadonlyMap<string, string>;
@@ -153,10 +156,11 @@ function ValueInput({ value, setValue, format, resolved, busy, required, trailin
       className="workspace-color-picker" onChange={event => setValue(event.target.value)} /> : undefined)} />;
 }
 
-function ValueField({ draft, graph, setDraft, busy, type, referenceFile }: Pick<Props, 'graph' | 'busy'> & {
+function ValueField({ draft, graph, setDraft, busy, type, referenceFile, compactActions }: Pick<Props, 'graph' | 'busy'> & {
   draft: Draft;
   setDraft: (draft: Draft) => void;
   referenceFile?: string | undefined;
+  compactActions?: boolean | undefined;
   type: string | undefined;
 }) {
   const inspector = !draft.create && draft.mode === 'inspector';
@@ -220,9 +224,12 @@ function ValueField({ draft, graph, setDraft, busy, type, referenceFile }: Pick<
     }} />;
 
   return <section aria-labelledby={valueHeading} className={'grid min-w-0 gap-space150' + (inspector ? ' token-editor-section' : '')}>
-    <header className="grid min-w-0 gap-space50">
+    <header className={compactActions ? "token-value-heading" : "grid min-w-0 gap-space50"}>
       <h3 id={valueHeading} className="token-editor-section-title">Value</h3>
-      <div className="flex flex-wrap items-center gap-space50">
+      {compactActions ? <CommandMenu label="Value actions" icon={<MoreHorizontal />} disabled={busy} sections={[
+        [{ label: raw ? 'Use fields' : 'Edit as JSON', icon: <FileCode />, run: () => { setRaw(!raw); if (!raw) setRawEdit(undefined); } }],
+        [{ label: 'Link token', icon: <Link2 />, run: openLink }],
+      ]} /> : <div className="flex flex-wrap items-center gap-space50">
         {referenceLabel(value) && <Button type="button" size="xsmall" variant="text" disabled={busy} onClick={() => {
           setEnterLiteral(true); setReferenceSeed('');
         }}>Enter a value</Button>}
@@ -231,7 +238,7 @@ function ValueField({ draft, graph, setDraft, busy, type, referenceFile }: Pick<
         {!inlineLink && <Button ref={linkButton} type="button" size="xsmall" variant="text" disabled={busy} aria-haspopup="dialog" onClick={openLink}>
           <Link2 aria-hidden="true" /> Link token
         </Button>}
-      </div>
+      </div>}
     </header>
     {raw ? <div className="grid gap-space50">
       <Textarea data-primary-editor aria-label="Token value JSON" aria-invalid={!!jsonIssue || !!issues.length}
@@ -279,7 +286,7 @@ function TokenTypeField({ value, automatic, authored, onChange, disabled, select
   </div>;
 }
 
-export function TokenEditForm({ initialDraft, graph, onEdit, onDraftChange, inspectorActive, footer, valueOnly, definition, sourceChoices, referenceFile, commit, cancel, error, busy }: Props) {
+export function TokenEditForm({ initialDraft, graph, onEdit, onDraftChange, inspectorActive, footer, valueOnly, metadataDisclosure, compactActions, definition, sourceChoices, referenceFile, commit, cancel, error, busy }: Props) {
   const [edit, setEdit] = useState<Draft | null>(() => inspectorActive ? initialDraft : null);
   const [valuesByType, setValuesByType] = useState(() => new Map<string, string>());
   const localDraft = inspectorActive === false ? null : edit;
@@ -313,19 +320,7 @@ export function TokenEditForm({ initialDraft, graph, onEdit, onDraftChange, insp
       <Button type="submit" form={formId} disabled={busy || !changed}>{draft.create || valueOnly || definition ? 'Review changes' : 'Apply to workspace'}</Button>
     </div>;
 
-  return <form id={formId} className="grid min-w-0 gap-space150" onSubmit={(event) => { event.preventDefault(); commit(draft); }}>
-    {showName && !valueOnly && !definition && !(initialDraft.create && initialDraft.name === '$root') && <TextField label={draft.groupOnly ? 'Group name' : 'Token name'}
-      data-initial-focus data-primary-editor readOnly={!!token?.inheritedFrom} disabled={busy} value={draft.name}
-      onChange={(event) => setDraft({ ...draft, name: event.target.value })} />}
-    {draft.create && files.length > 1 && <div className="grid gap-space75">
-      <label className="copy-body copy-emphasis" htmlFor="token-edit-file">Source file</label>
-      <Select id="token-edit-file" className="w-full" value={draft.file} disabled={busy}
-        onChange={(event) => setDraft({ ...draft, file: event.target.value })}>
-        <SelectOption value="">Select source file</SelectOption>
-        {files.map((file) => <SelectOption key={file} value={file}>{sourceChoices?.get(file) ?? file}</SelectOption>)}
-      </Select>
-    </div>}
-    {showType && !valueOnly && <div className="grid min-w-0 gap-space50">
+  const typeFields = showType && !valueOnly && <div className="grid min-w-0 gap-space50">
       <TokenTypeField value={draft.type ?? ''} automatic={automatic ? automatic[0]?.toUpperCase() + automatic.slice(1) : 'Automatic'}
         authored={token?.node.$type} disabled={busy} onChange={nextType => {
           const resolvedType = nextType || automatic;
@@ -345,11 +340,26 @@ export function TokenEditForm({ initialDraft, graph, onEdit, onDraftChange, insp
           setValuesByType(new Map(previousValues).set(type ?? '', draft.value));
         }} />
       {!draft.type && automatic && <div className="token-editor-support">{token?.referenceType ? 'From linked token' : 'From group'}</div>}
-    </div>}
-    {showValue && <ValueField {...{ draft, graph, setDraft, busy, type, referenceFile }} />}
-    {showDescription && !valueOnly && <TextField label={inspector ? 'Token description' : 'Description'}
+    </div>;
+  const descriptionField = showDescription && !valueOnly && <TextField label={inspector ? 'Token description' : 'Description'}
       data-primary-editor disabled={busy} value={draft.description}
-      onChange={(event) => setDraft({ ...draft, description: event.target.value })} />}
+      onChange={(event) => setDraft({ ...draft, description: event.target.value })} />;
+
+  return <form id={formId} className="grid min-w-0 gap-space150" onSubmit={(event) => { event.preventDefault(); commit(draft); }}>
+    {showName && !valueOnly && !definition && !(initialDraft.create && initialDraft.name === '$root') && <TextField label={draft.groupOnly ? 'Group name' : 'Token name'}
+      data-initial-focus data-primary-editor readOnly={!!token?.inheritedFrom} disabled={busy} value={draft.name}
+      onChange={(event) => setDraft({ ...draft, name: event.target.value })} />}
+    {draft.create && files.length > 1 && <div className="grid gap-space75">
+      <label className="copy-body copy-emphasis" htmlFor="token-edit-file">Source file</label>
+      <Select id="token-edit-file" className="w-full" value={draft.file} disabled={busy}
+        onChange={(event) => setDraft({ ...draft, file: event.target.value })}>
+        <SelectOption value="">Select source file</SelectOption>
+        {files.map((file) => <SelectOption key={file} value={file}>{sourceChoices?.get(file) ?? file}</SelectOption>)}
+      </Select>
+    </div>}
+    {!metadataDisclosure && typeFields}
+    {showValue && <ValueField {...{ draft, graph, setDraft, busy, type, referenceFile, compactActions }} />}
+    {metadataDisclosure && !valueOnly ? <Disclosure label="Definition"><div className="token-definition-fields">{typeFields}{descriptionField}</div></Disclosure> : descriptionField}
     {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
     {footer ? createPortal(actions, footer) : actions}
   </form>;

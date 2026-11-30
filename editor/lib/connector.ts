@@ -1,3 +1,4 @@
+import type { ReactNode, Ref } from 'react';
 import type { FileChange, Workspace } from '../../lib/workspace.ts';
 import type { RepositorySnapshot } from '../../integrations/github/contract.ts';
 import type { WorkspaceView } from '../../integrations/workspace/model.ts';
@@ -24,4 +25,6 @@ export interface WorkspaceConnectorProps {
   checking?: boolean;
   publish?: (() => void) | undefined;
   onOpen?: (() => void) | undefined;
+  returnFocus?: HTMLElement | null;
+  renderOpen?: (open: () => void, ref: Ref<HTMLButtonElement>) => ReactNode;
 }

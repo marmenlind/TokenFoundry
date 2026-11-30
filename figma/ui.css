@@ -360,11 +360,39 @@ body {
   margin-block-end: var(--md-sys-measurement-space100);
 }
 
-.plugin-source-editor { display: grid; gap: var(--md-sys-measurement-space200); min-inline-size: 0; }
+
+/* The app owns pane layout; Forge owns fields, lists, menus and tabs. */
+.plugin-main[data-view="tokens"][data-has-source="true"] { padding: 0; gap: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); overflow: hidden; }
+.plugin-token-tabs .md-tab-items { inline-size: 100%; }
+.plugin-token-panel { min-block-size: 0; min-inline-size: 0; overflow: hidden; }
+.plugin-token-panel[hidden] { display: none; }
+.plugin-native-panel { padding: var(--md-sys-measurement-space200); overflow: auto; }
+.plugin-source-view { block-size: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-block-size: 0; min-inline-size: 0; }
+.plugin-source-toolbar { display: flex; align-items: center; gap: var(--md-sys-measurement-space100); padding: var(--md-sys-measurement-space150) var(--md-sys-measurement-space200); border-block-end: 1px solid var(--md-sys-color-outline-variant); background: var(--md-sys-color-surface); }
+.plugin-source-toolbar .md-search-bar { flex: 1; min-inline-size: 0; }
+.plugin-source-scroll { min-block-size: 0; min-inline-size: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
+.plugin-source-browser { padding: var(--md-sys-measurement-space100) var(--md-sys-measurement-space150); }
+.plugin-source-list .md-list-label { overflow-wrap: anywhere; font: var(--md-sys-typescale-title-small); }
+.plugin-source-support { display: grid; gap: var(--md-sys-measurement-space50); padding-block-start: var(--md-sys-measurement-space50); }
+.plugin-source-support > code { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-inline-size: 100%; font: var(--md-sys-typescale-body-medium); color: var(--md-sys-color-on-surface); }
+.plugin-source-support > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: var(--md-sys-typescale-body-small); }
+.plugin-projection-label { color: var(--md-sys-color-on-surface-variant); }
+.plugin-source-retained { margin-block-end: var(--md-sys-measurement-space150); }
+.plugin-source-retained h3 { display: flex; align-items: center; gap: var(--md-sys-measurement-space100); font: var(--md-sys-typescale-title-small); padding: var(--md-sys-measurement-space100); }
+.plugin-source-header { display: flex; align-items: start; gap: var(--md-sys-measurement-space100); padding: var(--md-sys-measurement-space150); border-block-end: 1px solid var(--md-sys-color-outline-variant); }
+.plugin-source-title { flex: 1; min-inline-size: 0; display: grid; gap: var(--md-sys-measurement-space50); }
+.plugin-source-title > p:first-child { overflow-wrap: anywhere; }
+.plugin-source-title h2 { font: var(--md-sys-typescale-title-large); overflow-wrap: anywhere; }
+.plugin-source-origin { display: flex; flex-wrap: wrap; align-items: center; gap: var(--md-sys-measurement-space75); color: var(--md-sys-color-on-surface-variant); overflow-wrap: anywhere; }
+.plugin-source-origin > svg { inline-size: 16px; block-size: 16px; flex: none; }
+.plugin-source-footer { display: flex; align-items: center; justify-content: flex-end; gap: var(--md-sys-measurement-space100); padding: var(--md-sys-measurement-space100) var(--md-sys-measurement-space200); border-block-start: 1px solid var(--md-sys-color-outline-variant); background: var(--md-sys-color-surface-container); }
+.plugin-source-footer.plugin-pagination { justify-content: space-between; }
+.plugin-source-editor { padding: var(--md-sys-measurement-space200); }
 .plugin-source-editor pre { white-space: pre-wrap; overflow-wrap: anywhere; max-block-size: 20rem; overflow: auto; }
-.plugin-source-editor .md-list-item-content { min-inline-size: 0; }
-.plugin-source-row { list-style: none; }
-.plugin-source-row > button span { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+.plugin-source-editor .token-editor-section { padding: var(--md-sys-measurement-space200); border-radius: var(--md-sys-shape-corner-medium); background: var(--md-sys-color-surface-container-low); }
+.plugin-source-editor .token-editor-section-title { font: var(--md-sys-typescale-title-medium); }
+.plugin-source-editor .token-value-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--md-sys-measurement-space100); }
+.plugin-source-editor .token-definition-fields { display: grid; gap: var(--md-sys-measurement-space200); padding-block: var(--md-sys-measurement-space150); }
 .plugin-source-editor :where(.grid) { display: grid; }
 .plugin-source-editor :where(.flex) { display: flex; }
 .plugin-source-editor :where(.min-w-0) { min-inline-size: 0; }
@@ -373,6 +401,27 @@ body {
 .plugin-source-editor :where(.gap-space100) { gap: var(--md-sys-measurement-space100); }
 .plugin-source-editor :where(.gap-space150) { gap: var(--md-sys-measurement-space150); }
 .plugin-source-editor :where(.justify-end) { justify-content: end; }
-.plugin-source-editor :where(fieldset) { min-inline-size: 0; border: 0; padding: 0; margin: 0; }
+/* Reset semantic value groups only. Forge's outline fieldsets remain intact. */
+.plugin-source-editor fieldset:is(.grid, .flex) { min-inline-size: 0; border: 0; padding: 0; margin: 0; }
+.plugin-source-editor .field-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(5rem, 1fr); gap: var(--md-sys-measurement-space150); }
+.plugin-source-editor .field-row > * { min-inline-size: 0; }
+.plugin-source-editor .md-outlined-text-field, .plugin-source-editor .md-outlined-autocomplete { inline-size: 100%; min-inline-size: 0; }
 
-.plugin-source-editor > button { justify-self: start; }
+.plugin-source-editor .flex-col { flex-direction: column; }
+.plugin-source-type { font: var(--md-sys-typescale-label-small); color: var(--md-sys-color-on-surface-variant); margin-inline-start: auto; }
+
+.plugin-source-editor :where(.items-center) { align-items: center; }
+.plugin-source-editor :where(.items-start) { align-items: start; }
+.plugin-source-editor :where(.justify-between) { justify-content: space-between; }
+.plugin-source-editor :where(.flex-wrap) { flex-wrap: wrap; }
+.plugin-source-editor :where(.w-full) { inline-size: 100%; }
+.plugin-source-editor .token-editor-support { font: var(--md-sys-typescale-body-small); color: var(--md-sys-color-on-surface-variant); }
+.plugin-source-editor .token-editor-label { font: var(--md-sys-typescale-label-large); }
+.plugin-source-editor section[aria-label]:not(.token-editor-section) { padding: var(--md-sys-measurement-space100); border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--md-sys-shape-corner-small); }
+.plugin-source-editor .preview-strip { block-size: var(--md-sys-measurement-space500); }
+.plugin-source-editor .preview-tile { block-size: var(--md-sys-measurement-space600); }
+.plugin-source-editor .preview-box-tall { min-block-size: 6rem; max-block-size: 12rem; display: grid; place-items: center; }
+.plugin-source-editor .preview-swatch-wide { inline-size: calc(var(--md-sys-measurement-space600) * 2); block-size: var(--md-sys-measurement-space600); background: var(--md-sys-color-surface); }
+.plugin-source-editor .preview-bar { position: relative; block-size: var(--md-sys-measurement-space300); border-radius: var(--md-sys-shape-corner-full); background: var(--md-sys-color-surface-container-high); }
+.plugin-source-editor .preview-marker-inset { position: absolute; inset-block: var(--md-sys-measurement-space50); aspect-ratio: 1; border-radius: var(--md-sys-shape-corner-full); background: var(--md-sys-color-primary); }
+.plugin-source-editor .token-definition-fields { padding-inline: var(--md-sys-measurement-space100); }

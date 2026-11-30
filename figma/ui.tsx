@@ -1,3 +1,6 @@
+import { FigmaIcon } from '../editor/service-icons.tsx';
+import { FileCode } from '../editor/icons.tsx';
+import { sourceTokens } from './source-editing.ts';
 import { SourceTokensView } from './components/source-tokens-view.tsx';
 import { sourceWorkspace } from './source-editing.ts';
 import { sourceChanges } from '../integrations/figma/source-changes.ts';
@@ -5,7 +8,7 @@ import { isSourceForms } from './source-forms.ts';
 import type { SourceForm } from './source-forms.ts';
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { AppBar, Button, IconButton, NavigationBar, NavigationItem, Progress } from '@token-catalog/forge-react';
+import { AppBar, IconButton, Tabs, TabPanel, NavigationBar, NavigationItem, Progress } from '@token-catalog/forge-react';
 import { Notification } from '../editor/components/ui/notification.tsx';
 import { DesktopCloud, GitCompareArrows, RefreshCw, Tokens } from '../editor/icons.tsx';
 import { isBundle, isFigmaValue, isTokenProposal, maximumBytes, sameLocalValue, sameSourceValue } from '../integrations/figma/contract.ts';
@@ -1336,10 +1339,11 @@ function App() {
   const hasAttention = Boolean(unitConflicts.length || recovery || nativeIssue || sourceReviewNeeded || serverReview || conflicts.length || variableReview);
   const nativeAttention = unitConflicts.length ? 'Unit review' : recovery ? 'Recovery needed' : nativeIssue ? 'Needs attention' : '';
 
+  const tokenCount = useMemo(() => bundle ? sourceTokens(openWorkspace(bundle.name, bundle.files)).length : 0, [bundle]);
   const subtitle = workspace
-    ? `${workspace.role === 'library' ? 'Library' : 'Concept'}${bundle ? ` · ${bundle.variables.length} tokens` : ''}`
+    ? `${workspace.role === 'library' ? 'Library' : 'Concept'}${bundle ? ` · ${tokenCount} source tokens` : ''}`
     : bundle
-      ? `${bundle.name} · ${bundle.variables.length} tokens`
+      ? `Local snapshot · ${tokenCount} source tokens`
       : fileContext.name || 'No file selected';
 
   const changesBadgeVariant = hasAttention ? 'small' as const : changed > 0 || formPaths.length > 0 ? 'labeled' as const : undefined;
@@ -1350,7 +1354,7 @@ function App() {
 
     <AppBar
       className="plugin-appbar"
-      title={workspace?.name ?? 'Foundry'}
+      title={workspace?.name ?? bundle?.name ?? 'TokenFoundry'}
       subtitle={subtitle}
       actions={<>
         <SyncStatus hasFigma={!!fileContext.id || !!bundle} hasSnapshot={!!bundle} connected={!!workspace && !!connection}
@@ -1369,11 +1373,12 @@ function App() {
       )}
     </div>
 
-    <main className="plugin-main">
+    <main className="plugin-main" data-view={view} data-has-source={!!bundle}>
       <output className="sr-only" aria-live="polite">{message}</output>
 
-      {view === 'tokens' && bundle && <div className="plugin-actions"><Button variant="text" size="xsmall" aria-pressed={tokenView === 'source'} onClick={() => setTokenView('source')}>Source</Button><Button variant="text" size="xsmall" aria-pressed={tokenView === 'figma'} onClick={() => setTokenView('figma')}>Figma</Button></div>}
-      {view === 'tokens' && bundle && tokenView === 'source' && <SourceTokensView key={bundle.revision} bundle={bundle} local={reviewNative.values} forms={sourceForms}
+      {view === 'tokens' && bundle && <Tabs label="Token views" value={tokenView} onValueChange={next => setTokenView(next === 'figma' ? 'figma' : 'source')} className="plugin-token-tabs"
+        items={[{ value: 'source', label: 'Source tokens', panel: 'plugin-source-panel', icon: <FileCode /> }, { value: 'figma', label: 'Figma variables', panel: 'plugin-figma-panel', icon: <FigmaIcon /> }]} />}
+      {view === 'tokens' && bundle && <TabPanel id="plugin-source-panel" selected={tokenView === 'source'} className="plugin-token-panel"><SourceTokensView key={bundle.revision} bundle={bundle} local={reviewNative.values} forms={sourceForms}
         configure={options => {
           const native = nativeSnapshot.current; if (!native.bundle) return;
           setBusy(true);
@@ -1391,8 +1396,8 @@ function App() {
               nativeValues: [...native.local].map(([path, localValue]) => ({ path, value: localValue })) });
             return undefined;
           }).catch((error: unknown) => { setBusy(false); setMessage(error instanceof Error ? error.message : String(error)); });
-        }} />}
-      {view === 'tokens' && (!bundle || tokenView === 'figma') && (
+        }} /></TabPanel>}
+      {view === 'tokens' && (<TabPanel id="plugin-figma-panel" selected={!bundle || tokenView === 'figma'} className="plugin-token-panel plugin-native-panel">
         <TokensView
           bundle={bundle}
           local={local}
@@ -1441,7 +1446,7 @@ function App() {
           onGoToConnect={() => setView('workspace')}
           onLoadExample={loadExampleSnapshot}
           onOpenSnapshot={() => upload.current?.click()}
-        />
+        /></TabPanel>
       )}
 
       {view === 'changes' && variableReview && <section className="plugin-section">

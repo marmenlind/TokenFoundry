@@ -8,9 +8,8 @@ export async function closeProject(page: Page) {
 }
 export async function openProject(page: Page, kind: 'files' | 'folder' | 'github') {
   if (await page.locator('[data-workspace-name]').isVisible()) await closeProject(page);
-  if (kind === 'github') { await page.getByRole('button', { name: 'Open GitHub repository', exact: true }).click(); return; }
   await page.getByRole('button', { name: 'Open', exact: true }).click();
-  await page.getByRole('dialog', { name: 'Open project', exact: true }).getByRole('button', { name: kind === 'files' ? 'Choose files' : 'Choose folder', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Open project', exact: true }).getByRole('button', { name: new RegExp('^' + (kind === 'files' ? 'Files' : kind === 'folder' ? 'Folder' : 'GitHub repository') + '(?:\\s|$)') }).click();
 }
 export async function projectPage(page: Page) {
   await page.getByRole('navigation', { name: 'Foundry' }).getByRole('button', { name: 'Project', exact: true }).click();

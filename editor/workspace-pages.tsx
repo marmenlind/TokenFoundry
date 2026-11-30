@@ -7,12 +7,13 @@ import {
   List,
   ListItemButton,
   Loading,
+  SearchBar,
   Select,
   SelectOption,
   TextArea,
   TextField,
 } from '@token-catalog/forge-react';
-import { Download, MoreHorizontal, Pencil, Search, Trash2, X } from './icons.tsx';
+import { ChevronLeft, ChevronRight, DesktopCloud, Download, FileText, MoreHorizontal, Pencil, Plus, RefreshCw, Search, Trash2, X } from './icons.tsx';
 import { ProjectConnection } from './project-connection.tsx';
 import { download } from './lib/sources.ts';
 import { isProjectFile } from '../lib/project.ts';
@@ -74,21 +75,15 @@ export function SourceBrowser({ data, disabled, open, action }: {
     variant="outlined"
     as="section"
     aria-label="Source files"
-    headline="Source files"
-    headlineAs="h3"
-    supporting={`${data.files.length} ${data.files.length === 1 ? 'file' : 'files'} in this draft`}
-    actions={
-      <Button size="small" variant="tonal" disabled={disabled} data-new-source data-key-tip="N" onClick={() => action({ kind: 'create' })}>
-        New source file
-      </Button>
-    }
   >
-    <TextField
+    <header className="source-browser-header"><h3>Source files <span className="copy-small tone-supporting">{data.files.length}</span></h3>
+      <IconButton size="small" label="New source file" title="New source file" disabled={disabled} data-new-source data-key-tip="N" onClick={() => action({ kind: 'create' })}><Plus /></IconButton>
+    </header>
+    <SearchBar
       type="search"
       label="Find source file"
-      containerClassName="search-fill"
       leading={<Search aria-hidden="true" />}
-      trailing={query ? (
+      action={query ? (
         <IconButton size="xsmall" label="Clear source search" onClick={() => { setQuery(''); setPage(0); }}>
           <X aria-hidden="true" />
         </IconButton>
@@ -96,11 +91,12 @@ export function SourceBrowser({ data, disabled, open, action }: {
       value={query}
       onChange={event => { setQuery(event.target.value); setPage(0); }}
     />
-    <List>
+    <List data-variant="segmented" data-actions-layout="inline">
       {files.slice(current * 8, current * 8 + 8).map(file => (
         <li key={file.path}>
           <ListItemButton
             disabled={disabled}
+            leading={<FileText />}
             data-source-file={file.path}
             onClick={() => open(file.path)}
             actions={
@@ -124,9 +120,9 @@ export function SourceBrowser({ data, disabled, open, action }: {
     {!files.length && <p className="copy-body tone-supporting">No matching source files.</p>}
     {last > 0 && (
       <div className="flex items-center justify-end gap-space100 copy-small">
-        <Button variant="text" size="xsmall" disabled={!current} onClick={() => setPage(current - 1)}>Previous files</Button>
+        <IconButton size="xsmall" label="Previous files" disabled={!current} onClick={() => setPage(current - 1)}><ChevronLeft /></IconButton>
         <span>{current * 8 + 1}–{Math.min(current * 8 + 8, files.length)} of {files.length}</span>
-        <Button variant="text" size="xsmall" disabled={current === last} onClick={() => setPage(current + 1)}>Next files</Button>
+        <IconButton size="xsmall" label="Next files" disabled={current === last} onClick={() => setPage(current + 1)}><ChevronRight /></IconButton>
       </div>
     )}
   </Card>;
@@ -140,10 +136,9 @@ export function WorkspaceStatus({ shared, start, disabled }: {
     shared.phase === 'saving' ? 'Saving to cloud…' : shared.phase === 'offline' ? 'Offline. Browser copy retained.' : 'Review pending updates.' :
     'Not connected';
   return <ProjectConnection name="Cloud" label="Cloud storage" summary={summary} actions={
-    <Button size="small" variant="outlined" loading={checking || (!shared.view && shared.phase === 'saving')} disabled={disabled || !shared.hosted || shared.phase === 'saving'}
-      onClick={shared.view ? () => { setChecking(true); void shared.sync().finally(() => setChecking(false)); } : start}>
-      {shared.view ? 'Check for updates' : 'Enable cloud sync'}
-    </Button>
+    shared.view ? <IconButton size="small" label="Check for updates" title="Check cloud updates" loading={checking} disabled={disabled || !shared.hosted || shared.phase === 'saving'} onClick={() => {
+      setChecking(true); void shared.sync().finally(() => setChecking(false));
+    }}><RefreshCw /></IconButton> : <Button size="small" variant="outlined" loading={shared.phase === 'saving'} disabled={disabled || !shared.hosted || shared.phase === 'saving'} onClick={start}><DesktopCloud />Enable cloud sync</Button>
   }>
     {shared.view?.repository ? <p className="copy-small tone-supporting">Shared with writers to {shared.view.repository.repository} on GitHub. Figma devices are authorized separately.</p> :
       shared.view?.access?.kind === 'account' ? <p className="copy-small tone-supporting">Private to your account and authorized Figma devices. No automatic expiry.</p> :

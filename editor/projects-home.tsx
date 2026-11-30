@@ -1,10 +1,11 @@
+import { createPortal } from 'react-dom';
 import { useEffect, useRef, useState } from 'react';
 import type { ComponentType } from 'react';
 import { Button, ButtonLink, Checkbox, IconButton, List, ListItemButton, Progress, Snackbar, TextField } from '@token-catalog/forge-react';
 import { FigmaIcon } from './service-icons.tsx';
 import { ActionDialog } from './components/ui/dialog.tsx';
 import { CommandMenu } from './command-bar.tsx';
-import { ChevronDown, ChevronLeft, ChevronRight, Database, DesktopCloud, Download, FolderOpen, GitBranch, MoreHorizontal, Plus, Search, Trash2 } from './icons.tsx';
+import { ChevronDown, ChevronLeft, ChevronRight, Database, DesktopCloud, Download, FileInput, FolderOpen, GitBranch, MoreHorizontal, Plus, Search, Trash2 } from './icons.tsx';
 import { listRecovery, recoveryExport, replaceRecoveryCopies, saveRecovery } from './lib/recovery.ts';
 import { download } from './lib/sources.ts';
 import type { RecoveryRecord } from './lib/recovery.ts';
@@ -65,6 +66,8 @@ export function ProjectsHome({ busy, initialAction, create, openRecord, openCopy
   const [problem, setProblem] = useState('');
   const [discovery, setDiscovery] = useState('');
   const [creating, setCreating] = useState(initialAction === 'create');
+  const [openTrigger, setOpenTrigger] = useState<HTMLButtonElement | null>(null);
+  const [repositoryTrigger, setRepositoryTrigger] = useState<HTMLLIElement | null>(null);
   const [opening, setOpening] = useState(initialAction === 'open');
   const [name, setName] = useState('');
   const [example, setExample] = useState(false);
@@ -128,8 +131,7 @@ export function ProjectsHome({ busy, initialAction, create, openRecord, openCopy
     <header className="projects-header">
       <div><p className="copy-small tone-supporting">TokenFoundry</p><h1 ref={heading} tabIndex={-1}>Projects</h1></div>
       <div className="flex flex-wrap gap-space100">
-        <Button variant="outlined" disabled={busy || working} onClick={() => setOpening(true)}><FolderOpen aria-hidden="true" />Open</Button>
-        {Connector && <Connector presentation="open" disabled={busy || working} canReplace={proceed => proceed()} connect={connect} />}
+        <Button ref={setOpenTrigger} variant="outlined" disabled={busy || working} onClick={() => setOpening(true)}><FolderOpen aria-hidden="true" />Open</Button>
         <Button disabled={busy || working} onClick={() => { setName(''); setExample(false); setCreating(true); }}><Plus aria-hidden="true" />Create project</Button>
       </div>
     </header>
@@ -205,10 +207,15 @@ export function ProjectsHome({ busy, initialAction, create, openRecord, openCopy
       </form>
     </ActionDialog>
     <ActionDialog open={opening} title="Open project" onOpenChange={setOpening}>
-      <div className="grid justify-items-start gap-space150">
-        <Button variant="outlined" onClick={() => { setOpening(false); openFiles(); }}>Choose files</Button>
-        <Button variant="outlined" onClick={() => { setOpening(false); openFolder(); }}>Choose folder</Button>
+      <div className="grid gap-space150">
+        <List data-variant="segmented" aria-label="Project location">
+          <li><ListItemButton leading={<FileInput />} supporting="Token files or a project ZIP" onClick={() => { setOpening(false); openFiles(); }}>Files</ListItemButton></li>
+          <li><ListItemButton leading={<FolderOpen />} supporting="A project directory on this computer" onClick={() => { setOpening(false); openFolder(); }}>Folder</ListItemButton></li>
+          {Connector && <li ref={setRepositoryTrigger} />}
+        </List>
       </div>
     </ActionDialog>
+    {Connector && <Connector presentation="open" disabled={busy || working} canReplace={proceed => proceed()} connect={connect} onOpen={() => setOpening(false)} returnFocus={openTrigger}
+      renderOpen={(openRepository, ref) => repositoryTrigger ? createPortal(<ListItemButton ref={ref} leading={<GitBranch />} supporting="A repository you can access" onClick={openRepository}>GitHub repository</ListItemButton>, repositoryTrigger) : null} />}
   </main>;
 }

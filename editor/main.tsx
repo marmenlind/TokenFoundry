@@ -52,7 +52,7 @@ import type { RecoveryWork } from './lib/recovery.ts';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import type { Root } from 'react-dom/client';
-import { AlertCircle, Archive, ArrowRightLeft, ArrowUpRight, ChevronLeft, ChevronRight, CirclePlus, ClipboardPaste, Command, Copy, DesktopCloud, Download, FileDiff, FileInput, FileText, FolderOpen, FolderPlus, GitCompareArrows, Keyboard, Moon, PanelLeftClose, PanelLeftOpen, PanelRight, PanelRightClose, Pencil, Plus, Redo2, Search, Shapes, SlidersHorizontal, Sun, TextCursorInput, Tokens, Trash2, Undo2, X } from './icons.tsx';
+import { AlertCircle, Archive, ArrowLeft, ArrowRightLeft, ArrowUpRight, ChevronLeft, ChevronRight, CirclePlus, ClipboardPaste, Command, Copy, DesktopCloud, Download, FileDiff, FileInput, FileText, FolderOpen, FolderPlus, GitCompareArrows, Keyboard, Moon, MoreHorizontal, PanelLeftClose, PanelLeftOpen, PanelRight, PanelRightClose, Pencil, Plus, Redo2, RefreshCw, Search, Shapes, SlidersHorizontal, Sun, TextCursorInput, Tokens, Trash2, Undo2, X } from './icons.tsx';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Card, ChipSelect, Disclosure, Button, ButtonLink, IconButton, Loading, NavigationBar, NavigationRail, NavigationItem, Progress, SideSheet, Select, SelectOption, TextField } from '@token-catalog/forge-react';
 import { BulkEditDialog, selectionEditLabels } from './bulk-edit-dialog.tsx';
@@ -76,7 +76,7 @@ import { WorkspacePanes } from './pane-resize.tsx';
 import type { GridData } from './token-grid';
 import { RenderData, useRenderData } from './lib/render-data.ts';
 import { TokenGrid } from './token-grid';
-import { CommandBar } from './command-bar.tsx';
+import { CommandBar, CommandMenu } from './command-bar.tsx';
 import { KeyTips } from './key-tips.tsx';
 import { useWorkspaceRovingButtons } from './roving-buttons.ts';
 import type { KeyTipsHandle } from './key-tips.tsx';
@@ -2257,23 +2257,21 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
     {view === 'workspace' && <main id="workspace-management" tabIndex={-1} className="workspace-management" aria-label="Workspace management">
       <div className="workspace-management-content">
         <header className="workspace-management-header">
-          <div>
-            <h2>Project</h2>
-            <div className="flex items-center gap-space50">
-              <p className="copy-body tone-supporting">{projectLabel}</p>
-              {shared.view && <WorkspaceName shared={shared} disabled={menuDisabled} />}
-            </div>
+          <div className="project-title-group"><IconButton label="Back to projects" title="Back to projects" size="small" onClick={() => { void closeProject(); }}><ArrowLeft /></IconButton>
+            <h2>{projectLabel}</h2>{shared.view && <WorkspaceName shared={shared} disabled={menuDisabled} />}
           </div>
-          <Button variant="outlined" size="small" onClick={() => { void closeProject(); }}>Projects</Button>
         </header>
         <div className="card-group">
+          <div className="project-destinations">
           {loadingLinked ? null : <WorkspaceStatus shared={shared} disabled={menuDisabled} start={() => setSharedWanted(wanted => new Set(wanted).add(workspaceId))} />}
           <ProjectConnection name="Folder" label="Project folder"
             summary={folderTarget ? `${folderTarget.handle.name} · ${folderState === 'verified' ? 'Verified on disk' : 'Needs checking'}` : recoveredFolder ? `${folderLocation?.name ?? 'Saved folder'} · Access needed` : 'Not connected'}
             actions={window.showDirectoryPicker ? <>
-              {folderTarget && <><Button variant="outlined" size="small" disabled={menuDisabled} onClick={() => { void refreshFolder(); }}>Check for updates</Button><Button size="small" disabled={menuDisabled} onClick={saveCurrentProject}>Save</Button></>}
-              <Button variant="text" size="small" disabled={menuDisabled} onClick={() => { void chooseFolderDestination(recoveredFolder, recoveredFolder ? rememberedLocations.current.folder : undefined); }}>{recoveredFolder ? 'Reconnect' : folderTarget ? 'Change folder' : 'Connect folder'}</Button>
-              {(folderTarget || recoveredFolder) && <Button variant="text" size="small" disabled={menuDisabled} onClick={() => { void removeFolder(); }}>Disconnect</Button>}
+              {folderTarget && <><IconButton size="small" label="Check for updates" title="Check folder updates" disabled={menuDisabled} onClick={() => { void refreshFolder(); }}><RefreshCw /></IconButton><Button size="small" disabled={menuDisabled} onClick={saveCurrentProject}><Download />Save</Button></>}
+              {folderTarget || recoveredFolder ? <CommandMenu label="Folder actions" icon={<MoreHorizontal />} disabled={menuDisabled} sections={[
+                [{ label: recoveredFolder ? 'Reconnect folder' : 'Change folder', icon: <FolderOpen />, run: () => { void chooseFolderDestination(recoveredFolder, recoveredFolder ? rememberedLocations.current.folder : undefined); } }],
+                [{ label: 'Disconnect folder', icon: <X />, run: () => { void removeFolder(); } }],
+              ]} /> : <Button variant="outlined" size="small" disabled={menuDisabled} onClick={() => { void chooseFolderDestination(false); }}><FolderPlus />Connect folder</Button>}
             </> : <Button variant="text" size="small" disabled={menuDisabled} onClick={() => downloadProject(data)}>Download project</Button>}>
             <p className="copy-small tone-supporting">Reads and writes project files. Git metadata stays untouched; GitHub connects separately.</p>
             {!window.showDirectoryPicker && <p className="copy-small tone-supporting">This browser can open folder copies. Updating a folder directly requires a browser with writable folder access.</p>}
@@ -2284,6 +2282,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
               paths={destinationSources(data.files).map(file => file.path)} connection={saveTarget?.kind === 'pull-request' ? saveTarget.connection : undefined} check={checkRepository} publish={() => { void reviewForSave(); }}
               attach={connection => attachPrepared({ kind: 'pull-request', connection }, connection.workspace.files, connection.root)} />
             : <Card variant="outlined" as="section" headline="GitHub" headlineAs="h3" supporting="GitHub accounts are available in the hosted editor." />}
+          </div>
           {!loadingLinked && <section ref={sourceManagement}><SourceBrowser data={data} disabled={menuDisabled} open={file => setSourceLocation({ file, path: [] })} action={setSourceFileAction} /></section>}
         </div>
       </div>

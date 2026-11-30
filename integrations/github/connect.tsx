@@ -2,9 +2,9 @@ import { CommandMenu } from '../../editor/command-bar.tsx';
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider, useMutation, useQuery } from '@tanstack/react-query';
-import { GitPullRequest } from '../../editor/icons.tsx';
+import { FolderOpen, GitBranch, GitPullRequest, MoreHorizontal, RefreshCw } from '../../editor/icons.tsx';
 import { Notification } from '../../editor/components/ui/notification.tsx';
-import { Button, ButtonLink, Loading, Select, SelectOption, TextField } from '@token-catalog/forge-react';
+import { Button, ButtonLink, IconButton, Loading, Select, SelectOption, TextField } from '@token-catalog/forge-react';
 import { ProjectConnection } from '../../editor/project-connection.tsx';
 import { ActionDialog } from '@/components/ui/dialog';
 import type { WorkspaceConnection, WorkspaceConnectorProps } from '../../editor/lib/connector.ts';
@@ -135,7 +135,7 @@ export function OpenGitHub(props: WorkspaceConnectorProps) {
   return <GitHubConnector {...props} />;
 }
 
-function GitHubConnector({ disabled, connect, canReplace, attach, paths, connection, check, checking = false, publish, onOpen, presentation = 'menu' }: WorkspaceConnectorProps) {
+function GitHubConnector({ disabled, connect, canReplace, attach, paths, connection, check, checking = false, publish, onOpen, renderOpen, returnFocus, presentation = 'menu' }: WorkspaceConnectorProps) {
   const [open, setOpen] = useState(false);
   const [preferredRepository, setPreferredRepository] = useState('');
   const [root, setRoot] = useState('');
@@ -190,22 +190,22 @@ function GitHubConnector({ disabled, connect, canReplace, attach, paths, connect
 
   const unavailable = session?.state === 'forbidden' ? 'Your account does not have access to GitHub integration.' : undefined;
   return <>
-    {presentation === 'open' ? <Button variant="outlined" disabled={disabled} ref={setOpener} onClick={() => { resetConnection(); setDestination(false); onOpen?.(); setOpen(true); }}>Open GitHub repository</Button> : presentation === 'workspace' ? <ProjectConnection name="GitHub"
+    {presentation === 'open' ? renderOpen ? renderOpen(() => { resetConnection(); setDestination(false); onOpen?.(); setOpen(true); }, setOpener) : <Button variant="outlined" disabled={disabled} ref={setOpener} onClick={() => { resetConnection(); setDestination(false); onOpen?.(); setOpen(true); }}><GitBranch />Open GitHub repository</Button> : presentation === 'workspace' ? <ProjectConnection name="GitHub"
       summary={connection?.snapshot ? `${connection.snapshot.repository} · ${connection.root || 'Repository root'}` : isPending ? 'Checking account…' : connected ? 'Choose a repository for this project.' : sessionError ? errorMessage(sessionError) : 'Connect GitHub to publish this project.'}
       actions={<>
         {connection && <>
           {connection.pullRequest && <ButtonLink variant="text" size="small" href={connection.pullRequest} target="_blank" rel="noreferrer">View merge request</ButtonLink>}
-          <Button variant="outlined" size="small" loading={checking} disabled={disabled || checking} onClick={() => { void check?.(); }}>Check for updates</Button>
-          <Button size="small" disabled={disabled} onClick={publish}>{connection.branch ? 'Update merge request' : 'Publish changes'}</Button>
+          <IconButton size="xsmall" label="Check for updates" title="Check GitHub updates" loading={checking} disabled={disabled || checking} onClick={() => { void check?.(); }}><RefreshCw /></IconButton>
+          <Button size="xsmall" disabled={disabled} onClick={publish}><GitPullRequest />{connection.branch ? 'Update merge request' : 'Publish changes'}</Button>
         </>}
-        <Button variant="text" size="small" disabled={disabled || Boolean(unavailable)} ref={setOpener} onClick={() => { resetConnection(); setDestination(true); setEmpty(false); setOpen(true); }}>
-          {connection ? 'Change repository' : 'Connect repository'}
-        </Button>
+        {connection ? <CommandMenu label="Repository actions" icon={<MoreHorizontal />} disabled={disabled || Boolean(unavailable)} triggerRef={setOpener}
+          sections={[[{ label: 'Change repository', icon: <FolderOpen />, run: () => { resetConnection(); setDestination(true); setEmpty(false); setOpen(true); } }]]} /> :
+          <Button variant="outlined" size="small" disabled={disabled || Boolean(unavailable)} ref={setOpener} onClick={() => { resetConnection(); setDestination(true); setEmpty(false); setOpen(true); }}><GitBranch />Connect repository</Button>}
       </>}
     >{connection && <p className="copy-small tone-supporting">{connection.branch ? 'Merge request open' : connection.snapshot?.completedRequest === 'merged' ? 'Merge request merged. Connected to the default branch.' : connection.snapshot?.completedRequest === 'closed' ? 'Merge request closed. Draft retained for a new request.' : 'Connected to the default branch.'}</p>}</ProjectConnection> : <CommandMenu label="Manage integrations" triggerRef={setOpener} status={connected ? 'GitHub connected as @' + connected.login : ''}
       sections={[[{ label: 'Open GitHub repository…', icon: <GitPullRequest aria-hidden="true" />, title: unavailable,
         disabled: disabled || Boolean(unavailable), run: () => { resetConnection(); setDestination(false); setEmpty(false); setOpen(true); } }]]} />}
-    <ActionDialog open={open} busy={busy} opener={opener} onOpenChange={(next) => { if (!busy) setOpen(next); }}
+    <ActionDialog open={open} busy={busy} opener={returnFocus ?? opener} onOpenChange={(next) => { if (!busy) setOpen(next); }}
       title={destination ? 'Connect repository' : 'Open GitHub repository'} description={connected ? 'Connected as @' + connected.login :
         'Sign in to see the repositories available to you.'}>
       <form className="grid gap-space200" onSubmit={(event) => { event.preventDefault(); openRepository(); }}>
