@@ -362,7 +362,7 @@ body {
 
 
 /* The app owns pane layout; Forge owns fields, lists, menus and tabs. */
-.plugin-main[data-view="tokens"][data-has-source="true"] { padding: 0; gap: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); overflow: hidden; }
+.plugin-main[data-view="tokens"][data-has-source="true"] { padding: 0; gap: 0; display: grid; grid-template-rows: minmax(0, 1fr); overflow: hidden; }
 .plugin-token-tabs .md-tab-items { inline-size: 100%; }
 .plugin-token-panel { min-block-size: 0; min-inline-size: 0; overflow: hidden; }
 .plugin-token-panel[hidden] { display: none; }
@@ -425,3 +425,38 @@ body {
 .plugin-source-editor .preview-bar { position: relative; block-size: var(--md-sys-measurement-space300); border-radius: var(--md-sys-shape-corner-full); background: var(--md-sys-color-surface-container-high); }
 .plugin-source-editor .preview-marker-inset { position: absolute; inset-block: var(--md-sys-measurement-space50); aspect-ratio: 1; border-radius: var(--md-sys-shape-corner-full); background: var(--md-sys-color-primary); }
 .plugin-source-editor .token-definition-fields { padding-inline: var(--md-sys-measurement-space100); }
+
+.plugin-mapping-review-row { padding: var(--md-sys-measurement-space150); display: grid; gap: var(--md-sys-measurement-space100); }
+.plugin-mapping-review-row h3 { font: var(--md-sys-typescale-title-medium); overflow-wrap: anywhere; }
+.plugin-mapping-values { display: grid; gap: var(--md-sys-measurement-space100); }
+.plugin-mapping-values dd { margin: 0; display: grid; gap: var(--md-sys-measurement-space50); }
+.plugin-mapping-values code { overflow-wrap: anywhere; }
+
+.plugin-source-view.is-browsing { display: block; }
+.plugin-mapping-settings { min-block-size: 0; }
+.plugin-source-header .plugin-source-title h2 { margin: 0; }
+.reference-dialog[data-compact-navigation] .reference-dialog-body { min-block-size: 0; flex: 1; display: flex; flex-direction: column; }
+.reference-dialog[data-compact-navigation] .token-browser { min-block-size: 0; flex: 1; }
+.reference-dialog[data-compact-navigation] .md-dialog-content { min-block-size: 0; display: flex; flex-direction: column; }
+.reference-dialog[data-compact-navigation] { inline-size: min(100%, 35rem); max-block-size: calc(100dvh - var(--md-sys-measurement-space400)); }
+
+.reference-compact-browser { min-block-size: 0; block-size: min(58dvh, 30rem); display: flex; flex-direction: column; }
+.reference-compact-browser[hidden] { display: none; }
+
+.plugin-source-browser-pane { min-block-size: 0; block-size: 100%; }
+.plugin-source-browser-pane[hidden] { display: none; }
+
+.reference-compact-browser .token-browser-search { --md-comp-search-bar-container-color: var(--md-sys-color-surface-container-highest); }
+
+.plugin-main[data-view="workspace"]:has(.plugin-mapping-settings) { padding: 0; }
+.plugin-mapping-settings { flex: 1; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-block-size: 0; }
+.plugin-mapping-header { display: flex; align-items: center; gap: var(--md-sys-measurement-space100); padding: var(--md-sys-measurement-space150); }
+.plugin-mapping-header h2 { font: var(--md-sys-typescale-title-large); }
+.plugin-mapping-body { overflow: auto; min-block-size: 0; padding: var(--md-sys-measurement-space200); }
+.plugin-mapping-body .md-outlined-text-field { inline-size: 100%; }
+
+.reference-dialog[data-compact-navigation] .md-basic-actions { flex-wrap: wrap; }
+.reference-dialog[data-compact-navigation] .md-basic-actions > span { flex-basis: 100%; font: var(--md-sys-typescale-body-small); overflow-wrap: anywhere; }
+
+.reference-compact-browser { --token-browser-gutter: 0px; --token-browser-list-gutter: 0px; }
+.reference-dialog[data-compact-navigation] .reference-mode-action { margin-inline-end: auto; }

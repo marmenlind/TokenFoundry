@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import { FileCode, Link2, MoreHorizontal } from './icons.tsx';
 import { CommandMenu } from './command-bar.tsx';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Button, Disclosure, IconButton, TextField, Select, SelectOption } from '@token-catalog/forge-react';
+import { Button, IconButton, TextField, Select, SelectOption } from '@token-catalog/forge-react';
 import { Textarea } from '@/components/ui/textarea';
 import { errorMessage, parseJson } from '../lib/json.ts';
 import { colorHex } from '../lib/color.ts';
@@ -32,7 +32,6 @@ interface Props {
   inspectorActive?: boolean;
   footer?: HTMLDivElement | null | undefined;
   valueOnly?: boolean;
-  metadataDisclosure?: boolean;
   compactActions?: boolean;
   definition?: boolean;
   referenceFile?: string;
@@ -286,7 +285,7 @@ function TokenTypeField({ value, automatic, authored, onChange, disabled, select
   </div>;
 }
 
-export function TokenEditForm({ initialDraft, graph, onEdit, onDraftChange, inspectorActive, footer, valueOnly, metadataDisclosure, compactActions, definition, sourceChoices, referenceFile, commit, cancel, error, busy }: Props) {
+export function TokenEditForm({ initialDraft, graph, onEdit, onDraftChange, inspectorActive, footer, valueOnly, compactActions, definition, sourceChoices, referenceFile, commit, cancel, error, busy }: Props) {
   const [edit, setEdit] = useState<Draft | null>(() => inspectorActive ? initialDraft : null);
   const [valuesByType, setValuesByType] = useState(() => new Map<string, string>());
   const localDraft = inspectorActive === false ? null : edit;
@@ -312,12 +311,12 @@ export function TokenEditForm({ initialDraft, graph, onEdit, onDraftChange, insp
     column === 'type' && (draft.type || automatic) !== token?.type;
   const showName = inspector || draft.create || column === 'name';
   const showDescription = inspector || draft.create || column === 'description';
-  const changed = !inspector || localDraft !== null;
+  const changed = draft.create || draft.value !== displayInput(token?.type ?? initialDraft.type, initialDraft.original) || draft.type !== (token?.type ?? initialDraft.type) || draft.description !== initialDraft.originalDescription || draft.name !== initialDraft.name;
 
   const formId = useId();
   const actions = <div className="flex justify-end gap-space100">
-      <Button type="button" variant="text" disabled={busy || !changed && !valueOnly} onClick={() => { setEdit(null); cancel(); }}>{inspector && !valueOnly ? 'Reset' : 'Cancel'}</Button>
-      <Button type="submit" form={formId} disabled={busy || !changed}>{draft.create || valueOnly || definition ? 'Review changes' : 'Apply to workspace'}</Button>
+      {(!compactActions || changed) && <Button type="button" variant="text" disabled={busy} onClick={() => { setEdit(null); cancel(); }}>{inspector ? 'Reset' : 'Cancel'}</Button>}
+      <Button type="submit" form={formId} disabled={busy || !changed}>{compactActions ? 'Review' : draft.create || valueOnly || definition ? 'Review changes' : 'Apply to workspace'}</Button>
     </div>;
 
   const typeFields = showType && !valueOnly && <div className="grid min-w-0 gap-space50">
@@ -357,9 +356,9 @@ export function TokenEditForm({ initialDraft, graph, onEdit, onDraftChange, insp
         {files.map((file) => <SelectOption key={file} value={file}>{sourceChoices?.get(file) ?? file}</SelectOption>)}
       </Select>
     </div>}
-    {!metadataDisclosure && typeFields}
+    {typeFields}
     {showValue && <ValueField {...{ draft, graph, setDraft, busy, type, referenceFile, compactActions }} />}
-    {metadataDisclosure && !valueOnly ? <Disclosure label="Definition"><div className="token-definition-fields">{typeFields}{descriptionField}</div></Disclosure> : descriptionField}
+    {descriptionField}
     {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
     {footer ? createPortal(actions, footer) : actions}
   </form>;

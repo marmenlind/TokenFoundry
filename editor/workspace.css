@@ -899,7 +899,6 @@
 .project-connection .md-card-supporting { font: var(--md-sys-typescale-body-medium); overflow-wrap: anywhere; }
 .project-connection-detail { display: grid; gap: var(--md-sys-measurement-space75); }
 .project-connection .md-card-content { flex: 1; }
-.project-connection .md-card-actions { border-block-start: 1px solid var(--md-sys-color-outline-variant); margin-block-start: auto; }
-.project-connection-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: nowrap; gap: var(--md-sys-measurement-space50); inline-size: 100%; }
+.project-connection-actions { margin-block-start: var(--md-sys-measurement-space200); display: flex; align-items: center; justify-content: flex-end; flex-wrap: nowrap; gap: var(--md-sys-measurement-space50); inline-size: 100%; }
 .source-browser-header { display: flex; align-items: center; justify-content: space-between; gap: var(--md-sys-measurement-space100); }
 .source-browser-header h3 { display: flex; align-items: center; gap: var(--md-sys-measurement-space100); }

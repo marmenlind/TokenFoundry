@@ -8,6 +8,7 @@ import { nativeSourceCandidate, originalTarget, prepareSourceEdit, referencedTar
 import { displayInput } from '../editor/lib/token-input.ts';
 import type { Draft } from '../editor/lib/draft.ts';
 import type { SourceTarget } from '../figma/source-forms.ts';
+import { tokenPointer } from '../lib/token-path.ts';
 import { requireValue } from '../lib/json.ts';
 import { createWorkspace, pairDocument, receiveChanges, workspaceSource } from '../integrations/workspace/model.ts';
 import { identifySubmission } from '../integrations/figma/submission.ts';
@@ -92,4 +93,35 @@ await test('approximate previews retain canonical color spaces, rem units and fo
   assert.deepEqual(nativeSourceCandidate(bundle, 'font', 'Noto Serif'), ['Noto Serif', 'sans-serif']);
   assert.equal(previewWork.files[0]?.text, bundle.files[0]?.text);
   await assert.rejects(figmaBundle(previewWork, { rootFontSize: 0 }), /positive/u);
+});
+
+await test('inline Resolver definitions edit their physical context without changing other contexts or metadata', async () => {
+  const original = openWorkspace('Contexts', [{ path: 'theme.resolver.json', text: JSON.stringify({ version: '2025.10',
+    modifiers: { Appearance: { default: 'Light', contexts: {
+      Light: [{ base: { $type: 'number', count: { $value: 4, $extensions: { vendor: { keep: true } } } }, inherited: { $extends: '{base}' }, measure: { $type: 'dimension', $value: { value: 4, unit: 'px' } }, field: { $type: 'number', $ref: '#/modifiers/Appearance/contexts/Light/0/measure/$value/value' }, gap: { $type: 'number', $value: 8 } }],
+      Dark: [{ gap: { $type: 'number', $value: 16 } }]
+    } } }, resolutionOrder: [{ $ref: '#/modifiers/Appearance' }] }) }]);
+  const tokens = sourceTokens(original), light = requireValue(tokens.find(row => row.path === 'gap' && row.context === 'Appearance.Light'), 'Light gap');
+  const changed = prepareSourceEdit(original, light.target, { ...draft(light.target, '12'), description: '' }, 'edit').next;
+  const edited = sourceTokens(changed);
+  assert.equal(edited.find(row => row.path === 'gap' && row.context === 'Appearance.Light')?.token.value, 12);
+  assert.equal(edited.find(row => row.path === 'gap' && row.context === 'Appearance.Dark')?.token.value, 16);
+  const inherited = requireValue(tokens.find(row => row.path === 'inherited.count'), 'inherited count');
+  assert.deepEqual(originalTarget(original, inherited.target).parts, ['modifiers', 'Appearance', 'contexts', 'Light', '0', 'base', 'count']);
+  const overridden = prepareSourceEdit(original, inherited.target, { ...draft(inherited.target, '6'), description: '' }, 'override').next;
+  const override = requireValue(sourceTokens(overridden).find(row => row.path === 'inherited.count'), 'override');
+  const restored = prepareSourceEdit(overridden, override.target, draft(override.target, ''), 'restore').next;
+  assert.equal(sourceTokens(restored).find(row => row.path === 'inherited.count')?.token.value, 4);
+  const field = requireValue(tokens.find(row => row.path === 'field'), 'inline pointer');
+  const fieldTarget = referencedTarget(original, field.target);
+  const fieldEdit = prepareSourceEdit(original, fieldTarget, { ...draft(fieldTarget, '6'), description: '' }, 'edit').next;
+  assert.deepEqual(sourceTokens(fieldEdit).find(row => row.path === 'measure')?.token.value, { value: 6, unit: 'px' });
+  const linked = prepareSourceEdit(original, light.target, { ...draft(light.target, '{"$ref":"#/base/count/$value"}'), description: '' }, 'reference').next;
+  const pointerValue = sourceTokens(linked).find(row => row.path === 'gap' && row.context === 'Appearance.Light')?.token.value;
+  assert(pointerValue && typeof pointerValue === 'object' && !Array.isArray(pointerValue) && typeof pointerValue['$ref'] === 'string');
+  assert.deepEqual(tokenPointer(pointerValue['$ref'], 'theme.resolver.json').parts, ['modifiers', 'Appearance', 'contexts', 'Light', '0', 'base', 'count', '$value']);
+  const bundle = await figmaBundle(changed, { mappings: [{ id: 'light', resolver: 'theme.resolver.json', inputs: { Appearance: 'Light' }, collection: { name: 'Tokens' }, mode: { name: 'Light' } }] });
+  assert.equal(bundle.variables.find(row => row.path === 'light:gap')?.value, 12);
+  assert.deepEqual(sourceTokens(changed).find(row => row.path === 'base.count')?.token.authoredNode['$extensions'], { vendor: { keep: true } });
+  assert.throws(() => prepareSourceEdit(changed, light.target, draft(light.target, '14'), 'edit'), /changed/u);
 });

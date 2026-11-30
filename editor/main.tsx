@@ -107,7 +107,6 @@ import { SourceRenames } from '../lib/source-renames.ts';
 import type { SourceRenameChoice } from '../lib/source-renames.ts';
 import { SourceRenamesDialog } from './source-renames-dialog.tsx';
 import './workspace.css';
-import './components/ui/primitives.css';
 import '@token-catalog/forge-react/styles.css';
 import '../brand/color-theme.css';
 
@@ -2271,7 +2270,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
               {folderTarget || recoveredFolder ? <CommandMenu label="Folder actions" icon={<MoreHorizontal />} disabled={menuDisabled} sections={[
                 [{ label: recoveredFolder ? 'Reconnect folder' : 'Change folder', icon: <FolderOpen />, run: () => { void chooseFolderDestination(recoveredFolder, recoveredFolder ? rememberedLocations.current.folder : undefined); } }],
                 [{ label: 'Disconnect folder', icon: <X />, run: () => { void removeFolder(); } }],
-              ]} /> : <Button variant="outlined" size="small" disabled={menuDisabled} onClick={() => { void chooseFolderDestination(false); }}><FolderPlus />Connect folder</Button>}
+              ]} /> : <Button variant="outlined" size="small" disabled={menuDisabled} onClick={() => { void chooseFolderDestination(false); }}><FolderPlus />Connect</Button>}
             </> : <Button variant="text" size="small" disabled={menuDisabled} onClick={() => downloadProject(data)}>Download project</Button>}>
             <p className="copy-small tone-supporting">Reads and writes project files. Git metadata stays untouched; GitHub connects separately.</p>
             {!window.showDirectoryPicker && <p className="copy-small tone-supporting">This browser can open folder copies. Updating a folder directly requires a browser with writable folder access.</p>}

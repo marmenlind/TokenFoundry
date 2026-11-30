@@ -1,5 +1,12 @@
+import { isNativeCollections } from '../integrations/figma/native-mapping.ts';
+import type { NativeCollectionInfo } from '../integrations/figma/native-mapping.ts';
+import { MappingReviewView } from './components/mapping-review.tsx';
+import { isMappingReview } from '../integrations/figma/mapping-review.ts';
+import type { MappingReview } from '../integrations/figma/mapping-review.ts';
 import { FigmaIcon } from '../editor/service-icons.tsx';
-import { FileCode } from '../editor/icons.tsx';
+import { ChevronRight } from '../editor/icons.tsx';
+import { MappingSettings } from './components/mapping-settings.tsx';
+import { CompactTokenNavigation } from '../editor/reference-picker.tsx';
 import { sourceTokens } from './source-editing.ts';
 import { SourceTokensView } from './components/source-tokens-view.tsx';
 import { sourceWorkspace } from './source-editing.ts';
@@ -8,7 +15,7 @@ import { isSourceForms } from './source-forms.ts';
 import type { SourceForm } from './source-forms.ts';
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { AppBar, IconButton, Tabs, TabPanel, NavigationBar, NavigationItem, Progress } from '@token-catalog/forge-react';
+import { AppBar, IconButton, List, ListItemButton, NavigationBar, NavigationItem, Progress } from '@token-catalog/forge-react';
 import { Notification } from '../editor/components/ui/notification.tsx';
 import { DesktopCloud, GitCompareArrows, RefreshCw, Tokens } from '../editor/icons.tsx';
 import { isBundle, isFigmaValue, isTokenProposal, maximumBytes, sameLocalValue, sameSourceValue } from '../integrations/figma/contract.ts';
@@ -79,7 +86,8 @@ const openPublicEditor = () => {
 
 function App() {
   const syncOrder = useRef(new SyncOrder());
-  const [tokenView, setTokenView] = useState<'source' | 'figma'>('source');
+  const [mappingOpen, setMappingOpen] = useState(false);
+  const [openNative, setOpenNative] = useState<string>();
   const [sourceForms, setSourceForms] = useState<SourceForm[]>([]);
   const pendingSourceForm = useRef<SourceForm | undefined>(undefined);
   const [sourceFormsReady, setSourceFormsReady] = useState(false);
@@ -155,6 +163,8 @@ function App() {
   const [connectionText, setConnectionText] = useState('');
   const [connection, setConnection] = useState<ReturnType<typeof parseConnection>>();
   const connectionAttempt = useRef<{ target: ReturnType<typeof parseConnection>; workspace: PluginWorkspace | undefined; name: string; expires?: number } | undefined>(undefined);
+  const [nativeCollections, setNativeCollections] = useState<NativeCollectionInfo[]>([]);
+  const [mappingReview, setMappingReview] = useState<MappingReview>();
   const [variableReview, setVariableReview] = useState<VariableReconciliation>();
   const [savedConnection, setSavedConnection] = useState('');
   const [connectionProblem, setConnectionProblem] = useState('');
@@ -244,7 +254,7 @@ function App() {
     try {
       const native = nativeSnapshot.current;
       send({ type: 'proposal', serial, ...(workspace ? { id: workspace.id } : {}), ...(native.sourceBase ? { sourceProposal: pendingProposal(native), revision: native.bundle?.revision, nativeValues: [...native.local].map(([path, localValue]) => ({ path, value: localValue })) } : {}) });
-    } catch (error) { proposalIntent.current = undefined; setBusy(false); setMessage(error instanceof Error ? error.message : String(error)); }
+    } catch (error) { proposalIntent.current = undefined; setBusy(false); setAlertMessage(error instanceof Error ? error.message : String(error)); }
   }
 
   function persistForms(next: TokenForm[]) {
@@ -728,7 +738,9 @@ function App() {
     const data = event.data['pluginMessage'];
     if (data['client'] !== undefined && data['client'] !== uiClient) return;
 
-    if (data['type'] === 'source-forms' && isSourceForms(data['forms'])) {
+    if (data['type'] === 'native-collections' && isNativeCollections(data['collections'])) {
+      setNativeCollections(data['collections']);
+    } else if (data['type'] === 'source-forms' && isSourceForms(data['forms'])) {
       setSourceForms(data['forms']); setSourceFormsReady(true);
     } else if (data['type'] === 'source-forms-error' && typeof data['message'] === 'string') {
       setAlertMessage(data['message']);
@@ -880,7 +892,7 @@ function App() {
         !data['recovery']
       ) {
         resumeRequired.current = true;
-        if (!syncing.current && !pullReview && !variableReview && !sourceConnection && !sourceReviewNeeded) {
+        if (!syncing.current && !pullReview && !variableReview && !mappingReview && !sourceConnection && !sourceReviewNeeded) {
           void pullRemote(connection.url + '#' + connection.secret, true);
           return;
         }
@@ -896,7 +908,7 @@ function App() {
         Date.now() >= retry.current.after &&
         !document.hidden &&
         !serverReview &&
-        !pullReview && !variableReview &&
+        !pullReview && !variableReview && !mappingReview &&
         !recovery &&
         !sourceConnection &&
         !sourceReviewNeeded
@@ -909,17 +921,21 @@ function App() {
       if (!settleNative(data)) return;
       setVariableReview(data['review']); setView('changes'); setBusy(false); syncing.current = false;
       setMessage('Review existing Figma variables before connecting.');
+    } else if (data['type'] === 'mapping-review' && isMappingReview(data['review'])) {
+      if (!settleNative(data)) return;
+      setMappingReview(data['review']); setView('changes'); setBusy(false); syncing.current = false;
     } else if (data['type'] === 'source-edited' || data['type'] === 'pulled' && data['request'] === 'edit-source') {
       if (!settleNative(data)) return;
       const appliedForm = pendingSourceForm.current; pendingSourceForm.current = undefined;
       if (appliedForm) { const remaining = sourceForms.filter(form => !sameSourceValue(form, appliedForm)); setSourceForms(remaining); send({ type: 'save-source-forms', sourceForms: remaining }); }
+      setMappingReview(undefined);
       setBusy(false); setMessage('Source edits retained in this Figma file.'); send({ type: 'inspect' });
     } else if (data['type'] === 'pulled') {
       if (!settleNative(data)) return;
       const committed = commitConnection();
       const activeConnection = committed?.target ?? connection;
       const activeWorkspace = committed?.workspace ?? workspace;
-      setVariableReview(undefined);
+      setVariableReview(undefined); setMappingReview(undefined);
       if (!conflictApplication.current && [...conflictForms.current.values()].some(entry => forms.current.some(form => sameSourceValue(form, entry.form)))) setView('changes');
       setPullDrafts([]);
       setMessage(workspace ? 'Saved to cloud.' : 'Source snapshot applied.');
@@ -957,8 +973,8 @@ function App() {
       conflictApplication.current = undefined;
       setConflicts([]);
       setPullReview(undefined);
-      setVariableReview(undefined);
-      setMessage('Pull cancelled. No Figma values changed.');
+      setVariableReview(undefined); setMappingReview(undefined);
+      setMessage(recovery ? 'Review closed. Resume the interrupted update in Changes.' : 'Review cancelled.');
       setBusy(false);
       syncing.current = false;
     } else if (data['type'] === 'edited') {
@@ -1336,7 +1352,7 @@ function App() {
       });
   }
 
-  const hasAttention = Boolean(unitConflicts.length || recovery || nativeIssue || sourceReviewNeeded || serverReview || conflicts.length || variableReview);
+  const hasAttention = Boolean(unitConflicts.length || recovery || nativeIssue || sourceReviewNeeded || serverReview || conflicts.length || variableReview || mappingReview);
   const nativeAttention = unitConflicts.length ? 'Unit review' : recovery ? 'Recovery needed' : nativeIssue ? 'Needs attention' : '';
 
   const tokenCount = useMemo(() => bundle ? sourceTokens(openWorkspace(bundle.name, bundle.files)).length : 0, [bundle]);
@@ -1349,8 +1365,19 @@ function App() {
   const changesBadgeVariant = hasAttention ? 'small' as const : changed > 0 || formPaths.length > 0 ? 'labeled' as const : undefined;
   const changesBadgeText = changed > 0 ? changed : formPaths.length > 0 ? formPaths.length : undefined;
 
+  function configureMapping(options: FigmaBundle['nativeOptions']) {
+
+          const native = nativeSnapshot.current; if (!native.bundle) return;
+          setBusy(true);
+          void figmaBundle(sourceWorkspace(native.bundle, reviewNative.values), options).then(next => {
+            mutateNative({ type: 'edit-source', bundle: next, revision: native.bundle?.revision, ...(native.sourceBase ? { sourceRevision: native.sourceBase.revision } : {}), nativeValues: [...native.local].map(([path, localValue]) => ({ path, value: localValue })) });
+            return undefined;
+          }).catch((error: unknown) => { setBusy(false); setAlertMessage(error instanceof Error ? error.message : String(error)); });
+
+  }
+
   return <div className="plugin-shell" data-component-assets="">
-    <Notification message={connectionProblem || alertMessage || notice} onDismiss={() => setNotice('')} />
+    <Notification message={connectionProblem || alertMessage || notice} onDismiss={() => { setNotice(''); setAlertMessage(''); setConnectionProblem(''); }} />
 
     <AppBar
       className="plugin-appbar"
@@ -1359,7 +1386,7 @@ function App() {
       actions={<>
         <SyncStatus hasFigma={!!fileContext.id || !!bundle} hasSnapshot={!!bundle} connected={!!workspace && !!connection}
           offline={offline} busy={busy} changed={changed} forms={formPaths.length}
-          nativeAttention={nativeAttention} sourceAttention={!!(sourceReviewNeeded || sourceConnection || serverReview || conflicts.length || variableReview)} />
+          nativeAttention={nativeAttention} sourceAttention={!!(sourceReviewNeeded || sourceConnection || serverReview || conflicts.length || variableReview || mappingReview)} />
         <IconButton size="small" label="Refresh Figma" title="Refresh Figma" loading={refreshing} disabled={busy} onClick={() => { setRefreshing(true); send({ type: 'inspect' }); }}>
           <RefreshCw aria-hidden="true" />
         </IconButton>
@@ -1376,17 +1403,7 @@ function App() {
     <main className="plugin-main" data-view={view} data-has-source={!!bundle}>
       <output className="sr-only" aria-live="polite">{message}</output>
 
-      {view === 'tokens' && bundle && <Tabs label="Token views" value={tokenView} onValueChange={next => setTokenView(next === 'figma' ? 'figma' : 'source')} className="plugin-token-tabs"
-        items={[{ value: 'source', label: 'Source tokens', panel: 'plugin-source-panel', icon: <FileCode /> }, { value: 'figma', label: 'Figma variables', panel: 'plugin-figma-panel', icon: <FigmaIcon /> }]} />}
-      {view === 'tokens' && bundle && <TabPanel id="plugin-source-panel" selected={tokenView === 'source'} className="plugin-token-panel"><SourceTokensView key={bundle.revision} bundle={bundle} local={reviewNative.values} forms={sourceForms}
-        configure={options => {
-          const native = nativeSnapshot.current; if (!native.bundle) return;
-          setBusy(true);
-          void figmaBundle(sourceWorkspace(native.bundle, reviewNative.values), options).then(next => {
-            mutateNative({ type: 'edit-source', bundle: next, revision: native.bundle?.revision, ...(native.sourceBase ? { sourceRevision: native.sourceBase.revision } : {}), nativeValues: [...native.local].map(([path, localValue]) => ({ path, value: localValue })) });
-            return undefined;
-          }).catch((error: unknown) => { setBusy(false); setMessage(error instanceof Error ? error.message : String(error)); });
-        }} ready={sourceFormsReady} busy={busy || recovery} readOnly={workspace?.role === 'concept' || savedConcept}
+      {view === 'tokens' && bundle && <SourceTokensView bundle={bundle} local={reviewNative.values} forms={sourceForms} openNative={openNative} ready={sourceFormsReady} busy={busy || recovery} readOnly={workspace?.role === 'concept' || savedConcept}
         saveForms={next => { setSourceForms(next); send({ type: 'save-source-forms', sourceForms: next }); }}
         apply={(review, form) => {
           pendingSourceForm.current = form;
@@ -1395,9 +1412,9 @@ function App() {
             mutateNative({ type: 'edit-source', bundle: next, revision: native.bundle?.revision, ...(native.sourceBase ? { sourceRevision: native.sourceBase.revision } : {}),
               nativeValues: [...native.local].map(([path, localValue]) => ({ path, value: localValue })) });
             return undefined;
-          }).catch((error: unknown) => { setBusy(false); setMessage(error instanceof Error ? error.message : String(error)); });
-        }} /></TabPanel>}
-      {view === 'tokens' && (<TabPanel id="plugin-figma-panel" selected={!bundle || tokenView === 'figma'} className="plugin-token-panel plugin-native-panel">
+          }).catch((error: unknown) => { setBusy(false); setAlertMessage(error instanceof Error ? error.message : String(error)); });
+        }} />}
+      {view === 'tokens' && !bundle && (<section className="plugin-token-panel">
         <TokensView
           bundle={bundle}
           local={local}
@@ -1446,16 +1463,17 @@ function App() {
           onGoToConnect={() => setView('workspace')}
           onLoadExample={loadExampleSnapshot}
           onOpenSnapshot={() => upload.current?.click()}
-        /></TabPanel>
+        /></section>
       )}
 
-      {view === 'changes' && variableReview && <section className="plugin-section">
+      {view === 'changes' && mappingReview && <MappingReviewView key={mappingReview.id} review={mappingReview} busy={busy} apply={mappingChoices => mutateNative({ type: 'apply-mappings', id: mappingReview.id, mappingChoices })} cancel={() => { void cancelSourceConnection(); }} refresh={() => mutateNative({ type: 'refresh-mappings' })} />}
+      {view === 'changes' && !mappingReview && variableReview && <section className="plugin-section">
         <VariableReconciliationView key={variableReview.id} review={variableReview} busy={busy}
           apply={adoptions => { setBusy(true, 'apply-reconciliation'); mutateNative({ type: 'apply-reconciliation', id: variableReview.id, adoptions }); }}
           cancel={() => { void cancelSourceConnection(); }}
           refresh={() => { setBusy(true, 'refresh-reconciliation'); mutateNative({ type: 'refresh-reconciliation', id: variableReview.id }); }} />
       </section>}
-      {view === 'changes' && !variableReview && (
+      {view === 'changes' && !mappingReview && !variableReview && (
         <ChangesView
           bundle={bundle}
           workspace={workspace}
@@ -1595,13 +1613,15 @@ function App() {
             const row = bundle?.variables.find(candidate => candidate.path === path);
             if (!row) return;
             setView('tokens');
-            choose(row);
+            setOpenNative(path);
           }}
           onRevertToken={revertTokenByPath}
         />
       )}
 
-      {view === 'workspace' && (
+      {view === 'workspace' && bundle && !mappingOpen && <List data-variant="segmented"><li><ListItemButton leading={<FigmaIcon />} trailing={<ChevronRight />} supporting="Collections, modes and preview units" onClick={() => setMappingOpen(true)}>Figma variables</ListItemButton></li></List>}
+      {view === 'workspace' && mappingOpen && bundle && <MappingSettings key={JSON.stringify(bundle.nativeOptions)} close={() => setMappingOpen(false)} initial={bundle.nativeOptions} work={sourceWorkspace(bundle, reviewNative.values)} collections={nativeCollections} busy={busy || recovery} review={options => { setMappingOpen(false); configureMapping(options); }} />}
+      {view === 'workspace' && !mappingOpen && (
         <ConnectionView
           fileContext={fileContext}
           workspace={workspace}
@@ -1718,7 +1738,7 @@ function App() {
         label="Tokens"
         icon={<Tokens />}
         aria-current={view === 'tokens' ? 'page' : undefined}
-        onClick={() => setView('tokens')}
+        onClick={() => { setOpenNative(undefined); setView('tokens'); }}
       />
       <NavigationItem
         label="Changes"
@@ -1741,4 +1761,4 @@ function App() {
 
 const root = document.getElementById('root');
 if (!root) throw new Error('The plugin UI root is missing.');
-createRoot(root).render(<App />);
+createRoot(root).render(<CompactTokenNavigation value><App /></CompactTokenNavigation>);

@@ -138,7 +138,7 @@ export function WorkspaceStatus({ shared, start, disabled }: {
   return <ProjectConnection name="Cloud" label="Cloud storage" summary={summary} actions={
     shared.view ? <IconButton size="small" label="Check for updates" title="Check cloud updates" loading={checking} disabled={disabled || !shared.hosted || shared.phase === 'saving'} onClick={() => {
       setChecking(true); void shared.sync().finally(() => setChecking(false));
-    }}><RefreshCw /></IconButton> : <Button size="small" variant="outlined" loading={shared.phase === 'saving'} disabled={disabled || !shared.hosted || shared.phase === 'saving'} onClick={start}><DesktopCloud />Enable cloud sync</Button>
+    }}><RefreshCw /></IconButton> : <Button size="small" variant="outlined" loading={shared.phase === 'saving'} disabled={disabled || !shared.hosted || shared.phase === 'saving'} onClick={start}><DesktopCloud />Enable</Button>
   }>
     {shared.view?.repository ? <p className="copy-small tone-supporting">Shared with writers to {shared.view.repository.repository} on GitHub. Figma devices are authorized separately.</p> :
       shared.view?.access?.kind === 'account' ? <p className="copy-small tone-supporting">Private to your account and authorized Figma devices. No automatic expiry.</p> :

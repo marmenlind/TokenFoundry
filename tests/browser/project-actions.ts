@@ -19,5 +19,5 @@ export async function tokensPage(page: Page) {
 }
 export async function folderAction(page: Page, action: 'Connect folder' | 'Reconnect' | 'Check for updates' | 'Save') {
   await projectPage(page);
-  await page.getByRole('region', { name: 'Project folder', exact: true }).getByRole('button', { name: action, exact: true }).click();
+  await page.getByRole('region', { name: 'Project folder', exact: true }).getByRole('button', { name: action === 'Connect folder' ? 'Connect' : action, exact: true }).click();
 }

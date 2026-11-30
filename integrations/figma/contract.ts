@@ -1,3 +1,5 @@
+import { isNativeOptions, isNativeTarget } from './native-mapping.ts';
+import type { NativeOptions, NativeTarget } from './native-mapping.ts';
 import { isJsonValue, isRecord, isUnknownArray } from '../../lib/json.ts';
 import type { JsonValue } from '../../lib/json.ts';
 import { isFigmaEasing, isCubicEasing } from './easing.ts';
@@ -16,10 +18,12 @@ export interface VariableRow {
   type: 'COLOR' | 'FLOAT' | 'STRING' | 'BOOLEAN' | 'TIMING' | 'EASING';
   sourceType: string;
   before: JsonValue;
+  resolvedSource?: JsonValue;
   value: FigmaValue;
   alias?: string;
   unit?: string;
   editable: boolean;
+  target?: NativeTarget;
   projection?: 'exact' | 'approximate';
   projectionReason?: string;
   scale?: number;
@@ -28,7 +32,7 @@ export interface FigmaBundle {
   format: 'token-foundry/figma';
   version: 1;
   name: string;
-  nativeOptions?: { rootFontSize?: number };
+  nativeOptions?: NativeOptions;
   revision: string;
   files: SourceFile[];
   variables: VariableRow[];
@@ -83,7 +87,8 @@ export function isVariableRow(value: unknown): value is VariableRow {
     typeof value['type'] === 'string' && ['COLOR', 'FLOAT', 'STRING', 'BOOLEAN', 'TIMING', 'EASING'].includes(value['type']) && isFigmaValue(value['value']) &&
     (value['type'] !== 'TIMING' || typeof value['value'] === 'number' && value['value'] >= 0 && value['sourceType'] === 'duration' && ['ms', 's'].includes(String(value['unit']))) &&
     (value['type'] !== 'EASING' || value['sourceType'] === 'cubicBezier' && isCubicEasing(value['value'])) &&
-    isJsonValue(value['before']) && typeof value['editable'] === 'boolean' &&
+    isJsonValue(value['before']) && (value['resolvedSource'] === undefined || isJsonValue(value['resolvedSource'])) && typeof value['editable'] === 'boolean' &&
+    (value['target'] === undefined || isNativeTarget(value['target'])) &&
     (value['projection'] === undefined || value['projection'] === 'exact' || value['projection'] === 'approximate') &&
     (value['projectionReason'] === undefined || typeof value['projectionReason'] === 'string') &&
     (value['scale'] === undefined || typeof value['scale'] === 'number' && Number.isFinite(value['scale']) && value['scale'] > 0) &&
@@ -92,7 +97,7 @@ export function isVariableRow(value: unknown): value is VariableRow {
 export function isBundle(value: unknown): value is FigmaBundle {
   return isRecord(value) && typeof value['name'] === 'string' && sourceFiles(value['files']) && value['format'] === 'token-foundry/figma' && value['version'] === 1 &&
     typeof value['revision'] === 'string' && /^[a-f0-9]{64}$/u.test(value['revision']) &&
-    (value['nativeOptions'] === undefined || isRecord(value['nativeOptions']) && (value['nativeOptions']['rootFontSize'] === undefined || typeof value['nativeOptions']['rootFontSize'] === 'number' && Number.isFinite(value['nativeOptions']['rootFontSize']) && value['nativeOptions']['rootFontSize'] > 0)) &&
+    (value['nativeOptions'] === undefined || isNativeOptions(value['nativeOptions'])) &&
     isUnknownArray(value['variables']) && value['variables'].every(isVariableRow) &&
     isUnknownArray(value['unsupported']) && value['unsupported'].every(row => isRecord(row) && typeof row['path'] === 'string' && typeof row['reason'] === 'string');
 }

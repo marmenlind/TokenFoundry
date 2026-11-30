@@ -131,8 +131,8 @@ export function ProjectsHome({ busy, initialAction, create, openRecord, openCopy
     <header className="projects-header">
       <div><p className="copy-small tone-supporting">TokenFoundry</p><h1 ref={heading} tabIndex={-1}>Projects</h1></div>
       <div className="flex flex-wrap gap-space100">
-        <Button ref={setOpenTrigger} variant="outlined" disabled={busy || working} onClick={() => setOpening(true)}><FolderOpen aria-hidden="true" />Open</Button>
-        <Button disabled={busy || working} onClick={() => { setName(''); setExample(false); setCreating(true); }}><Plus aria-hidden="true" />Create project</Button>
+        <Button ref={setOpenTrigger} variant="outlined" disabled={busy || working} onClick={() => setOpening(true)}><FileInput aria-hidden="true" />Open</Button>
+        <Button disabled={busy || working} onClick={() => { setName(''); setExample(false); setCreating(true); }}><Plus aria-hidden="true" />Create</Button>
       </div>
     </header>
     {pairing && <p className="copy-body">Choose a project for {pairing.name} in Figma.</p>}

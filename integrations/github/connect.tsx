@@ -194,13 +194,13 @@ function GitHubConnector({ disabled, connect, canReplace, attach, paths, connect
       summary={connection?.snapshot ? `${connection.snapshot.repository} · ${connection.root || 'Repository root'}` : isPending ? 'Checking account…' : connected ? 'Choose a repository for this project.' : sessionError ? errorMessage(sessionError) : 'Connect GitHub to publish this project.'}
       actions={<>
         {connection && <>
-          {connection.pullRequest && <ButtonLink variant="text" size="small" href={connection.pullRequest} target="_blank" rel="noreferrer">View merge request</ButtonLink>}
+          {connection.pullRequest && <ButtonLink variant="text" size="small" href={connection.pullRequest} target="_blank" rel="noreferrer">View</ButtonLink>}
           <IconButton size="xsmall" label="Check for updates" title="Check GitHub updates" loading={checking} disabled={disabled || checking} onClick={() => { void check?.(); }}><RefreshCw /></IconButton>
-          <Button size="xsmall" disabled={disabled} onClick={publish}><GitPullRequest />{connection.branch ? 'Update merge request' : 'Publish changes'}</Button>
+          <Button size="xsmall" disabled={disabled} onClick={publish}><GitPullRequest />{connection.branch ? 'Update' : 'Publish'}</Button>
         </>}
         {connection ? <CommandMenu label="Repository actions" icon={<MoreHorizontal />} disabled={disabled || Boolean(unavailable)} triggerRef={setOpener}
           sections={[[{ label: 'Change repository', icon: <FolderOpen />, run: () => { resetConnection(); setDestination(true); setEmpty(false); setOpen(true); } }]]} /> :
-          <Button variant="outlined" size="small" disabled={disabled || Boolean(unavailable)} ref={setOpener} onClick={() => { resetConnection(); setDestination(true); setEmpty(false); setOpen(true); }}><GitBranch />Connect repository</Button>}
+          <Button variant="outlined" size="small" disabled={disabled || Boolean(unavailable)} ref={setOpener} onClick={() => { resetConnection(); setDestination(true); setEmpty(false); setOpen(true); }}><GitBranch />Connect</Button>}
       </>}
     >{connection && <p className="copy-small tone-supporting">{connection.branch ? 'Merge request open' : connection.snapshot?.completedRequest === 'merged' ? 'Merge request merged. Connected to the default branch.' : connection.snapshot?.completedRequest === 'closed' ? 'Merge request closed. Draft retained for a new request.' : 'Connected to the default branch.'}</p>}</ProjectConnection> : <CommandMenu label="Manage integrations" triggerRef={setOpener} status={connected ? 'GitHub connected as @' + connected.login : ''}
       sections={[[{ label: 'Open GitHub repository…', icon: <GitPullRequest aria-hidden="true" />, title: unavailable,

@@ -459,7 +459,7 @@ function sourceLocation(tree: JsonValue, parts: readonly string[]): (string | nu
 }
 
 export function reviewResolverValue(workspace: Workspace, file: string, parts: readonly string[],
-  value: JsonValue, insert = false): Review {
+  value: JsonValue | undefined, insert = false): Review {
   const source = requireValue(workspace.files.find(entry => entry.path === file), 'source file');
   const location = sourceLocation(source.tree, parts);
   const text = applyEdits(source.text, modify(source.text, location, value, {

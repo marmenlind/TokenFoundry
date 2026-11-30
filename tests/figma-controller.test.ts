@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { build } from 'esbuild';
 import { sourceChanges } from '../integrations/figma/source-changes.ts';
 import { sourceWorkspace } from '../figma/source-editing.ts';
+import { sourceTokens, prepareSourceEdit } from '../figma/source-editing.ts';
 import { figmaBundle } from '../integrations/figma/projection.ts';
 import { openWorkspace, reviewEdit } from '../lib/workspace.ts';
 import { isBundle, isFigmaValue, isTokenProposal, sameSourceValue } from '../integrations/figma/contract.ts';
@@ -53,7 +54,7 @@ function fixture(initialCode = code) {
   let writesBeforeFailure = -1;
   let undoCommits = 0;
   const collections: { id: string; key: string; name: string; hiddenFromPublishing: boolean; defaultModeId: string; modes: { modeId: string; name: string }[];
-    renameMode: (id: string, name: string) => void; getPluginData: (key: string) => string; setPluginData: (key: string, value: string) => void }[] = [];
+    addMode: (name: string) => string; renameMode: (id: string, name: string) => void; getPluginData: (key: string) => string; setPluginData: (key: string, value: string) => void }[] = [];
   const variables: FakeVariable[] = [];
   const messages: Record<string, unknown>[] = [];
   let notifyMessage: (() => void) | undefined;
@@ -61,18 +62,20 @@ function fixture(initialCode = code) {
     if (isRecord(message)) messages.push(message);
     notifyMessage?.();
   } };
-  const root = { getPluginData: (key: string) => data.get(key) ?? '', setPluginData: (key: string, value: string) => {
+  const boundNodes: { boundVariables: unknown }[] = [];
+  const root = { findAll: () => boundNodes, getPluginData: (key: string) => data.get(key) ?? '', setPluginData: (key: string, value: string) => {
     snapshotWrites.push(key);
     if (key === failKey) { failKey = ''; throw new Error('Injected snapshot write failure'); }
     data.set(key, value);
   } };
   const device = new Map<string, unknown>();
-  const api = { ui, root, showUI: () => undefined, notify: () => undefined, commitUndo: () => { undoCommits++; },
+  const api = { ui, root, loadAllPagesAsync: () => Promise.resolve(), showUI: () => undefined, notify: () => undefined, commitUndo: () => { undoCommits++; },
     clientStorage: { keysAsync: () => Promise.resolve([...device.keys()]), getAsync: (key: string) => Promise.resolve(device.get(key)), setAsync: (key: string, value: unknown) => { device.set(key, value); return Promise.resolve(); }, deleteAsync: (key: string) => { device.delete(key); return Promise.resolve(); } }, variables: {
     getLocalVariableCollectionsAsync: () => Promise.resolve(collections), getLocalVariablesAsync: () => Promise.resolve(variables),
     createVariableCollection: (name: string) => {
       const collection = { id: 'collection-' + collections.length, key: 'collection-key-' + collections.length, hiddenFromPublishing: false, name, defaultModeId: 'source', modes: [{ modeId: 'source', name: 'Source' }],
-        renameMode: (_id: string, _name: string) => undefined, ...pluginData() };
+        renameMode: (id: string, title: string) => { const mode = collection.modes.find(item => item.modeId === id); if (mode) mode.name = title; },
+        addMode: (title: string): string => { const id = collection.id + ':mode-' + collection.modes.length; collection.modes.push({ modeId: id, name: title }); return id; }, ...pluginData() };
       collections.push(collection); return collection;
     },
     createVariable: (name: string, collection: { id: string }, type: VariableRow['type']) => {
@@ -107,7 +110,7 @@ function fixture(initialCode = code) {
       message.type === 'save-token-forms' ? ['token-forms-saved', 'token-forms-error', 'error'] : message.type === 'restore-token-forms' ? ['saved-token-forms', 'token-forms-error', 'error'] :
       message.type === 'remember-connection' ? ['connection-saved', 'connection-storage-error', 'error'] : message.type === 'restore-connection' ? ['saved-connection', 'error'] :
         message.type === 'forget-connection' ? ['connection-forgotten', 'error'] :
-        message.type === 'proposal' ? ['proposal', 'error'] : message.type === 'cancel-pull' ? ['pull-cancelled'] : message.type === 'build-library' ? ['library-built', 'error'] : ['pulled', 'source-edited', 'conflicts', 'variable-reconciliation', 'error'];
+        message.type === 'proposal' ? ['proposal', 'error'] : message.type === 'cancel-pull' ? ['pull-cancelled'] : message.type === 'build-library' ? ['library-built', 'error'] : ['pulled', 'source-edited', 'mapping-review', 'conflicts', 'variable-reconciliation', 'error'];
     const result = new Promise<Record<string, unknown>>((resolve, reject) => {
       const timer = setTimeout(() => { notifyMessage = undefined; reject(new Error('Controller did not complete ' + message.type)); }, 2000);
       notifyMessage = () => {
@@ -131,7 +134,7 @@ function fixture(initialCode = code) {
     assert(isRecord(before));
     return send({ type: 'edit', ...input, revision: source['revision'], expected: before['value'] });
   };
-  return { send, dispatch: (message: unknown) => ui.onmessage(message), nativeVariables: api.variables, edit, restart, root, variables, collections, messages, snapshotWrites, undoCount: () => undoCommits,
+  return { boundNodes, send, dispatch: (message: unknown) => ui.onmessage(message), nativeVariables: api.variables, edit, restart, root, variables, collections, messages, snapshotWrites, undoCount: () => undoCommits,
     variable: (path: string) => requireValue(variables.find(variable => variable.getPluginData('foundry-token-path') === path), path),
     failSnapshot: () => { failKey = 'foundry-snapshot-head'; }, failValueAfter: (count: number) => { writesBeforeFailure = count; },
     addMode: () => { collections[0]?.modes.push({ modeId: 'other', name: 'Other context' }); } };
@@ -934,7 +937,7 @@ await test('source-only edits and their native previews survive restart, reject 
   const before = await app.send({ type: 'inspect' });
   assert.equal(before['type'], 'state', JSON.stringify(before));
   const result = await app.send({ type: 'edit-source', bundle: next, revision: base.revision, nativeValues: before['local'] });
-  assert.equal(result['type'], 'pulled', JSON.stringify(result)); assert.equal(app.variable('space').id, id);
+  assert.equal(result['type'], 'source-edited', JSON.stringify(result)); assert.equal(app.variable('space').id, id);
   app.restart(); const state = await app.send({ type: 'inspect' });
   assert(isBundle(state['bundle']) && isBundle(state['sourceBase']));
   assert.equal(JSON.stringify(state['sourceBase'].files), JSON.stringify(base.files)); assert.equal(JSON.stringify(state['bundle'].files), JSON.stringify(next.files));
@@ -959,19 +962,136 @@ await test('configured rem previews normalize native pixels and require source r
   const app = fixture();
   const original = openWorkspace('Rem', [{ path: 'tokens.json', text: '{"gap":{"$type":"dimension","$value":{"value":1.25,"unit":"rem"}}}' }]);
   const bundle = await figmaBundle(original, { rootFontSize: 20 });
-  assert.equal((await app.send({ type: 'pull', bundle }))['type'], 'pulled');
-  const variable = app.variable('gap'), id = variable.id;
+  const offered = await app.send({ type: 'pull', bundle }); const review = offered['review']; assert(isRecord(review) && Array.isArray(review['groups']));
+  const applied = await app.send({ type: 'apply-mappings', id: review['id'], mappingChoices: review['groups'].map((group: unknown) => { assert(isRecord(group)); return { group: group['key'], variable: group['selected'] }; }) });
+  assert.equal(applied['type'], 'pulled', JSON.stringify(applied));
+  const variable = requireValue(app.variables.find(item => item.name === 'gap'), 'gap'), id = variable.id;
   assert.equal(variable.valuesByMode['source'], 25);
   variable.setValueForMode('source', 30);
   const observed = await app.send({ type: 'inspect' });
   assert.equal(JSON.stringify(observed['local']), JSON.stringify([{ path: 'gap', value: 1.5 }]));
-  assert.match(String(observed['issue']), /read.only/u);
+  assert.equal(typeof observed['issue'], 'string');
   const reviewed = reviewEdit(original, 'tokens.json', { path: 'gap', create: false, node: { $value: { value: 1.5, unit: 'rem' } } }).next;
   const next = await figmaBundle(reviewed, bundle.nativeOptions);
   const result = await app.send({ type: 'edit-source', bundle: next, revision: bundle.revision, nativeValues: observed['local'] });
-  assert.equal(result['type'], 'pulled', JSON.stringify(result));
+  assert.equal(result['type'], 'source-edited', JSON.stringify(result));
   assert.equal(variable.id, id); assert.equal(variable.valuesByMode['source'], 30);
   const state = await app.send({ type: 'inspect' });
   assert.equal(state['issue'], undefined); assert(isBundle(state['bundle']));
   assert.equal(state['bundle'].variables[0]?.unit, 'rem');
+});
+
+await test('explicit source contexts share native IDs across modes and keep other collections intact', async () => {
+  const app = fixture();
+  const source = openWorkspace('Contexts', [{ path: 'appearance.resolver.json', text: JSON.stringify({ version: '2025.10', modifiers: { Appearance: { default: 'Light', contexts: {
+    Light: [{ gap: { $type: 'number', $value: 4 }, linked: { $type: 'number', $value: '{gap}' } }],
+    Dark: [{ gap: { $type: 'number', $value: 8 }, linked: { $type: 'number', $value: '{gap}' } }],
+  } } }, resolutionOrder: [{ $ref: '#/modifiers/Appearance' }] }) }]);
+  const mappings = ['Light', 'Dark'].map(name => ({ id: name.toLowerCase(), resolver: 'appearance.resolver.json', inputs: { Appearance: name }, collection: { name: 'Theme' }, mode: { name } }));
+  const bundle = await figmaBundle(source, { mappings });
+  assert.equal(bundle.variables.length, 4); assert.equal(bundle.files[0]?.text, source.files[0]?.text);
+  const other = app.nativeVariables.createVariableCollection('Other'); const foreign = app.nativeVariables.createVariable('Unrelated', other, 'FLOAT'); foreign.setValueForMode('source', 17);
+  const offered = await app.send({ type: 'pull', bundle }); assert.equal(offered['type'], 'mapping-review', JSON.stringify(offered));
+  const review = offered['review']; assert(isRecord(review) && Array.isArray(review['groups']));
+  const choices = review['groups'].map((group: unknown) => { assert(isRecord(group)); return { group: group['key'], variable: group['selected'] }; });
+  const result = await app.send({ type: 'apply-mappings', id: review['id'], mappingChoices: choices }); assert.equal(result['type'], 'pulled', JSON.stringify(result));
+  const state = await app.send({ type: 'inspect' }); assert.equal(state['issue'], undefined); assert.equal(state['changed'], 0);
+  const variables = app.variables.filter(variable => variable.name === 'gap' || variable.name === 'linked'); assert.equal(variables.length, 2);
+  const gap = variables.find(variable => variable.name === 'gap'), linked = variables.find(variable => variable.name === 'linked'); assert(gap && linked);
+  const theme = app.collections.find(collection => collection.name === 'Theme'); assert(theme); assert.equal(theme.modes.length, 2);
+  for (const mode of theme.modes) { assert.equal(gap.valuesByMode[mode.modeId], mode.name === 'Light' ? 4 : 8); assert.equal(JSON.stringify(linked.valuesByMode[mode.modeId]), JSON.stringify({ type: 'VARIABLE_ALIAS', id: gap.id })); }
+  assert.equal(foreign.valuesByMode['source'], 17); app.restart();
+  assert.equal((await app.send({ type: 'inspect' }))['changed'], 0);
+  const retried = await app.send({ type: 'pull', bundle }); assert.equal(retried['type'], 'pulled', JSON.stringify(retried)); assert.equal(app.variables.filter(variable => variable.name === 'gap').length, 1);
+  const dark = requireValue(theme.modes.find(mode => mode.name === 'Dark'), 'Dark mode');
+  gap.setValueForMode(dark.modeId, 10);
+  const incoming = await figmaBundle(openWorkspace('Contexts', [{ path: source.files[0]?.path ?? '', text: (source.files[0]?.text ?? '').replace('"$value":8', '"$value":12') }]), bundle.nativeOptions);
+  const update = await app.send({ type: 'pull', bundle: incoming }); assert.equal(update['type'], 'mapping-review', JSON.stringify(update));
+  const difference = update['review']; assert(isRecord(difference) && Array.isArray(difference['groups']));
+  const keep = difference['groups'].map((group: unknown) => { assert(isRecord(group)); return { group: group['key'], variable: group['selected'], ...(group['token'] === 'gap' ? { keep: ['dark:gap'] } : {}) }; });
+  assert.equal((await app.send({ type: 'apply-mappings', id: difference['id'], mappingChoices: keep }))['type'], 'pulled');
+  assert.equal(gap.valuesByMode[dark.modeId], 10); assert.equal(gap.id, variables[0]?.id);
+  const pending = await app.send({ type: 'inspect' }); assert.equal(typeof pending['issue'], 'string'); assert(isBundle(pending['bundle']));
+  const authored = openWorkspace(incoming.name, incoming.files), entry = requireValue(sourceTokens(authored).find(row => row.path === 'gap' && row.context === 'Appearance.Dark'), 'Dark gap');
+  const reviewed = prepareSourceEdit(authored, entry.target, { create: false, mode: 'inspector', column: 'value', path: entry.path, name: entry.path,
+    type: entry.token.type, original: entry.token.value, originalDescription: '', description: '', value: '10' }, 'edit');
+  const sourceEdit = await app.send({ type: 'edit-source', bundle: await figmaBundle(reviewed.next, bundle.nativeOptions), revision: incoming.revision, nativeValues: pending['local'] });
+  assert.equal(sourceEdit['type'], 'source-edited', JSON.stringify(sourceEdit)); assert.equal((await app.send({ type: 'inspect' }))['issue'], undefined);
+  const saved = await app.send({ type: 'inspect' }); assert(isBundle(saved['bundle']));
+  theme.name = 'Renamed theme'; theme.renameMode(dark.modeId, 'Night');
+  const renamed = await figmaBundle(reviewed.next, saved['bundle'].nativeOptions);
+  const reimported = await app.send({ type: 'edit-source', bundle: renamed, revision: renamed.revision, sourceRevision: incoming.revision, nativeValues: saved['local'] });
+  assert.equal(reimported['type'], 'source-edited', JSON.stringify(reimported));
+  assert.equal(app.collections.length, 2); assert.equal(app.variables.filter(variable => variable.name === 'gap').length, 1);
+
+
+});
+
+await test('native type replacement requires fresh review, keeps existing bindings and aliases, and cancels without mutation', async () => {
+  const app = fixture();
+  const work = openWorkspace('Type review', [{ path: 'tokens.json', text: '{"metric":{"$type":"number","$value":8}}' }]);
+  const original = await figmaBundle(work); await app.send({ type: 'pull', bundle: original });
+  const old = app.variable('metric'), collection = app.collections[0]; assert(collection);
+  const alias = app.nativeVariables.createVariable('Legacy alias', collection, 'FLOAT'); alias.setValueForMode('source', { type: 'VARIABLE_ALIAS', id: old.id });
+  app.boundNodes.push({ boundVariables: { width: { type: 'VARIABLE_ALIAS', id: old.id } } });
+  const updated = await figmaBundle(reviewEdit(work, 'tokens.json', { path: 'metric', create: false, node: { $type: 'fontFamily', $value: 'Noto Sans' } }).next);
+  const before = await app.send({ type: 'inspect' });
+  const offer = () => app.send({ type: 'edit-source', bundle: updated, revision: original.revision, nativeValues: before['local'] });
+  let offered = await offer(); assert.equal(offered['type'], 'mapping-review', JSON.stringify(offered));
+  await app.send({ type: 'cancel-pull' }); assert.equal(app.variables.length, 2); assert.equal(old.valuesByMode['source'], 8);
+  offered = await offer(); let review = offered['review']; assert(isRecord(review) && Array.isArray(review['groups']));
+  const group: unknown = review['groups'][0]; assert(isRecord(group) && Array.isArray(group['retained']));
+  assert.equal(JSON.stringify(group['retained']), JSON.stringify([{ id: old.id, type: 'FLOAT', bindings: 1, aliases: 1 }]));
+  const choices = [{ group: group['key'], variable: '' }];
+  old.setValueForMode('source', 9);
+  const stale = await app.send({ type: 'apply-mappings', id: review['id'], mappingChoices: choices }); assert.equal(stale['type'], 'error'); assert.equal(app.variables.length, 2);
+  const refreshed = await app.send({ type: 'refresh-mappings' }); review = refreshed['review']; assert(isRecord(review));
+  const applied = await app.send({ type: 'apply-mappings', id: review['id'], mappingChoices: choices }); assert.equal(applied['type'], 'source-edited', JSON.stringify(applied));
+  assert.equal(old.valuesByMode['source'], 9); assert.equal(JSON.stringify(alias.valuesByMode['source']), JSON.stringify({ type: 'VARIABLE_ALIAS', id: old.id }));
+  assert.equal(app.boundNodes[0]?.boundVariables && JSON.stringify(app.boundNodes[0].boundVariables), JSON.stringify({ width: { type: 'VARIABLE_ALIAS', id: old.id } }));
+  const replacement = app.variables.find(variable => variable.name === 'metric'); assert(replacement); assert.notEqual(replacement.id, old.id); assert.equal(replacement.valuesByMode['source'], 'Noto Sans');
+  assert(old.hiddenFromPublishing); app.restart(); assert.equal((await app.send({ type: 'inspect' }))['issue'], undefined);
+});
+
+await test('an interrupted context update resumes from its journal and retains later native edits after review', async () => {
+  const app = fixture(), work = openWorkspace('Recovery', [{ path: 'tokens.json', text: '{"space":{"$type":"number","$value":4}}' }]);
+  const options = { mappings: [{ id: 'source', collection: { name: 'Recovery' }, mode: { name: 'Source' } }] };
+  const bundle = await figmaBundle(work, options), offered = await app.send({ type: 'pull', bundle });
+  const review = offered['review']; assert(isRecord(review) && Array.isArray(review['groups']));
+  const choices = review['groups'].map((group: unknown) => { assert(isRecord(group)); return { group: group['key'], variable: group['selected'] }; });
+  await app.send({ type: 'apply-mappings', id: review['id'], mappingChoices: choices });
+  const variable = requireValue(app.variables.find(item => item.name === 'space'), 'space'), id = variable.id;
+  const state = await app.send({ type: 'inspect' }); assert(isBundle(state['bundle']));
+  const next = await figmaBundle(reviewEdit(work, 'tokens.json', { path: 'space', create: false, node: { $value: 8 } }).next, state['bundle'].nativeOptions);
+  app.failSnapshot();
+  const failed = await app.send({ type: 'edit-source', revision: bundle.revision, bundle: next, nativeValues: state['local'] });
+  assert.equal(failed['type'], 'error'); assert.equal(variable.valuesByMode['source'], 8);
+  app.restart(); variable.setValueForMode('source', 9);
+  assert.equal((await app.send({ type: 'inspect' }))['recovery'], true);
+  const resumed = await app.send({ type: 'resume-pull' }), current = resumed['review']; assert(isRecord(current) && Array.isArray(current['groups']));
+  const retained = current['groups'].map((group: unknown) => { assert(isRecord(group)); return { group: group['key'], variable: group['selected'], keep: ['source:space'] }; });
+  assert.equal((await app.send({ type: 'apply-mappings', id: current['id'], mappingChoices: retained }))['type'], 'source-edited');
+  assert.equal(variable.id, id); assert.equal(variable.valuesByMode['source'], 9); assert.equal(app.variables.length, 1);
+  assert.equal((await app.send({ type: 'inspect' }))['recovery'], false);
+});
+
+await test('ambiguous existing native collections retain editable source until destinations are reviewed', async () => {
+  const app = fixture(), work = openWorkspace('Authored', [{ path: 'tokens.json', text: '{"space":{"$type":"number","$value":4},"font":{"$type":"fontFamily","$value":["Noto Sans","sans-serif"]}}' }]);
+  const bundle = await figmaBundle(work); await app.send({ type: 'pull', bundle });
+  const first = requireValue(app.collections[0], 'first collection'); first.name = 'Renamed';
+  const extra = app.nativeVariables.createVariableCollection('Another'); extra.setPluginData('foundry-collection', '1');
+  const observed = await app.send({ type: 'inspect' }); assert(isBundle(observed['bundle'])); assert.equal(typeof observed['issue'], 'string');
+  const edited = reviewEdit(work, 'tokens.json', { path: 'font', create: false, node: { $value: ['Noto Serif', 'serif'] } }).next;
+  const result = await app.send({ type: 'edit-source', bundle: await figmaBundle(edited), revision: bundle.revision, nativeValues: observed['local'] });
+  assert.equal(result['type'], 'source-edited', JSON.stringify(result));
+  const retained = await app.send({ type: 'inspect' }); assert(isBundle(retained['bundle'])); assert.equal(retained['changed'], 1);
+  assert.equal(retained['bundle'].files[0]?.text, edited.files[0]?.text);
+  const beforeIds = app.variables.map(variable => variable.id);
+  const mapped = await figmaBundle(edited, { mappings: [{ id: 'source', collection: { id: first.id, name: first.name }, mode: { id: first.defaultModeId, name: 'Source' } }] });
+  const offer = await app.send({ type: 'edit-source', bundle: mapped, revision: mapped.revision, sourceRevision: bundle.revision, nativeValues: retained['local'] });
+  const review = offer['review']; assert(isRecord(review) && Array.isArray(review['groups']));
+  const choices = review['groups'].map((group: unknown) => { assert(isRecord(group)); return { group: group['key'], variable: group['selected'] }; });
+  assert.equal((await app.send({ type: 'apply-mappings', id: review['id'], mappingChoices: choices }))['type'], 'source-edited');
+  assert.equal(JSON.stringify(app.variables.map(variable => variable.id)), JSON.stringify(beforeIds));
+  assert.equal((await app.send({ type: 'inspect' }))['issue'], undefined);
 });

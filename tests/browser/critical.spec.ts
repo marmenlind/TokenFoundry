@@ -45,7 +45,7 @@ async function saveFolder(page: Page) {
 
 test('create, import and edit retain exact sources after close, resume and reload', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('button', { name: 'Create project', exact: true }).click();
+  await page.getByRole('button', { name: 'Create', exact: true }).click();
   const create = page.getByRole('dialog', { name: 'Create project', exact: true });
   await create.getByRole('textbox', { name: 'Project name', exact: true }).fill('Critical kit');
   await create.getByRole('button', { name: 'Create', exact: true }).click();
@@ -252,7 +252,7 @@ test('Git saves update one request and republish after merge without losing loca
   const closing = Promise.withResolvers<void>(); pause = closing.promise;
   await page.getByRole('region', { name: 'GitHub', exact: true }).getByRole('button', { name: 'Check for updates', exact: true }).click();
   await closeProject(page);
-  await page.getByRole('button', { name: 'Create project', exact: true }).click();
+  await page.getByRole('button', { name: 'Create', exact: true }).click();
   const create = page.getByRole('dialog', { name: 'Create project', exact: true });
   await create.getByRole('textbox', { name: 'Project name', exact: true }).fill('Next project');
   await create.getByRole('button', { name: 'Create', exact: true }).click();
