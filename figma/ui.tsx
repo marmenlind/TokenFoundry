@@ -1,6 +1,11 @@
+import { SourceTokensView } from './components/source-tokens-view.tsx';
+import { sourceWorkspace } from './source-editing.ts';
+import { sourceChanges } from '../integrations/figma/source-changes.ts';
+import { isSourceForms } from './source-forms.ts';
+import type { SourceForm } from './source-forms.ts';
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { AppBar, IconButton, NavigationBar, NavigationItem, Progress } from '@token-catalog/forge-react';
+import { AppBar, Button, IconButton, NavigationBar, NavigationItem, Progress } from '@token-catalog/forge-react';
 import { Notification } from '../editor/components/ui/notification.tsx';
 import { DesktopCloud, GitCompareArrows, RefreshCw, Tokens } from '../editor/icons.tsx';
 import { isBundle, isFigmaValue, isTokenProposal, maximumBytes, sameLocalValue, sameSourceValue } from '../integrations/figma/contract.ts';
@@ -62,8 +67,19 @@ const openPublicEditor = () => {
   window.open('https://foundry.lindstruct.com', '_blank', 'noopener,noreferrer');
 };
 
+  function pendingProposal(native: NativeSnapshot) {
+    if (!native.bundle) throw new Error('Open a source first.');
+    const values = new Map([...native.local].flatMap(([path, localValue]) => isLocalValue(localValue) ? [[path, localValue] as const] : []));
+    return native.sourceBase ? sourceChanges(native.sourceBase, sourceWorkspace(native.bundle, values)) : changedValues(native.bundle, values);
+  }
+
+
 function App() {
   const syncOrder = useRef(new SyncOrder());
+  const [tokenView, setTokenView] = useState<'source' | 'figma'>('source');
+  const [sourceForms, setSourceForms] = useState<SourceForm[]>([]);
+  const pendingSourceForm = useRef<SourceForm | undefined>(undefined);
+  const [sourceFormsReady, setSourceFormsReady] = useState(false);
   const [view, setView] = useState<PluginView>('tokens');
   const [fileContext, setDocument] = useState<FileContext>({ id: '', name: '', fileKey: '', selection: [] });
   const [workspace, setWorkspace] = useState<PluginWorkspace>();
@@ -222,7 +238,10 @@ function App() {
   function requestProposal(action: 'download' | 'send') {
     const serial = ++proposalSerial.current;
     proposalIntent.current = { serial, action, generation: syncOrder.current.current(), ...(connection ? { target: connection } : {}) };
-    send({ type: 'proposal', serial, ...(workspace ? { id: workspace.id } : {}) });
+    try {
+      const native = nativeSnapshot.current;
+      send({ type: 'proposal', serial, ...(workspace ? { id: workspace.id } : {}), ...(native.sourceBase ? { sourceProposal: pendingProposal(native), revision: native.bundle?.revision, nativeValues: [...native.local].map(([path, localValue]) => ({ path, value: localValue })) } : {}) });
+    } catch (error) { proposalIntent.current = undefined; setBusy(false); setMessage(error instanceof Error ? error.message : String(error)); }
   }
 
   function persistForms(next: TokenForm[]) {
@@ -565,7 +584,7 @@ function App() {
         if (!isLocalValue(localValue)) throw new Error('Review the unsupported value for ' + path + '.');
         values.set(path, localValue);
       }
-      const proposal = await identifySubmission(changedValues(native.bundle, values), native.acknowledgedReceipt, identity.id, native.intentId, native.intentSequence);
+      const proposal = await identifySubmission(pendingProposal(native), native.acknowledgedReceipt, identity.id, native.intentId, native.intentSequence);
       syncOrder.current.assert(generation);
       if (nativeOperation.current || native !== nativeSnapshot.current) {
         await acceptRemote(data, target, generation, confirmed, reviewSource);
@@ -673,7 +692,7 @@ function App() {
         setConnectionText(resolvedCode);
       }
       const target = parseConnection(resolvedCode);
-      const saved = nativeSnapshot.current.bundle;
+      const saved = nativeSnapshot.current.sourceBase ?? nativeSnapshot.current.bundle;
       const data = resume && saved
         ? await request(target, 'POST', { action: 'resume', revision: saved.revision, ...(nativeSnapshot.current.acknowledgedReceipt ? { acknowledgedReceipt: nativeSnapshot.current.acknowledgedReceipt } : {}) }, generation)
         : await request(target, 'GET', undefined, generation);
@@ -706,7 +725,11 @@ function App() {
     const data = event.data['pluginMessage'];
     if (data['client'] !== undefined && data['client'] !== uiClient) return;
 
-    if (data['type'] === 'saved-token-forms' && isTokenFormEntries(data['forms'])) {
+    if (data['type'] === 'source-forms' && isSourceForms(data['forms'])) {
+      setSourceForms(data['forms']); setSourceFormsReady(true);
+    } else if (data['type'] === 'source-forms-error' && typeof data['message'] === 'string') {
+      setAlertMessage(data['message']);
+    } else if (data['type'] === 'saved-token-forms' && isTokenFormEntries(data['forms'])) {
       if (!formSerial.current) {
         const split = splitTokenForms(data['forms']);
         forms.current = [...split.forms, ...split.conflicts];
@@ -806,6 +829,7 @@ function App() {
       const previousNative = nativeSnapshot.current;
       nativeSnapshot.current = {
         ...(isBundle(data['bundle']) ? { bundle: data['bundle'] } : {}),
+        ...(isBundle(data['sourceBase']) ? { sourceBase: data['sourceBase'] } : {}),
         changed: Number(data['changed']),
         recovery: data['recovery'] === true,
         ...(typeof data['intentId'] === 'string' ? { intentId: data['intentId'] } : {}),
@@ -882,6 +906,11 @@ function App() {
       if (!settleNative(data)) return;
       setVariableReview(data['review']); setView('changes'); setBusy(false); syncing.current = false;
       setMessage('Review existing Figma variables before connecting.');
+    } else if (data['type'] === 'source-edited' || data['type'] === 'pulled' && data['request'] === 'edit-source') {
+      if (!settleNative(data)) return;
+      const appliedForm = pendingSourceForm.current; pendingSourceForm.current = undefined;
+      if (appliedForm) { const remaining = sourceForms.filter(form => !sameSourceValue(form, appliedForm)); setSourceForms(remaining); send({ type: 'save-source-forms', sourceForms: remaining }); }
+      setBusy(false); setMessage('Source edits retained in this Figma file.'); send({ type: 'inspect' });
     } else if (data['type'] === 'pulled') {
       if (!settleNative(data)) return;
       const committed = commitConnection();
@@ -1089,6 +1118,7 @@ function App() {
     send({ type: 'inspect' });
     send({ type: 'restore-connection' });
     send({ type: 'restore-token-forms' });
+    send({ type: 'restore-source-forms' });
     return () => window.removeEventListener('message', receive);
   }, []);
 
@@ -1342,7 +1372,20 @@ function App() {
     <main className="plugin-main">
       <output className="sr-only" aria-live="polite">{message}</output>
 
-      {view === 'tokens' && (
+      {view === 'tokens' && bundle && <div className="plugin-actions"><Button variant="text" size="xsmall" aria-pressed={tokenView === 'source'} onClick={() => setTokenView('source')}>Source</Button><Button variant="text" size="xsmall" aria-pressed={tokenView === 'figma'} onClick={() => setTokenView('figma')}>Figma</Button></div>}
+      {view === 'tokens' && bundle && tokenView === 'source' && <SourceTokensView key={bundle.revision} bundle={bundle} local={reviewNative.values} forms={sourceForms}
+        ready={sourceFormsReady} busy={busy || recovery} readOnly={workspace?.role === 'concept' || savedConcept}
+        saveForms={next => { setSourceForms(next); send({ type: 'save-source-forms', sourceForms: next }); }}
+        apply={(review, form) => {
+          pendingSourceForm.current = form;
+          const native = nativeSnapshot.current; setBusy(true);
+          void figmaBundle(review.next).then(next => {
+            mutateNative({ type: 'edit-source', bundle: next, revision: native.bundle?.revision, ...(native.sourceBase ? { sourceRevision: native.sourceBase.revision } : {}),
+              nativeValues: [...native.local].map(([path, localValue]) => ({ path, value: localValue })) });
+            return undefined;
+          }).catch((error: unknown) => { setBusy(false); setMessage(error instanceof Error ? error.message : String(error)); });
+        }} />}
+      {view === 'tokens' && (!bundle || tokenView === 'figma') && (
         <TokensView
           bundle={bundle}
           local={local}

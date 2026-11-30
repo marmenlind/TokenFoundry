@@ -3,16 +3,14 @@ import type { Review, Workspace } from '../../lib/workspace.ts';
 import { isJsonObject, requireValue } from '../../lib/json.ts';
 import type { JsonValue } from '../../lib/json.ts';
 import { isResolverFile } from '../../lib/resolver.ts';
-import { sha256 } from '@noble/hashes/sha2.js';
+import { sourceRevision } from './source-revision.ts';
+export { sourceDigest, sourceRevision } from './source-revision.ts';
 import { maximumBytes, sameSourceValue, sourceSnapshot } from './contract.ts';
 import type { FigmaBundle, FigmaValue, TokenProposal, VariableRow } from './contract.ts';
 import { cubicFromPoints } from './easing.ts';
+import { hasSourceChanges, reviewSourceChanges } from './source-changes.ts';
+import { utf8Bytes } from '../../lib/utf8.ts';
 
-export async function sourceRevision(files: FigmaBundle['files']): Promise<string> {
-  if (new Set(files.map(file => file.path)).size !== files.length) throw new Error('Source file paths must be unique before computing a revision.');
-  const bytes = new TextEncoder().encode(JSON.stringify(files.toSorted((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)));
-  return [...sha256(bytes)].map(byte => byte.toString(16).padStart(2, '0')).join('');
-}
 
 function project(type: string, value: JsonValue): { type: VariableRow['type']; value: FigmaValue; unit?: string } | undefined {
   if (type === 'color' && isJsonObject(value) && value['colorSpace'] === 'srgb') {
@@ -35,16 +33,16 @@ function project(type: string, value: JsonValue): { type: VariableRow['type']; v
 }
 
 export async function figmaBundle(workspace: Workspace): Promise<FigmaBundle> {
-  if (workspace.files.some(file => file.parseIssue)) throw new Error('Fix source parsing errors before connecting Figma.');
-  if (workspace.files.some(isResolverFile)) throw new Error('Resolver contexts need explicit Figma mode mappings. Export editable sources instead; contexts will not be flattened.');
+  const contextual = workspace.files.some(isResolverFile);
   const files = workspace.files.map(({ path, text }) => ({ path, text }));
-  if (new TextEncoder().encode(JSON.stringify(files)).length > maximumBytes) throw new Error('The token workspace exceeds the Figma sync size limit.');
+  if (utf8Bytes(JSON.stringify(files)).length > maximumBytes) throw new Error('The token workspace exceeds the Figma sync size limit.');
   const variables: VariableRow[] = [];
   const unsupported: FigmaBundle['unsupported'] = [];
+  for (const file of workspace.files) if (file.parseIssue) unsupported.push({ path: file.path, reason: file.parseIssue.message });
   const names = new Set<string>();
   for (const [path, token] of workspace.graph.tokens) {
     const resolved = workspace.graph.resolved.get(path);
-    const reason = workspace.graph.issues.get(path) ?? workspace.graph.validation.get(path)?.join('; ');
+    const reason = contextual ? 'Choose a source context in the native mapping configuration.' : workspace.graph.issues.get(path) ?? workspace.graph.validation.get(path)?.join('; ');
     const projected = token.type && resolved !== undefined && !reason ? project(token.type, resolved) : undefined;
     if (!projected) {
       unsupported.push({ path, reason: reason || 'Preserved in source. The plugin does not yet project ' + (token.type ?? 'this type') + ' into editable Figma values.' });
@@ -77,6 +75,7 @@ export async function readBundle(text: string): Promise<FigmaBundle> {
 }
 
 export function proposalReview(workspace: Workspace, bundle: FigmaBundle, proposal: TokenProposal): Review {
+  if (hasSourceChanges(proposal)) return reviewSourceChanges(workspace, bundle, proposal);
   if (proposal.schemaVersion !== 1 || proposal.sourceRevision !== bundle.revision || !proposal.changes.length) {
     throw new Error('The Figma changes belong to a different source revision. Pull the matching snapshot before syncing.');
   }

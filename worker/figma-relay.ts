@@ -2,6 +2,7 @@ import { figmaCapability, verifyFigmaCapability } from './figma-capability.ts';
 import { HttpError, json, limitedText, randomSecret } from './http.ts';
 import { isRecord } from '../lib/json.ts';
 import type { WorkspaceNamespace } from './workspace.ts';
+import { maximumProjectPayloadBytes } from '../lib/project.ts';
 
 export function pluginCors(response: Response, origin: string | null): Response {
   const headers = new Headers(response.headers);
@@ -31,7 +32,7 @@ export async function workspacePlugin(request: Request, workspaces: WorkspaceNam
     else {
       const headers = new Headers(request.headers); headers.delete('X-Foundry-Subject');
       response = await workspaces.get(workspaces.idFromName('workspace:' + workspace)).fetch(new Request('https://workspace/file/' + grant + new URL(request.url).search, {
-        method: request.method, headers, ...(request.method === 'POST' ? { body: await limitedText(request, 2 * 1024 * 1024) } : {}),
+        method: request.method, headers, ...(request.method === 'POST' ? { body: await limitedText(request, maximumProjectPayloadBytes) } : {}),
       }));
     }
   } catch (error) { response = json({ message: error instanceof HttpError ? error.message : 'Workspace sync is temporarily unavailable. Your Figma edits are retained.' }, error instanceof HttpError ? error.status : 503); }

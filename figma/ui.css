@@ -359,3 +359,20 @@ body {
   gap: var(--md-sys-measurement-space100);
   margin-block-end: var(--md-sys-measurement-space100);
 }
+
+.plugin-source-editor { display: grid; gap: var(--md-sys-measurement-space200); min-inline-size: 0; }
+.plugin-source-editor pre { white-space: pre-wrap; overflow-wrap: anywhere; max-block-size: 20rem; overflow: auto; }
+.plugin-source-editor .md-list-item-content { min-inline-size: 0; }
+.plugin-source-row { list-style: none; }
+.plugin-source-row > button span { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+.plugin-source-editor :where(.grid) { display: grid; }
+.plugin-source-editor :where(.flex) { display: flex; }
+.plugin-source-editor :where(.min-w-0) { min-inline-size: 0; }
+.plugin-source-editor :where(.gap-space50) { gap: var(--md-sys-measurement-space50); }
+.plugin-source-editor :where(.gap-space75) { gap: var(--md-sys-measurement-space75); }
+.plugin-source-editor :where(.gap-space100) { gap: var(--md-sys-measurement-space100); }
+.plugin-source-editor :where(.gap-space150) { gap: var(--md-sys-measurement-space150); }
+.plugin-source-editor :where(.justify-end) { justify-content: end; }
+.plugin-source-editor :where(fieldset) { min-inline-size: 0; border: 0; padding: 0; margin: 0; }
+
+.plugin-source-editor > button { justify-self: start; }

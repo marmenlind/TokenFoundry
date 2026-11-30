@@ -1,0 +1,75 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { openWorkspace, reviewEdit } from '../lib/workspace.ts';
+import { figmaBundle } from '../integrations/figma/projection.ts';
+import { sourceChanges } from '../integrations/figma/source-changes.ts';
+import { proposalPull } from '../integrations/figma/proposal-pull.ts';
+import { originalTarget, prepareSourceEdit, referencedTarget, sourceTokens, sourceWorkspace } from '../figma/source-editing.ts';
+import { displayInput } from '../editor/lib/token-input.ts';
+import type { Draft } from '../editor/lib/draft.ts';
+import type { SourceTarget } from '../figma/source-forms.ts';
+import { requireValue } from '../lib/json.ts';
+import { createWorkspace, pairDocument, receiveChanges, workspaceSource } from '../integrations/workspace/model.ts';
+import { identifySubmission } from '../integrations/figma/submission.ts';
+const work = () => openWorkspace('Source', [{ path: 'tokens.json', text: JSON.stringify({
+  base: { $type: 'dimension', gap: { $value: { value: 1.25, unit: 'rem' }, $description: 'Keep', $extensions: { vendor: { exact: true } } } },
+  derived: { $extends: '{base}' }, pointer: { $type: 'dimension', $ref: '#/base/gap/$value' },
+  field: { $type: 'number', $ref: '#/base/gap/$value/value' },
+  font: { $type: 'fontFamily', $value: ['Noto Sans', 'sans-serif'] },
+}) }]);
+function draft(target: SourceTarget, value: string): Extract<Draft, { create: false }> { return { create: false, mode: 'inspector', column: 'value', path: target.path, name: target.path,
+  type: target.type, original: target.before, originalDescription: '', description: 'Keep', value }; }
+await test('source-only values, inherited overrides and pointer actions preserve authored definitions', async () => {
+  const original = work(), token = (path: string) => requireValue(sourceTokens(original).find(row => row.path === path), path);
+  assert.equal((await figmaBundle(original)).variables.length, 1); // Numeric pointer field only.
+  const inherited = token('derived.gap').target;
+  assert.equal(originalTarget(original, inherited).path, 'base.gap');
+  const override = prepareSourceEdit(original, inherited, draft(inherited, '{"value":2,"unit":"rem"}'), 'override').next;
+  assert.deepEqual(override.graph.resolved.get('derived.gap'), { value: 2, unit: 'rem' });
+  assert.deepEqual(override.graph.resolved.get('base.gap'), { value: 1.25, unit: 'rem' });
+  const target = requireValue(sourceTokens(override).find(row => row.path === 'derived.gap'), 'override').target;
+  const restored = prepareSourceEdit(override, target, draft(target, ''), 'restore').next;
+  assert.deepEqual(restored.graph.resolved.get('derived.gap'), original.graph.resolved.get('derived.gap'));
+  assert.equal(referencedTarget(original, token('pointer').target).path, 'base.gap');
+  const field = referencedTarget(original, token('field').target);
+  assert.equal(field.type, 'number');
+  const changedField = prepareSourceEdit(original, field, draft(field, '3'), 'edit').next;
+  assert.deepEqual(changedField.graph.resolved.get('base.gap'), { value: 3, unit: 'rem' });
+  const pointer = token('pointer').target;
+  assert.throws(() => prepareSourceEdit(original, pointer, draft(pointer, '{"value":3,"unit":"px"}'), 'reference'), /Replace with value/u);
+  const replaced = prepareSourceEdit(original, pointer, draft(pointer, '{"value":3,"unit":"px"}'), 'replace').next;
+  assert.equal(replaced.graph.tokens.get('pointer')?.node.$ref, undefined);
+  assert.deepEqual(replaced.graph.resolved.get('pointer'), { value: 3, unit: 'px' });
+  const font = token('font');
+  assert.deepEqual(JSON.parse(displayInput(font.token.type, font.token.value)), font.token.value);
+  const edited = prepareSourceEdit(original, font.target, { ...draft(font.target, '["Noto Serif","serif"]'), original: font.token.value, description: '' }, 'edit').next;
+  assert.deepEqual(edited.graph.resolved.get('font'), ['Noto Serif', 'serif']);
+  assert.throws(() => prepareSourceEdit(changedField, field, draft(field, '4'), 'edit'), /changed/u);
+});
+await test('source proposals reconcile metadata and source-only edits, reject stale baselines, and retry compactly', async () => {
+  const original = work(), baseline = await figmaBundle(original);
+  const changed = reviewEdit(original, 'tokens.json', { path: 'base.gap', create: false, node: { $value: { value: 2, unit: 'rem' } } }).next;
+  const proposal = sourceChanges(baseline, changed);
+  const independent = reviewEdit(original, 'tokens.json', { path: 'font', create: false, node: { $description: 'Independent' } }).next;
+  const result = await proposalPull(independent, baseline, proposal);
+  assert.equal(result.conflicts.length, 0);
+  assert.deepEqual(result.review?.next.graph.resolved.get('base.gap'), { value: 2, unit: 'rem' });
+  assert.equal(result.review?.next.graph.tokens.get('font')?.node.$description, 'Independent');
+  const concurrent = reviewEdit(original, 'tokens.json', { path: 'base.gap', create: false, node: { $value: { value: 4, unit: 'rem' } } }).next;
+  const conflict = await proposalPull(concurrent, baseline, proposal);
+  assert(conflict.conflicts.length);
+  const resolved = await proposalPull(concurrent, baseline, proposal, conflict.conflicts.map(row => ({ path: row.path, value: row.local })));
+  assert.deepEqual(resolved.review?.next.graph.resolved.get('base.gap'), { value: 2, unit: 'rem' });
+  await assert.rejects(proposalPull(original, baseline, { ...proposal, changes: proposal.changes.map(row => ({ ...row, before: 'wrong' })) }), /baseline/u);
+  let state = pairDocument(await createWorkspace('a'.repeat(64), { name: 'Source', files: baseline.files, baseline: baseline.files }), { id: 'library', name: 'Library', role: 'library' });
+  const identified = await identifySubmission(proposal, '', state.id);
+  const accepted = await receiveChanges(state, 'library', identified);
+  assert(accepted.accepted); state = accepted.state;
+  assert.deepEqual(workspaceSource(state).files, changed.files.map(({ path, text }) => ({ path, text })));
+  assert.deepEqual(state.documents[0]?.submissions?.[0]?.proposal.changes, []);
+  const retried = await receiveChanges(state, 'library', identified);
+  assert(retried.accepted); assert.deepEqual(retried.state, state);
+  const concept = pairDocument(state, { id: 'concept', name: 'Concept', role: 'concept' });
+  await assert.rejects(receiveChanges(concept, 'concept', identified), /library|read.only/iu);
+  assert.deepEqual(sourceWorkspace(baseline, new Map(baseline.variables.map(row => [row.path, row.value]))).files, original.files);
+});

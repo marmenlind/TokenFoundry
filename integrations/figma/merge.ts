@@ -1,14 +1,18 @@
+import { isRepositoryConflict } from '../../lib/repository-conflict.ts';
 import { isFigmaValue, isFigmaColor, matchesVariableType, sameSourceValue, sameLocalValue, sameValue } from './contract.ts';
 import { isCubicEasing, easingPoints } from './easing.ts';
 import type { FigmaBundle, FigmaValue, TokenProposal, VariableRow } from './contract.ts';
 import type { JsonValue } from '../../lib/json.ts';
 import { isJsonObject, isJsonValue, isRecord, isUnknownArray } from '../../lib/json.ts';
 
+import type { RepositoryConflict } from '../../lib/repository-conflict.ts';
+
 export type LocalValue = FigmaValue | { alias: string };
-export interface PullConflict { path: string; before: LocalValue; local: LocalValue; remote: LocalValue | null; beforeUnit?: string; remoteUnit?: string }
+export interface PullConflict { path: string; before: LocalValue; local: LocalValue; remote: LocalValue | null; beforeUnit?: string; remoteUnit?: string; source?: RepositoryConflict }
 export interface PullChoice { path: string; value: LocalValue | null }
 export const isPullConflict = (value: unknown): value is PullConflict => isRecord(value) && typeof value['path'] === 'string' && isLocalValue(value['before']) && isLocalValue(value['local']) && (value['remote'] === null || isLocalValue(value['remote'])) &&
-  (value['beforeUnit'] === undefined || typeof value['beforeUnit'] === 'string') && (value['remoteUnit'] === undefined || typeof value['remoteUnit'] === 'string');
+  (value['beforeUnit'] === undefined || typeof value['beforeUnit'] === 'string') && (value['remoteUnit'] === undefined || typeof value['remoteUnit'] === 'string') &&
+  (value['source'] === undefined || isRepositoryConflict(value['source']) && value['source']['id'] === value['path']);
 export interface FigmaAcknowledgement { id: string; sourceRevision: string; submissionId?: string; previousReceipt?: string; values: { path: string; value: LocalValue }[] }
 export const isLocalValue = (value: unknown): value is LocalValue => isFigmaValue(value) || isRecord(value) && typeof value['alias'] === 'string';
 export const isPullChoice = (value: unknown): value is PullChoice => isRecord(value) && typeof value['path'] === 'string' && (value['value'] === null || isLocalValue(value['value']));

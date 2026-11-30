@@ -5,6 +5,7 @@ import { figmaBundle, proposalReview, sourceRevision } from '../figma/projection
 import { proposalPull } from '../figma/proposal-pull.ts';
 import { identifySubmission, submissionReceipt } from '../figma/submission.ts';
 import { isTokenProposal, sameSourceValue, sourceFiles } from '../figma/contract.ts';
+import { hasSourceChanges } from '../figma/source-changes.ts';
 import type { FigmaBundle, SourceFile, TokenProposal } from '../figma/contract.ts';
 import { importedValue, isAcknowledgement } from '../figma/merge.ts';
 import type { FigmaAcknowledgement, PullChoice } from '../figma/merge.ts';
@@ -320,10 +321,11 @@ export async function receiveChanges(state: SharedWorkspace, id: string, input: 
   if (!file || file.role !== 'library') throw new Error('Shared tokens can be edited from the linked library file.');
   if (!isTokenProposal(input)) throw new Error('The token changes are incomplete.');
   const proposal = input.submissionId ? await identifySubmission(input, input.acknowledgedReceipt, state.id) : input;
+  if (hasSourceChanges(input) && !input.submissionId) throw new Error('Source edits require an identified submission. Reopen the updated plugin before sending them.');
   if (input.submissionId && (input.workspaceId !== state.id || input.submissionId !== proposal.submissionId)) throw new Error('This submission does not match its workspace or token changes. Retain the native edits and review the current source.');
   const cursor = cursorFor(state, id, replica);
   const history = cursor.submissions ?? (cursor.submitted && cursor.receipt ? [{ proposal: cursor.submitted, receipt: cursor.receipt }] : []);
-  const known = history.find(entry => sameSourceValue(entry.proposal, proposal));
+  const known = history.find(entry => proposal.submissionId ? entry.proposal.submissionId === proposal.submissionId : sameSourceValue(entry.proposal, proposal));
   if (known) return { state, accepted: true, bundle: await projection(state), acknowledgement: known.receipt, conflicts: [] };
   if (cursor.submitted && sameSourceValue(cursor.submitted, proposal) && cursor.receipt) return { state, accepted: true, bundle: await projection(state), acknowledgement: cursor.receipt, conflicts: [] };
   if (!proposal.submissionId && cursor.receipt?.submissionId) throw new SourceSnapshotUnavailable('Reopen the updated Foundry plugin before sending more edits. Your native values are retained.');
@@ -358,11 +360,12 @@ export async function receiveChanges(state: SharedWorkspace, id: string, input: 
   const receipt: FigmaAcknowledgement = { id: (replica ?? id) + ':' + (state.version + 1), sourceRevision: proposal.sourceRevision,
     ...(proposal.submissionId ? { submissionId: proposal.submissionId, previousReceipt: proposal.acknowledgedReceipt ?? '' } : {}),
     values: submitted.variables.filter(row => proposal.changes.some(change => change.path === row.path)).map(row => ({ path: row.path, value: importedValue(row) })) };
-  const submissions = proposal.submissionId ? [...history.filter(entry => (entry.proposal.acknowledgedReceipt ?? '') === proposal.acknowledgedReceipt), { proposal, receipt }] : undefined;
+  const recorded = hasSourceChanges(proposal) ? { ...proposal, changes: [] } : proposal;
+  const submissions = proposal.submissionId ? [...history.filter(entry => (entry.proposal.acknowledgedReceipt ?? '') === proposal.acknowledgedReceipt), { proposal: recorded, receipt }] : undefined;
   if (submissions && (submissions.length > 16 || new TextEncoder().encode(JSON.stringify(submissions)).length > 1024 * 1024)) throw new SourceSnapshotUnavailable('Read the latest source acknowledgement before sending more edits. Your native values are retained.');
   const source = await checkedSource((result.review?.next ?? current).files.map(({ path, text }) => ({ path, text })));
   const { consumedReceipt, ...settledCursor } = cursor; void consumedReceipt;
   const next = advance(withCursor({ ...withSource(state, source), draft: source.revision, incoming: state.incoming.filter(item => item.document !== id || item.replica !== replica) }, id, replica,
-    { ...settledCursor, offered: source.revision, receipt, submitted: proposal, ...(submissions ? { submissions } : {}), ...(nativeIntent ? { nativeIntent } : {}) }), choices ? 'resolved' : 'received', id);
+    { ...settledCursor, offered: source.revision, receipt, submitted: recorded, ...(submissions ? { submissions } : {}), ...(nativeIntent ? { nativeIntent } : {}) }), choices ? 'resolved' : 'received', id);
   return { state: next, accepted: true, bundle: await projection(next), acknowledgement: receipt, conflicts: [] };
 }

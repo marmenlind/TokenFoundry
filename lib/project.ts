@@ -1,6 +1,9 @@
+import { validProjectPath } from './project-path.ts';
+export { validProjectPath } from './project-path.ts';
 import { unzipSync, zipSync, strToU8 } from 'fflate';
 import { isJsonObject, parseJson } from './json.ts';
 import { sha256 } from '@noble/hashes/sha2.js';
+import { utf8Bytes } from './utf8.ts';
 
 export const projectFile = 'foundry.project.json';
 export const isProjectFile = (path: string) => path === projectFile || path.endsWith('/' + projectFile);
@@ -23,15 +26,11 @@ const maximumBytes = maximumProjectBytes;
 const maximumFiles = maximumProjectFiles;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 function legacySourceId(project: string, path: string) {
-  const bytes = sha256(new TextEncoder().encode(project + '\n' + path));
+  const bytes = sha256(utf8Bytes(project + '\n' + path));
   const hex = [...bytes].slice(0, 16).map(byte => byte.toString(16).padStart(2, '0')).join('');
   return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-8' + hex.slice(13, 16) + '-a' + hex.slice(17, 20) + '-' + hex.slice(20);
 }
 
-export function validProjectPath(path: string): boolean {
-  return !!path && !/[\\:?#]/u.test(path) && !path.split('').some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127) &&
-    !path.split('/').some(part => !part || part === '.' || part === '..' || part.toLowerCase() === '.git');
-}
 
 function uniqueSourcePaths(paths: readonly string[]): boolean {
   const folded = paths.map(path => path.toLowerCase());

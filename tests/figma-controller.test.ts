@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { build } from 'esbuild';
+import { sourceChanges } from '../integrations/figma/source-changes.ts';
+import { sourceWorkspace } from '../figma/source-editing.ts';
 import { figmaBundle } from '../integrations/figma/projection.ts';
-import { openWorkspace } from '../lib/workspace.ts';
+import { openWorkspace, reviewEdit } from '../lib/workspace.ts';
 import { isBundle, isFigmaValue, isTokenProposal, sameSourceValue } from '../integrations/figma/contract.ts';
 import type { FigmaValue, TokenProposal, VariableRow } from '../integrations/figma/contract.ts';
 import { isRecord, requireValue } from '../lib/json.ts';
@@ -101,10 +103,11 @@ function fixture(initialCode = code) {
     const owns = (item: Record<string, unknown>) => item['request'] === message.type &&
       (message['serial'] === undefined || item['serial'] === message['serial']) && (message['client'] === undefined || item['client'] === message['client']);
     const terminal = message.type === 'inspect' || message.type === 'edit' || message.type === 'resolve-native-unit' ? ['state', 'error'] :
+      message.type === 'save-source-forms' ? ['source-forms-saved', 'source-forms-error', 'error'] : message.type === 'restore-source-forms' ? ['source-forms', 'source-forms-error', 'error'] :
       message.type === 'save-token-forms' ? ['token-forms-saved', 'token-forms-error', 'error'] : message.type === 'restore-token-forms' ? ['saved-token-forms', 'token-forms-error', 'error'] :
       message.type === 'remember-connection' ? ['connection-saved', 'connection-storage-error', 'error'] : message.type === 'restore-connection' ? ['saved-connection', 'error'] :
         message.type === 'forget-connection' ? ['connection-forgotten', 'error'] :
-        message.type === 'proposal' ? ['proposal', 'error'] : message.type === 'cancel-pull' ? ['pull-cancelled'] : message.type === 'build-library' ? ['library-built', 'error'] : ['pulled', 'conflicts', 'variable-reconciliation', 'error'];
+        message.type === 'proposal' ? ['proposal', 'error'] : message.type === 'cancel-pull' ? ['pull-cancelled'] : message.type === 'build-library' ? ['library-built', 'error'] : ['pulled', 'source-edited', 'conflicts', 'variable-reconciliation', 'error'];
     const result = new Promise<Record<string, unknown>>((resolve, reject) => {
       const timer = setTimeout(() => { notifyMessage = undefined; reject(new Error('Controller did not complete ' + message.type)); }, 2000);
       notifyMessage = () => {
@@ -919,4 +922,35 @@ await test('stale adoption reviews refresh before mutation and interrupted adopt
   app.restart(); assert.equal((await app.send({ type: 'resume-pull' }))['type'], 'pulled');
   assert.equal(app.variable('extra').id, extra.id); assert.equal(extra.valuesByMode['source'], 6);
   assert.equal(app.variable('created').valuesByMode['source'], 17); assert.equal(app.variables.length, 4);
+});
+
+await test('source-only edits and their native previews survive restart, reject stale writes and sync without changing variable IDs', async () => {
+  const app = fixture(), base = await snapshot(8);
+  await app.send({ type: 'pull', bundle: base });
+  const id = app.variable('space').id;
+  const work = openWorkspace(base.name, base.files);
+  const edited = reviewEdit(work, 'tokens/test.tokens.json', { path: 'font', create: true, node: { $type: 'fontFamily', $value: ['Noto Sans', 'sans-serif'] } }).next;
+  const next = await figmaBundle(edited);
+  const before = await app.send({ type: 'inspect' });
+  assert.equal(before['type'], 'state', JSON.stringify(before));
+  const result = await app.send({ type: 'edit-source', bundle: next, revision: base.revision, nativeValues: before['local'] });
+  assert.equal(result['type'], 'pulled', JSON.stringify(result)); assert.equal(app.variable('space').id, id);
+  app.restart(); const state = await app.send({ type: 'inspect' });
+  assert(isBundle(state['bundle']) && isBundle(state['sourceBase']));
+  assert.equal(JSON.stringify(state['sourceBase'].files), JSON.stringify(base.files)); assert.equal(JSON.stringify(state['bundle'].files), JSON.stringify(next.files));
+  assert(Number(state['changed']) > 0);
+  const proposal = sourceChanges(base, sourceWorkspace(next, new Map(next.variables.map(row => [row.path, row.alias ? { alias: row.alias } : row.value]))));
+  const sent = await app.send({ type: 'proposal', id: 'a'.repeat(64), sourceProposal: proposal, revision: next.revision, nativeValues: state['local'] });
+  assert(isTokenProposal(sent['proposal'])); assert.equal(JSON.stringify(sent['proposal'].changes), JSON.stringify(proposal.changes));
+  const stale = await app.send({ type: 'edit-source', bundle: base, revision: base.revision, nativeValues: state['local'] });
+  assert.equal(stale['type'], 'error');
+  const accepted = await app.send({ type: 'pull', bundle: next, acknowledgement: { id: 'accepted-source', sourceRevision: base.revision, values: [] } });
+  assert.equal(accepted['type'], 'pulled');
+  const clean = await app.send({ type: 'inspect' });
+  assert.equal(clean['sourceBase'], undefined); assert.equal(clean['changed'], 0); assert.equal(app.variable('space').id, id);
+  // Undo can restore only source data, with no native variable value difference.
+  writeStored(app.root, 'foundry-snapshot-head', { bundle: base, receipt: '', workspace: 'a'.repeat(64) }); app.restart();
+  const undone = await app.send({ type: 'inspect' });
+  assert(isBundle(undone['sourceBase'])); assert.equal(undone['sourceBase'].revision, next.revision);
+  assert(Number(undone['changed']) > 0); 
 });

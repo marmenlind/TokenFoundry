@@ -1,6 +1,10 @@
-import { isBundle, isFigmaValue, matchesVariableType, sameSourceValue, sameLocalValue } from '../integrations/figma/contract.ts';
+import { readSourceAcknowledgement, saveSourceAcknowledgement } from './source-acknowledgement.ts';
+import { isSourceForms, restoreSourceForms, saveSourceForms } from './source-forms.ts';
+import type { SourceForm } from './source-forms.ts';
+import { sourceDigest } from '../integrations/figma/source-revision.ts';
+import { isBundle, isTokenProposal, isFigmaValue, matchesVariableType, sameSourceValue, sameLocalValue } from '../integrations/figma/contract.ts';
 import { isFigmaEasing, isCubicEasing, sourceEasing, roundedEasing, easingPoints } from '../integrations/figma/easing.ts';
-import type { FigmaBundle, FigmaValue, VariableRow } from '../integrations/figma/contract.ts';
+import type { FigmaBundle, FigmaValue, TokenProposal, VariableRow } from '../integrations/figma/contract.ts';
 import { acknowledgedPull, changedValues, importedValue, isAcknowledgement, isLocalValue, isPullChoice, pullConflicts, pullValues } from '../integrations/figma/merge.ts';
 import type { FigmaAcknowledgement, LocalValue, PullChoice } from '../integrations/figma/merge.ts';
 import { isRecord, isUnknownArray } from '../lib/json.ts';
@@ -22,6 +26,7 @@ const initialOwner = 'foundry-import-initial';
 const collectionOwner = 'foundry-collection';
 const mappingVersion = '4:' + (libraryAdapter?.name ?? 'generic');
 let bundle: FigmaBundle | undefined;
+let sourceBase: FigmaBundle | undefined;
 const sourceScales = new WeakMap<FigmaBundle, ReadonlyMap<string, number>>();
 function numberScale(path: string, source = bundle) {
   if (!source) return libraryAdapter?.numberScale?.(path) ?? 1;
@@ -60,12 +65,12 @@ let intentId = '';
 let intentSequence = 0;
 let consumedHere = false;
 let startupError = '';
-interface SavedSnapshot { bundle: FigmaBundle; receipt: string; workspace?: string }
-const isSavedSnapshot = (value: unknown): value is SavedSnapshot => isRecord(value) && isBundle(value['bundle']) && typeof value['receipt'] === 'string' && (value['workspace'] === undefined || typeof value['workspace'] === 'string');
+interface SavedSnapshot { bundle: FigmaBundle; sourceBase?: FigmaBundle; receipt: string; workspace?: string }
+const isSavedSnapshot = (value: unknown): value is SavedSnapshot => isRecord(value) && isBundle(value['bundle']) && (value['sourceBase'] === undefined || isBundle(value['sourceBase'])) && typeof value['receipt'] === 'string' && (value['workspace'] === undefined || typeof value['workspace'] === 'string');
 type StoredValues = { path: string; value: LocalValue }[];
-interface PullJournal { next: FigmaBundle; beforeRevision: string; local: StoredValues; desired: StoredValues; receipt?: FigmaAcknowledgement; adoption?: AdoptionPlan; workspace?: string }
+interface PullJournal { next: FigmaBundle; sourceBase?: FigmaBundle; beforeRevision: string; local: StoredValues; desired: StoredValues; receipt?: FigmaAcknowledgement; adoption?: AdoptionPlan; workspace?: string }
 const isStoredValues = (value: unknown): value is StoredValues => isUnknownArray(value) && value.every(row => isRecord(row) && typeof row['path'] === 'string' && isLocalValue(row['value']));
-const isPullJournal = (value: unknown): value is PullJournal => isRecord(value) && isBundle(value['next']) && typeof value['beforeRevision'] === 'string' &&
+const isPullJournal = (value: unknown): value is PullJournal => isRecord(value) && isBundle(value['next']) && (value['sourceBase'] === undefined || isBundle(value['sourceBase'])) && typeof value['beforeRevision'] === 'string' &&
   isStoredValues(value['local']) && isStoredValues(value['desired']) && (value['receipt'] === undefined || isAcknowledgement(value['receipt'])) &&
   (value['workspace'] === undefined || typeof value['workspace'] === 'string' && /^[a-f0-9]{64}$/u.test(value['workspace'])) &&
   (value['adoption'] === undefined || isRecord(value['adoption']) && typeof value['adoption']['collection'] === 'string' && isUnknownArray(value['adoption']['choices']) && value['adoption']['choices'].every(isVariableAdoption) &&
@@ -76,7 +81,7 @@ const storedValues = (values: ReadonlyMap<string, LocalValue>): StoredValues => 
 function readBundle(): FigmaBundle | undefined {
   snapshotHead = figma.root.getPluginData('foundry-snapshot-head');
   const saved = readStored(figma.root, 'foundry-snapshot-head', isSavedSnapshot);
-  if (saved) { lastReceipt = saved.receipt; snapshotWorkspace = saved.workspace ?? ''; return saved.bundle; }
+  if (saved) { sourceBase = saved.sourceBase; lastReceipt = saved.receipt; snapshotWorkspace = saved.workspace ?? ''; return saved.bundle; }
   const count = Number(figma.root.getPluginData('foundry-snapshot-count'));
   if (!count) return undefined;
   const value: unknown = JSON.parse(Array.from({ length: count }, (_, index) => figma.root.getPluginData('foundry-snapshot-' + index)).join(''));
@@ -84,12 +89,12 @@ function readBundle(): FigmaBundle | undefined {
   return value;
 }
 
-function saveBundle(next: FigmaBundle, receipt = lastReceipt) {
-  writeStored(figma.root, 'foundry-snapshot-head', { bundle: next, receipt, ...(workspaceId ? { workspace: workspaceId } : {}) });
+function saveBundle(next: FigmaBundle, receipt = lastReceipt, authoredBase?: FigmaBundle) {
+  writeStored(figma.root, 'foundry-snapshot-head', { bundle: next, ...(authoredBase ? { sourceBase: authoredBase } : {}), receipt, ...(workspaceId ? { workspace: workspaceId } : {}) });
   snapshotHead = figma.root.getPluginData('foundry-snapshot-head');
   lastReceipt = receipt;
   snapshotWorkspace = workspaceId;
-  bundle = next;
+  bundle = next; sourceBase = authoredBase;
 }
 
 function refreshSnapshot() {
@@ -161,7 +166,8 @@ function scopes(row: VariableRow): VariableScope[] {
 const variableFingerprint = (collection: VariableCollection, all: readonly Variable[]) => JSON.stringify({ modes: collection.modes,
   variables: all.filter(variable => variable.variableCollectionId === collection.id).map(variable => ({ id: variable.id, name: variable.name, type: variable.resolvedType, values: variable.valuesByMode })).toSorted((a, b) => a.id.localeCompare(b.id)) });
 
-async function pull(next: FigmaBundle, choices?: readonly PullChoice[], expectedLocal?: ReadonlyMap<string, LocalValue>, acknowledgement?: FigmaAcknowledgement, journal?: PullJournal, approved?: AdoptionPlan, notice?: string) {
+async function pull(next: FigmaBundle, choices?: readonly PullChoice[], expectedLocal?: ReadonlyMap<string, LocalValue>, acknowledgement?: FigmaAcknowledgement, journal?: PullJournal, approved?: AdoptionPlan, notice?: string, authoredBase?: FigmaBundle) {
+  const pendingSourceBase = journal?.sourceBase ?? authoredBase;
   if (startupError) throw new Error(startupError);
   if (readJournal() && !journal) throw new Error('Resume the interrupted pull before importing another snapshot.');
   post({ type: 'progress', message: 'Reading existing Figma variables…' }, { origin: '*' });
@@ -287,7 +293,7 @@ async function pull(next: FigmaBundle, choices?: readonly PullChoice[], expected
   const resumedReversion = persisted && receipt && next.revision !== receipt.sourceRevision && persisted.bundle.revision === bundle?.revision && persisted.bundle.revision === receipt.sourceRevision &&
     sameSourceValue(persisted.bundle.files, bundle.files) && persisted.bundle.variables.length === next.variables.length &&
     persisted.bundle.variables.every(row => sameLocalValue(importedValue(row), desired.get(row.path)));
-  if (!switchingWorkspace && existing && existing.name === next.name + ' · Tokens' && metadataCurrent && (persistedTarget || resumedReversion) &&
+  if (!sourceBase && !pendingSourceBase && !switchingWorkspace && existing && existing.name === next.name + ' · Tokens' && metadataCurrent && (persistedTarget || resumedReversion) &&
     !journal && !figma.root.getPluginData('foundry-operation') && [...desired].every(([path, value]) => sameLocalValue(local.get(path), value))) {
     // Native Undo/Redo also restores document metadata. When it already restored
     // this source and the desired values, acknowledge in memory without another
@@ -300,7 +306,7 @@ async function pull(next: FigmaBundle, choices?: readonly PullChoice[], expected
     post({ type: 'pulled', revision: next.revision, count: next.variables.length, unchanged: true }, { origin: '*' });
     return;
   }
-  if (!switchingWorkspace && existing && metadataCurrent && bundle?.revision === next.revision && !journal && !figma.root.getPluginData('foundry-operation') && effective === local && [...desired].every(([path, value]) => sameLocalValue(local.get(path), value))) {
+  if (!sourceBase && !pendingSourceBase && !switchingWorkspace && existing && metadataCurrent && bundle?.revision === next.revision && !journal && !figma.root.getPluginData('foundry-operation') && effective === local && [...desired].every(([path, value]) => sameLocalValue(local.get(path), value))) {
     if (existing.name !== next.name + ' · Tokens') existing.name = next.name + ' · Tokens';
     await inspect();
     post({ type: 'pulled', revision: next.revision, count: next.variables.length, unchanged: true }, { origin: '*' });
@@ -310,7 +316,7 @@ async function pull(next: FigmaBundle, choices?: readonly PullChoice[], expected
     const previous = rows.get(row.path);
     if (previous && previous.resolvedType !== row.type) throw new Error('Variable type changed: ' + row.path + '. Migrate this binding explicitly.');
   }
-  writeStored(figma.root, 'foundry-operation-head', { next, beforeRevision: bundle?.revision ?? '', local: storedValues(local), desired: storedValues(desired), ...(receipt ? { receipt } : {}), ...(adoption ? { adoption } : {}), ...(targetWorkspace ? { workspace: targetWorkspace } : {}) });
+  writeStored(figma.root, 'foundry-operation-head', { next, ...(pendingSourceBase ? { sourceBase: pendingSourceBase } : {}), beforeRevision: bundle?.revision ?? '', local: storedValues(local), desired: storedValues(desired), ...(receipt ? { receipt } : {}), ...(adoption ? { adoption } : {}), ...(targetWorkspace ? { workspace: targetWorkspace } : {}) });
   const collection = existing ?? figma.variables.createVariableCollection(next.name + ' · Tokens');
   collection.setPluginData(collectionOwner, '1');
   collection.name = next.name + ' · Tokens';
@@ -374,7 +380,8 @@ async function pull(next: FigmaBundle, choices?: readonly PullChoice[], expected
   }
   collection.setPluginData('foundry-mapping-version', mappingVersion);
   if (targetWorkspace !== undefined) activateWorkspace(targetWorkspace);
-  saveBundle(next, receipt?.id);
+  if (receipt && !pendingSourceBase && (sourceBase || await readSourceAcknowledgement(figma, workspaceId))) await saveSourceAcknowledgement(figma, { bundle: next, receipt: receipt.id, workspace: workspaceId });
+  saveBundle(next, receipt?.id, pendingSourceBase);
   conceptFile = false; libraryPull = false;
   pullWorkspace = undefined;
   consumedHere = !!receipt;
@@ -388,6 +395,12 @@ async function pull(next: FigmaBundle, choices?: readonly PullChoice[], expected
 
 async function inspect() {
   refreshSnapshot();
+  if (bundle) {
+    const acknowledgedSource = await readSourceAcknowledgement(figma, workspaceId);
+    if (acknowledgedSource && !isOlderReceipt(acknowledgedSource.receipt, lastReceipt)) {
+      sourceBase = sameSourceValue(bundle.files, acknowledgedSource.bundle.files) ? undefined : acknowledgedSource.bundle;
+    }
+  }
   let document = figma.root.getPluginData('foundry-document-identity') || figma.fileKey;
   if (!document) { document = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2); figma.root.setPluginData('foundry-document-identity', document); }
   const selection = figma.currentPage?.selection ?? [];
@@ -410,7 +423,9 @@ async function inspect() {
   const local = collection && !unitConflicts.length ? localValues(rows, collection.defaultModeId) : new Map<string, LocalValue>();
   let changed = 0;
   let issue = startupError || (collection && collection.modes.length !== 1 ? 'Additional Figma modes require an explicit source mapping. Changes cannot be sent until those modes are mapped.' : '');
-  try { changed = bundle ? changedValues(bundle, local).changes.length : 0; }
+  try { changed = bundle ? changedValues(bundle, local).changes.length : 0;
+    if (sourceBase && bundle) changed += sourceBase.files.filter(file => bundle?.files.find(item => item.path === file.path)?.text !== file.text).length + bundle.files.filter(file => !sourceBase?.files.some(item => item.path === file.path)).length;
+  }
   catch (error) { issue = error instanceof Error ? error.message : String(error); }
   if (bundle && !issue && !unitConflicts.length) {
     try {
@@ -419,15 +434,26 @@ async function inspect() {
     } catch (error) { issue = error instanceof Error ? error.message : 'Native submission recovery could not be saved on this device.'; }
   }
   if (unitConflicts.length) issue = 'A value changed during native unit conversion. Choose its units before resuming the pull.';
-  post({ type: 'state', bundle, changed, acknowledgedReceipt: lastReceipt, intentId, intentSequence,
+  post({ type: 'state', bundle, ...(sourceBase ? { sourceBase } : {}), changed, acknowledgedReceipt: lastReceipt, intentId, intentSequence,
     local: [...local].map(([path, value]) => ({ path, value })), collectionId: collection?.id,
     recovery: !!readJournal() || figma.root.getPluginData('foundry-operation') !== '', unitConflicts, ...(issue ? { issue } : {}) }, { origin: '*' });
   const sourcePaths = new Set(bundle?.variables.map(row => row.path));
   post({ type: 'library-available', name: libraryAdapter?.name ?? '', compatible: !!bundle && !!libraryAdapter && (libraryAdapter.required ?? []).every(path => sourcePaths.has(path)) }, { origin: '*' });
 }
 
-async function handle(message: { type?: string; bundle?: FigmaBundle; path?: string; value?: FigmaValue; expected?: LocalValue; revision?: string; expectedNative?: number; alias?: string; id?: string; origin?: string; choices?: PullChoice[]; adoptions?: VariableAdoption[]; acknowledgement?: FigmaAcknowledgement; connection?: string; workspace?: string; name?: string; expires?: number; concept?: boolean; forms?: TokenForm[]; serial?: number }) {
+async function handle(message: { type?: string; bundle?: FigmaBundle; path?: string; value?: FigmaValue; expected?: LocalValue; revision?: string; sourceProposal?: TokenProposal; nativeValues?: StoredValues; sourceRevision?: string; expectedNative?: number; alias?: string; id?: string; origin?: string; choices?: PullChoice[]; adoptions?: VariableAdoption[]; acknowledgement?: FigmaAcknowledgement; connection?: string; workspace?: string; name?: string; expires?: number; concept?: boolean; forms?: TokenForm[]; sourceForms?: SourceForm[]; serial?: number }) {
   if (message.type === 'pull' && !message.bundle) throw new Error('The source snapshot message is incomplete.');
+  if (message.type === 'restore-source-forms' || message.type === 'save-source-forms') {
+    try {
+      if (message.type === 'restore-source-forms') post({ type: 'source-forms', forms: await restoreSourceForms(figma) }, { origin: '*' });
+      else {
+        if (!message.sourceForms) throw new Error('The source forms are incomplete.');
+        await saveSourceForms(figma, message.sourceForms);
+        post({ type: 'source-forms-saved' }, { origin: '*' });
+      }
+    } catch (error) { post({ type: 'source-forms-error', message: error instanceof Error ? error.message : 'Source forms could not be saved.' }, { origin: '*' }); }
+    return;
+  }
   if (message.type === 'restore-token-forms' || message.type === 'save-token-forms') {
     try {
       if (message.type === 'restore-token-forms') post({ type: 'saved-token-forms', forms: await restoreTokenForms(figma) }, { origin: '*' });
@@ -472,6 +498,25 @@ async function handle(message: { type?: string; bundle?: FigmaBundle; path?: str
   if (message.type === 'pull' && message.bundle && message.concept === false || message.type === 'resume-pull' && readJournal()) libraryPull = true;
   if (conceptFile && message.type !== 'cancel-pull' && !(libraryPull && ['pull', 'apply-reconciliation', 'refresh-reconciliation', 'resolve-pull', 'resume-pull'].includes(message.type ?? ''))) throw new Error('Concept files use shared library tokens. Open the library file to edit token definitions.');
   refreshSnapshot();
+  if (message.type === 'edit-source' && message.bundle && bundle) {
+    if (readJournal() || startupError) throw new Error('Finish the interrupted update before editing sources.');
+    if (message.revision !== bundle.revision || message.sourceRevision !== sourceBase?.revision) throw new Error('The source changed. Review your retained edit again.');
+    const { rows, collection } = await managed();
+    const current = collection ? localValues(rows, collection.defaultModeId) : new Map<string, LocalValue>();
+    if (!message.nativeValues || !sameSourceValue(storedValues(current), message.nativeValues)) throw new Error('Figma values changed. Review your retained source edit again.');
+    if (sourceDigest(message.bundle.files) !== message.bundle.revision) throw new Error('The source edit revision is invalid.');
+    const before = sourceBase ?? bundle;
+    // Authored work is saved even when a native type needs separate migration.
+    if (message.bundle.variables.some(row => rows.has(row.path) && rows.get(row.path)?.resolvedType !== row.type) || collection && collection.modes.length !== 1) {
+      figma.commitUndo();
+      saveBundle({ ...message.bundle, variables: bundle.variables }, lastReceipt, before);
+      await inspect();
+      post({ type: 'source-edited' }, { origin: '*' });
+      return;
+    }
+    await pull(message.bundle, undefined, current, undefined, undefined, undefined, undefined, before);
+    return;
+  }
   if (message.type === 'resolve-native-unit' && message.path && typeof message.value === 'number' && message.expectedNative !== undefined) {
     const { rows, collection } = await managed();
     const variable = rows.get(message.path);
@@ -526,6 +571,7 @@ async function handle(message: { type?: string; bundle?: FigmaBundle; path?: str
     return;
   }
   if (message.type === 'pull' && message.bundle) {
+    if (sourceBase && !message.acknowledgement && !sameSourceValue(bundle?.files, message.bundle.files)) throw new Error('Save or review the pending source edits before changing sources.');
     pendingPull = undefined;
     pendingReconciliation = undefined;
     pullWorkspace = message.workspace;
@@ -542,7 +588,13 @@ async function handle(message: { type?: string; bundle?: FigmaBundle; path?: str
     const local = localValues(rows, collection.defaultModeId);
     const observed = await observeSubmission(figma, bundle.revision, local, workspaceId, lastReceipt, consumedHere || !!workspaceId && snapshotWorkspace === workspaceId);
     intentId = observed.intentId; intentSequence = observed.intentSequence; lastReceipt = observed.receipt; consumedHere = false;
-    post({ type: 'proposal', ...(message.serial === undefined ? {} : { serial: message.serial }), proposal: await identifySubmission(changedValues(bundle, local), lastReceipt, message.id ?? '', intentId, intentSequence) }, { origin: '*' });
+    let proposal = changedValues(bundle, local);
+    if (sourceBase) {
+      if (!message.sourceProposal || message.sourceProposal.sourceRevision !== sourceBase.revision || message.revision !== bundle.revision || !message.nativeValues || !sameSourceValue(message.nativeValues, storedValues(local))) throw new Error('Refresh the source edits before sending them.');
+      for (const change of message.sourceProposal.changes) if (!change.source || change.before !== (sourceBase.files.find(file => file.path === change.source?.file)?.text ?? null)) throw new Error('The source edit baseline is invalid.');
+      proposal = message.sourceProposal;
+    }
+    post({ type: 'proposal', ...(message.serial === undefined ? {} : { serial: message.serial }), proposal: await identifySubmission(proposal, lastReceipt, message.id ?? '', intentId, intentSequence) }, { origin: '*' });
     return;
   }
   if (message.type === 'edit' && message.path && bundle) {
@@ -591,17 +643,21 @@ async function handle(message: { type?: string; bundle?: FigmaBundle; path?: str
 }
 
 figma.showUI(__html__, { width: 520, height: 720, themeColors: true });
-try { bundle = readBundle(); } catch { startupError = 'The saved source snapshot is damaged. Restore the file before importing.'; }
+try { bundle = readBundle(); workspaceId = snapshotWorkspace; } catch { startupError = 'The saved source snapshot is damaged. Restore the file before importing.'; }
 const receive: MessageEventHandler = (message: unknown) => {
   if (!isRecord(message)) return;
   const type = message['type'];
   if (typeof type !== 'string') return;
   const input = { type, ...(isBundle(message['bundle']) ? { bundle: message['bundle'] } : {}),
+    ...(isTokenProposal(message['sourceProposal']) ? { sourceProposal: message['sourceProposal'] } : {}),
+    ...(typeof message['sourceRevision'] === 'string' ? { sourceRevision: message['sourceRevision'] } : {}),
+    ...(isStoredValues(message['nativeValues']) ? { nativeValues: message['nativeValues'] } : {}),
     ...(typeof message['client'] === 'string' && /^[a-f0-9]{64}$/u.test(message['client']) ? { client: message['client'] } : {}),
     ...(typeof message['connection'] === 'string' ? { connection: message['connection'] } : {}),
     ...(typeof message['name'] === 'string' ? { name: message['name'] } : {}),
     ...(typeof message['workspace'] === 'string' && /^[a-f0-9]{64}$/u.test(message['workspace']) ? { workspace: message['workspace'] } : {}),
     ...(typeof message['concept'] === 'boolean' ? { concept: message['concept'] } : {}),
+    ...(isSourceForms(message['sourceForms']) ? { sourceForms: message['sourceForms'] } : {}),
     ...(isTokenFormEntries(message['forms']) ? { forms: message['forms'] } : {}),
     ...(typeof message['serial'] === 'number' && Number.isSafeInteger(message['serial']) && message['serial'] > 0 ? { serial: message['serial'] } : {}),
     ...(typeof message['expires'] === 'number' && Number.isFinite(message['expires']) ? { expires: message['expires'] } : {}),

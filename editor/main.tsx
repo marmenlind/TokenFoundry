@@ -1937,7 +1937,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
           disabled: menuDisabled || !dirty || !hasChanges, run: manageChanges },
         {
           label: 'Export JSON changes (.json)', icon: <FileDiff aria-hidden="true" />, disabled: menuDisabled || !hasChanges,
-          title: 'Token value changes with their old and new values.',
+          title: 'Authored changes with their original values or source text.',
           run: () => { void exportJsonChanges(data).then(proposal => download('token-proposal.json', JSON.stringify(proposal, null, 2), 'application/json')).catch((failure: unknown) => setError(errorMessage(failure))); },
         },
         {
@@ -2660,7 +2660,7 @@ function Editor({ Connector, proposalLink }: { Connector: ComponentType<Workspac
       }} />}
     <ActionDialog open={importChanges} busy={busy} title="Import token changes" onOpenChange={(open) => {
       if (!busy && !open) { setImportChanges(false); setError(''); }
-    }} description="Choose JSON value changes or a .patch file. Review the changes before applying them."
+    }} description="Choose JSON changes or a .patch file. Review the changes before applying them."
       actions={<Button disabled={busy} onClick={() => changesInput.current?.click()}>Choose file…</Button>}>
       {importChanges && error && <Alert variant="destructive"><AlertDescription className="scroll-list-md overflow-auto whitespace-pre-wrap">{error}</AlertDescription></Alert>}
     </ActionDialog>

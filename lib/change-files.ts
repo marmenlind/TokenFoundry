@@ -4,9 +4,11 @@ import type { RepositoryChoice, RepositoryConflict } from './repository-merge.ts
 import { diffFile, NoChanges, openWorkspace, parseProposal, reviewImportedSources, reviewProposal, workspaceChanges } from './workspace.ts';
 import type { Workspace } from './workspace.ts';
 import { isProjectFile, maximumProjectPayloadBytes, projectRoot, projectSources, readProject, validProjectPath } from './project.ts';
-import { sameSourceValue } from '../integrations/figma/contract.ts';
+import { isTokenProposal, sameSourceValue } from '../integrations/figma/contract.ts';
 import type { TokenProposal } from '../integrations/figma/contract.ts';
 import { sourceRevision } from '../integrations/figma/projection.ts';
+import { hasSourceChanges, sourceChangeFiles, sourceChanges } from '../integrations/figma/source-changes.ts';
+import { parseJson } from './json.ts';
 
 function patchPath(name: string | undefined): string | undefined {
   if (name === '/dev/null') return undefined;
@@ -53,6 +55,16 @@ export function reviewPatch(workspace: Workspace, text: string, choices: readonl
 }
 
 export function reviewJsonChanges(workspace: Workspace, text: string, choices: readonly RepositoryChoice[] = []) {
+  const document = parseJson(text);
+  if (isTokenProposal(document) && hasSourceChanges(document)) {
+    const before = new Map(workspace.files.map(file => [file.path, file.text]));
+    for (const change of document.changes) {
+      if (!change.source || change.before !== null && typeof change.before !== 'string') throw new Error('Source and value edits cannot be mixed.');
+      if (change.before === null) before.delete(change.source.file); else before.set(change.source.file, change.before);
+    }
+    const baseline = sources(before), incoming = sourceChangeFiles(baseline, document);
+    return reviewImportedSources(workspace, mergeRepositorySources(baseline, workspace.files, incoming, choices));
+  }
   const changes = parseProposal(text), conflicts: RepositoryConflict[] = [];
   const selected = new Map(choices.map(choice => [choice.id, choice]));
   let unresolved = false;
@@ -80,17 +92,23 @@ export function reviewJsonChanges(workspace: Workspace, text: string, choices: r
 export const reviewChangeFile = (workspace: Workspace, text: string, format: 'json' | 'patch', choices: readonly RepositoryChoice[] = []) =>
   format === 'patch' ? reviewPatch(workspace, text, choices) : reviewJsonChanges(workspace, text, choices);
 
-/** JSON proposals carry value edits. Refuse to silently omit other authored work. */
+/** Keep simple value proposals compact and include complete source edits otherwise. */
 export async function exportJsonChanges(workspace: Workspace): Promise<TokenProposal> {
   const baseline = openWorkspace(workspace.name, workspace.baseline, false);
   const changes = [...workspace.graph.tokens].flatMap(([path, token]) => {
     const before = baseline.graph.tokens.get(path);
     return before && !sameSourceValue(before.value, token.value) ? [{ path, before: before.value, after: token.value }] : [];
   });
-  if (!changes.length) throw new Error('No value changes to export. Use a patch for source or structural changes.');
-  const replayed = reviewProposal(baseline, JSON.stringify({ schemaVersion: 1, changes })).next;
-  if (workspaceChanges({ baseline: replayed.files, files: workspace.files }).length) throw new Error('JSON changes only contain token values. Export a patch to include all source, metadata or structural edits.');
-  return { schemaVersion: 1, sourceRevision: await sourceRevision(workspace.baseline.map(({ path, text }) => ({ path, text }))), changes };
+  const revision = await sourceRevision(workspace.baseline.map(({ path, text }) => ({ path, text })));
+  if (changes.length) {
+    try {
+      const replayed = reviewProposal(baseline, JSON.stringify({ schemaVersion: 1, changes })).next;
+      if (!workspaceChanges({ baseline: replayed.files, files: workspace.files }).length) return { schemaVersion: 1, sourceRevision: revision, changes };
+    } catch { /* Structural edits use complete source preimages below. */ }
+  }
+  const proposal = sourceChanges({ files: [...workspace.baseline], revision }, workspace);
+  if (!proposal.changes.length) throw new NoChanges();
+  return proposal;
 }
 
 export const exportPatch = (workspace: Workspace) => workspaceChanges(workspace).map(diffFile).join('');

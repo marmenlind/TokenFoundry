@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Button, Card, Select, SelectOption, TextField } from '@token-catalog/forge-react';
+import { Button, Card, Select, SelectOption, TextArea, TextField } from '@token-catalog/forge-react';
 import type { VariableRow } from './contract.ts';
 import { sameLocalValue, sameSourceValue } from './contract.ts';
 import type { LocalValue, PullChoice, PullConflict } from './merge.ts';
@@ -71,7 +71,7 @@ export function ConflictReview({ conflicts, rows, busy, applying, apply, cancel,
     <ul>{conflicts.map(item => {
       const row = byPath.get(item.path);
       return <li key={item.path}>
-        <Card variant="outlined" headline={item.path} headlineAs="h3">
+        <Card variant="outlined" headline={item.source ? item.source.file + (item.source.parts.length ? ' · ' + item.source.parts.join('.') : '') : item.path} headlineAs="h3">
           <dl className="copy-small"><dt>Before</dt><dd>{withUnit(item.before, item.beforeUnit)}</dd>
             <dt>{submitted ? 'Submitted Figma' : 'Figma'}</dt><dd>{withUnit(item.local, item.beforeUnit)}</dd><dt>Foundry</dt><dd>{item.remote === null ? 'Removed from source' : withUnit(item.remote, item.remoteUnit)}</dd>
             {submitted && native && (!native.values.has(item.path) || !sameLocalValue(native.values.get(item.path), item.local)) && <><dt>Current Figma</dt><dd>{native.values.has(item.path) ? withUnit(native.values.get(item.path), nativeRows.get(item.path)?.unit) : 'Value unavailable'}</dd></>}</dl>
@@ -79,11 +79,11 @@ export function ConflictReview({ conflicts, rows, busy, applying, apply, cancel,
           <Select label="Resolution" aria-label={'Keep value for ' + item.path} value={choices.get(item.path) ?? ''} disabled={busy}
             onChange={event => update(item.path, { keep: event.target.value })}>
             <SelectOption value="">Choose a value…</SelectOption><SelectOption value="source">Use Foundry value</SelectOption>
-            {row?.editable && <SelectOption value="figma">{submitted ? 'Keep submitted Figma value' : 'Keep Figma value'}</SelectOption>}
-            {row?.editable && <SelectOption value="custom">Enter another value</SelectOption>}
+            {(row?.editable || item.source) && <SelectOption value="figma">{submitted ? 'Keep submitted Figma value' : 'Keep Figma value'}</SelectOption>}
+            {(row?.editable || item.source) && <SelectOption value="custom">Enter another value</SelectOption>}
             {row?.editable && <SelectOption value="alias">Reference another token</SelectOption>}
           </Select>
-          {retainedChoices.get(item.path) === 'custom' && row?.type === 'EASING' ? <EasingField value={custom.get(item.path) ?? ''} source={row.value} disabled={busy} onChange={text => update(item.path, { text })} /> : ['custom', 'alias'].includes(retainedChoices.get(item.path) ?? '') && row && <TextField
+          {retainedChoices.get(item.path) === 'custom' && item.source ? <TextArea label={item.source.kind === 'file' ? 'Source text' : 'Definition (JSON)'} value={custom.get(item.path) ?? ''} disabled={busy} onChange={event => update(item.path, { text: event.target.value })} /> : retainedChoices.get(item.path) === 'custom' && row?.type === 'EASING' ? <EasingField value={custom.get(item.path) ?? ''} source={row.value} disabled={busy} onChange={text => update(item.path, { text })} /> : ['custom', 'alias'].includes(retainedChoices.get(item.path) ?? '') && row && <TextField
             label={retainedChoices.get(item.path) === 'alias' ? 'Target token path' : row.type === 'COLOR' ? 'Color (#RRGGBBAA)' : 'Value' + (row.unit ? ' (' + row.unit + ')' : '')}
             disabled={busy} value={custom.get(item.path) ?? ''} onChange={event => update(item.path, { text: event.target.value })} />}
         </Card>
@@ -113,7 +113,7 @@ export function ConflictReview({ conflicts, rows, busy, applying, apply, cancel,
           if (!choice) throw new Error('Choose a value for ' + item.path + '.');
           const text = custom.get(item.path) ?? '';
           if (choice === 'alias' && !text.trim()) throw new Error('Enter a target token path.');
-          return { path: item.path, value: choice === 'source' ? item.remote : choice === 'figma' ? item.local : choice === 'alias' ? { alias: text.trim() } : row ? parseVariableValue(row, text) : null };
+          return { path: item.path, value: choice === 'source' ? item.remote : choice === 'figma' ? item.local : choice === 'alias' ? { alias: text.trim() } : item.source ? text : row ? parseVariableValue(row, text) : null };
         });
         setError(''); apply(next);
       } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }

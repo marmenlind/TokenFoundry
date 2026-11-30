@@ -102,10 +102,11 @@ await test('patch import supports explicit file creation and deletion and reject
   assert.throws(() => reviewPatch(occupied, createTwoFilesPatch('a/tokens.json', 'b/renamed.tokens.json', original, original)), RepositoryConflicts);
 });
 
-await test('JSON export never silently drops structural, metadata or source edits; patches retain them', async () => {
+await test('JSON and patch exports retain metadata and source edits', async () => {
   const work = baseline();
   const changed = reviewMetadata(edit(work, 'gap', 12), 'tokens.json', 'gap', { $description: 'New description' }).next;
-  await assert.rejects(exportJsonChanges(changed), /Export a patch/u);
+  const json = reviewJsonChanges(work, JSON.stringify(await exportJsonChanges(changed))).next;
+  assert.deepEqual(workspaceChanges(json), workspaceChanges(changed));
   const imported = reviewPatch(work, exportPatch(changed)).next;
   assert.deepEqual(workspaceChanges(imported), workspaceChanges(changed));
   assert.equal(imported.graph.tokens.get('gap')?.node.$description, 'New description');

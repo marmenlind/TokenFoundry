@@ -2,6 +2,7 @@ import { isJsonValue, isRecord, isUnknownArray } from '../../lib/json.ts';
 import type { JsonValue } from '../../lib/json.ts';
 import { isFigmaEasing, isCubicEasing } from './easing.ts';
 import type { FigmaEasing } from './easing.ts';
+import { validProjectPath } from '../../lib/project-path.ts';
 
 export interface SourceFile { path: string; text: string }
 export interface FigmaColor { r: number; g: number; b: number; a: number }
@@ -37,7 +38,7 @@ export interface TokenProposal {
   workspaceId?: string;
   intentId?: string;
   intentSequence?: number;
-  changes: { path: string; before: JsonValue; after: JsonValue }[];
+  changes: { path: string; before: JsonValue; after: JsonValue; source?: { file: string; id?: string } }[];
 }
 export const maximumBytes = 8 * 1024 * 1024;
 export function sourceFiles(value: unknown): value is SourceFile[] {
@@ -92,5 +93,7 @@ export function isTokenProposal(value: unknown): value is TokenProposal {
     (value['intentId'] === undefined && value['intentSequence'] === undefined || typeof value['intentId'] === 'string' && /^[a-f0-9]{64}$/u.test(value['intentId']) && typeof value['intentSequence'] === 'number' && Number.isSafeInteger(value['intentSequence']) && value['intentSequence'] > 0) &&
     /^[a-f0-9]{64}$/u.test(value['sourceRevision']) && (value['submissionId'] === undefined || typeof value['submissionId'] === 'string' && /^[a-f0-9]{64}$/u.test(value['submissionId']) && typeof value['acknowledgedReceipt'] === 'string' && typeof value['workspaceId'] === 'string') &&
     (value['acknowledgedReceipt'] === undefined || typeof value['acknowledgedReceipt'] === 'string') && isUnknownArray(value['changes']) &&
-    value['changes'].every(row => isRecord(row) && typeof row['path'] === 'string' && isJsonValue(row['before']) && isJsonValue(row['after']));
+    value['changes'].every(row => isRecord(row) && typeof row['path'] === 'string' && isJsonValue(row['before']) && isJsonValue(row['after']) &&
+      (row['source'] === undefined || isRecord(row['source']) && typeof row['source']['file'] === 'string' && validProjectPath(row['source']['file']) &&
+        (row['source']['id'] === undefined || typeof row['source']['id'] === 'string') && (row['before'] === null || typeof row['before'] === 'string') && (row['after'] === null || typeof row['after'] === 'string')));
 }

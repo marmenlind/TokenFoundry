@@ -1,3 +1,5 @@
+import type { RepositoryConflict } from './repository-conflict.ts';
+export type { RepositoryConflict } from './repository-conflict.ts';
 import { applyEdits, findNodeAtLocation, modify, parseTree } from 'jsonc-parser';
 import { isJsonObject, isRecord, isUnknownArray, parseJson } from './json.ts';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -7,13 +9,10 @@ import { formatOptions } from './structure.ts';
 import { isProjectFile, parseProject, projectSources } from './project.ts';
 import { alignProjectSources, sourceIdentities } from './source-renames.ts';
 import type { SourceRenameChoice } from './source-renames.ts';
+import { utf8Bytes } from './utf8.ts';
 
-interface Source { readonly path: string; readonly text: string }
 type Value = JsonValue | undefined;
-export interface RepositoryConflict {
-  id: string; file: string; parts: string[]; kind: 'value' | 'file';
-  before: Value; draft: Value; repository: Value;
-}
+interface Source { readonly path: string; readonly text: string }
 export interface RepositoryChoice { id: string; keep: 'draft' | 'repository' | 'custom'; value?: JsonValue }
 export interface RepositoryChoiceDraft { id: string; keep: RepositoryChoice['keep']; text: string }
 export const isRepositoryChoiceDraft = (value: unknown): value is RepositoryChoiceDraft => isRecord(value) && typeof value['id'] === 'string' && typeof value['text'] === 'string' &&
@@ -43,7 +42,7 @@ function canonical(value: Value): unknown {
   return [true, value];
 }
 export function conflictRevision(before: Value, draft: Value, repository: Value, identity?: JsonValue) {
-  return [...sha256(new TextEncoder().encode(JSON.stringify([before, draft, repository, ...(identity === undefined ? [] : [identity])].map(canonical))))].map(byte => byte.toString(16).padStart(2, '0')).join('');
+  return [...sha256(utf8Bytes(JSON.stringify([before, draft, repository, ...(identity === undefined ? [] : [identity])].map(canonical))))].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
 function equal(a: Value, b: Value): boolean {
   if (isJsonObject(a) && isJsonObject(b)) {

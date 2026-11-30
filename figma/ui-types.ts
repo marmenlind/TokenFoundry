@@ -33,6 +33,7 @@ export interface FileContext {
 }
 
 export interface NativeSnapshot {
+  sourceBase?: FigmaBundle;
   bundle?: FigmaBundle;
   local: ReadonlyMap<string, unknown>;
   changed: number;
