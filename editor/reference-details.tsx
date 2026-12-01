@@ -100,7 +100,7 @@ function References({ path, data, jump, disabled }: ReferenceDetailsProps) {
 function RelationshipRow({ path, disabled, jump, detail, children }: {
   path: string | undefined; disabled: boolean; jump: (path: string) => void; detail: string; children: string;
 }) {
-  return <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-space50">
+  return <div className="token-relationship-row grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-space50">
     <div className="min-w-0">
       <code className="token-relationship-path wrap-anywhere">{children}</code>
       {detail && <div className="token-editor-support">{detail}</div>}

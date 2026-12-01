@@ -39,3 +39,29 @@ export function requireValue<T>(value: T | undefined, label: string): T {
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Unknown error.';
 }
+
+function formatUuidBytes(bytes: ArrayLike<number>): string {
+  const copy = Array.from({ length: 16 }, (_, index) => bytes[index] ?? 0);
+  copy[6] = ((copy[6] ?? 0) & 0x0f) | 0x40;
+  copy[8] = ((copy[8] ?? 0) & 0x3f) | 0x80;
+  const hex = copy.map(byte => byte.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+export function randomUuid(): string {
+  const webCrypto = Reflect.get(globalThis, 'crypto');
+  if (webCrypto && typeof webCrypto === 'object') {
+    const nativeRandomUuid: unknown = Reflect.get(webCrypto, 'randomUUID');
+    if (typeof nativeRandomUuid === 'function') {
+      const value: unknown = Reflect.apply(nativeRandomUuid, webCrypto, []);
+      if (typeof value === 'string') return value;
+    }
+    const getRandomValues: unknown = Reflect.get(webCrypto, 'getRandomValues');
+    if (typeof getRandomValues === 'function') {
+      const bytes = new Uint8Array(16);
+      Reflect.apply(getRandomValues, webCrypto, [bytes]);
+      return formatUuidBytes(bytes);
+    }
+  }
+  return formatUuidBytes(Array.from({ length: 16 }, () => Math.floor(Math.random() * 256)));
+}

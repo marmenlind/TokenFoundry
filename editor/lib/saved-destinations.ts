@@ -10,7 +10,7 @@ export async function handleAccess(handle: FileSystemHandle, request = false) {
   return state === 'granted' ? state : request && handle.requestPermission ? handle.requestPermission({ mode: 'readwrite' }) : state;
 }
 
-interface Destinations { archive?: FileSystemFileHandle; folder?: FileSystemDirectoryHandle }
+interface Destinations { folder?: FileSystemDirectoryHandle }
 function database(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open('foundry-destinations', 1);
@@ -27,14 +27,13 @@ export async function savedDestinations(id: string): Promise<Destinations> {
       read.addEventListener('success', () => {
         const value: unknown = read.result;
         if (!value || typeof value !== 'object') { resolve({}); return; }
-        resolve({ ...('archive' in value && value.archive instanceof FileSystemFileHandle ? { archive: value.archive } : {}),
-          ...('folder' in value && value.folder instanceof FileSystemDirectoryHandle ? { folder: value.folder } : {}) });
+        resolve('folder' in value && typeof FileSystemDirectoryHandle !== 'undefined' && value.folder instanceof FileSystemDirectoryHandle ? { folder: value.folder } : {});
       });
       read.addEventListener('error', () => reject(read.error ?? new Error('Saved destinations are unavailable.')));
     });
   } finally { db.close(); }
 }
-export async function rememberDestination(id: string, kind: keyof Destinations, handle: FileSystemFileHandle | FileSystemDirectoryHandle) {
+export async function rememberDestination(id: string, kind: keyof Destinations, handle: FileSystemDirectoryHandle) {
   const db = await database();
   try {
     await new Promise<void>((resolve, reject) => {
@@ -47,6 +46,19 @@ export async function rememberDestination(id: string, kind: keyof Destinations, 
       transaction.addEventListener('complete', () => resolve());
       transaction.addEventListener('error', () => reject(transaction.error ?? new Error('The destination could not be remembered.')));
       transaction.addEventListener('abort', () => reject(transaction.error ?? new Error('The destination could not be remembered.')));
+    });
+  } finally { db.close(); }
+}
+
+export async function disconnectFolder(id: string) {
+  const db = await database();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction('locations', 'readwrite');
+      transaction.objectStore('locations').delete(id);
+      transaction.addEventListener('complete', () => resolve());
+      transaction.addEventListener('error', () => reject(transaction.error ?? new Error('The folder connection could not be removed.')));
+      transaction.addEventListener('abort', () => reject(transaction.error ?? new Error('The folder connection could not be removed.')));
     });
   } finally { db.close(); }
 }

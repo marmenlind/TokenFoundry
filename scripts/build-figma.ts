@@ -14,11 +14,11 @@ const adapter = process.env['FOUNDRY_FIGMA_LIBRARY'];
 const plugins: Plugin[] = adapter ? [{ name: 'design-system-library', setup(context) {
   context.onResolve({ filter: /^\.\/library-adapter\.ts$/ }, () => ({ path: resolve(adapter) }));
 } }] : [];
-await build({ entryPoints: ['figma/code.ts'], bundle: true, format: 'iife', target: 'es2020',
+await build({ entryPoints: ['figma/code.ts'], bundle: true, minify: true, format: 'iife', target: 'es2020',
   loader: { '.svg': 'text' },
   plugins,
   outfile: new URL('code.next.js', output).pathname.replace(/^\/(?=[A-Z]:)/u, '') });
-const result = await build({ entryPoints: ['figma/ui.tsx'], bundle: true, format: 'iife', target: 'es2022', write: false,
+const result = await build({ entryPoints: ['figma/ui.tsx'], bundle: true, minify: true, format: 'iife', target: 'es2022', write: false,
   outdir: 'dist/figma-ui', loader: { '.woff2': 'dataurl' }, define: { 'process.env.NODE_ENV': '"production"' } });
 const script = result.outputFiles.find(file => file.path.endsWith('.js'))?.text;
 const css = result.outputFiles.find(file => file.path.endsWith('.css'))?.text;

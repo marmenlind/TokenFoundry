@@ -1,6 +1,9 @@
+import { validProjectPath } from './project-path.ts';
+export { validProjectPath } from './project-path.ts';
 import { unzipSync, zipSync, strToU8 } from 'fflate';
-import { isJsonObject, parseJson } from './json.ts';
+import { isJsonObject, parseJson, randomUuid } from './json.ts';
 import { sha256 } from '@noble/hashes/sha2.js';
+import { utf8Bytes } from './utf8.ts';
 
 export const projectFile = 'foundry.project.json';
 export const isProjectFile = (path: string) => path === projectFile || path.endsWith('/' + projectFile);
@@ -23,15 +26,11 @@ const maximumBytes = maximumProjectBytes;
 const maximumFiles = maximumProjectFiles;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 function legacySourceId(project: string, path: string) {
-  const bytes = sha256(new TextEncoder().encode(project + '\n' + path));
+  const bytes = sha256(utf8Bytes(project + '\n' + path));
   const hex = [...bytes].slice(0, 16).map(byte => byte.toString(16).padStart(2, '0')).join('');
   return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-8' + hex.slice(13, 16) + '-a' + hex.slice(17, 20) + '-' + hex.slice(20);
 }
 
-export function validProjectPath(path: string): boolean {
-  return !!path && !/[\\:?#]/u.test(path) && !path.split('').some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127) &&
-    !path.split('/').some(part => !part || part === '.' || part === '..' || part.toLowerCase() === '.git');
-}
 
 function uniqueSourcePaths(paths: readonly string[]): boolean {
   const folded = paths.map(path => path.toLowerCase());
@@ -95,7 +94,7 @@ export function projectSources(name: string, sources: readonly ProjectSource[], 
   const previous = sources.find(file => isProjectFile(file.path));
   const prefix = previous ? previous.path.slice(0, -projectFile.length) : root ? root.replace(/\/$/u, '') + '/' : '';
   const project = previous ? parseProject(previous.text) : {
-    format: 'token-foundry/project' as const, schemaVersion: 2 as const, projectId: crypto.randomUUID(), name, files: [], sourceIds: {},
+    format: 'token-foundry/project' as const, schemaVersion: 2 as const, projectId: randomUuid(), name, files: [], sourceIds: {},
   };
   const files = sources.filter(file => !isProjectFile(file.path));
   if (files.some(file => !file.path.startsWith(prefix) || !validProjectPath(file.path.slice(prefix.length))) || !uniqueSourcePaths(files.map(file => file.path))) {
@@ -108,19 +107,22 @@ export function projectSources(name: string, sources: readonly ProjectSource[], 
   }
   const paths = files.map(file => file.path.slice(prefix.length)).toSorted();
   const next: ProjectManifest = { ...project, schemaVersion: 2, name, files: paths,
-    sourceIds: Object.fromEntries(paths.map(path => [path, ids[path] ?? crypto.randomUUID()])),
+    sourceIds: Object.fromEntries(paths.map(path => [path, ids[path] ?? randomUuid()])),
     ...(project.entrypoints ? { entrypoints: project.entrypoints.map(path => move && prefix + path === move.from ? move.to.slice(prefix.length) : path).filter(path => paths.includes(path)) } : {}) };
   const text = previous && JSON.stringify(project) === JSON.stringify(next) ? previous.text : JSON.stringify(next, null, 2) + '\n';
   parseProject(text);
   return [...files, { path: prefix + projectFile, text }];
 }
 
+export const projectDirectory = (name: string) => name.replace(/[^\p{L}\p{N}._ -]/gu, '-').replace(/^[. ]+|[. ]+$/gu, '') || 'Project';
+
 export function projectArchive(name: string, sources: readonly ProjectSource[]): Uint8Array<ArrayBuffer> {
   const files = projectSources(name, sources);
   readProject(files);
   if (files.reduce((size, file) => size + strToU8(file.text).byteLength, 0) > maximumBytes) throw new Error('Project sources exceed 8 MB.');
   const prefix = projectRoot(files);
-  const archive = Uint8Array.from(zipSync(Object.fromEntries(files.map(file => [file.path.slice(prefix.length), strToU8(file.text)]))));
+  const directory = projectDirectory(name) + '/';
+  const archive = Uint8Array.from(zipSync(Object.fromEntries(files.map(file => [directory + file.path.slice(prefix.length), strToU8(file.text)]))));
   if (archive.byteLength > maximumBytes) throw new Error('Project archive exceeds 8 MB.');
   return archive;
 }
@@ -142,5 +144,6 @@ export function openProjectArchive(bytes: Uint8Array): ProjectSource[] {
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   const sources = Object.entries(files).map(([path, content]) => ({ path, text: decoder.decode(content) }));
   if (!readProject(sources)) throw new Error('No ' + projectFile + ' found in this archive.');
-  return sources;
+  const prefix = projectRoot(sources);
+  return sources.map(file => ({ path: file.path.slice(prefix.length), text: file.text }));
 }

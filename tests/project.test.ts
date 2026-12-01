@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { zipSync, strToU8 } from 'fflate';
+import { zipSync, unzipSync, strToU8 } from 'fflate';
 import { openProjectArchive, parseProject, projectArchive, projectFile, projectSources, readProject } from '../lib/project.ts';
 import { discardWorkspaceChanges, openWorkspace, portableWorkspace, reviewAddSources, reviewCreateSource, reviewDelete, reviewEdit, reviewSourcePath, revertFileChange } from '../lib/workspace.ts';
 import { mergeRepositorySources } from '../lib/repository-merge.ts';
@@ -17,7 +17,9 @@ await test('prune, download and reopen a complete project without flattening or 
   assert.equal(original.graph.documentDiagnostics.length, 0);
   const projectId = readProject(original.files)?.projectId;
   const pruned = reviewDelete(original, ['extra']).next;
-  const files = openProjectArchive(projectArchive(pruned.name, pruned.files));
+  const archive = projectArchive(pruned.name, pruned.files);
+  assert.deepEqual(Object.keys(unzipSync(archive)).toSorted(), ['Playground/component.tokens.json', 'Playground/foundry.project.json', 'Playground/tokens/core.tokens.json']);
+  const files = openProjectArchive(archive);
   const reopened = openWorkspace(readProject(files)?.name ?? '', files);
   assert.equal(readProject(reopened.files)?.projectId, projectId);
   assert.equal(reopened.graph.resolved.get('button'), 8);

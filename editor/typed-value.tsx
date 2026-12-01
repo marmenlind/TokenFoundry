@@ -105,15 +105,11 @@ function StyledSelect({ label, value, options, change, busy, action }: {
   action?: ReactNode;
 }) {
   const id = useId();
-  return <div className="flex min-w-0 flex-col gap-space50">
-    <div className="flex items-center justify-between gap-space100">
-      <label htmlFor={id} className="token-editor-label">{label}</label>{action}
-    </div>
-    <Select id={id} className="w-full" value={value} disabled={busy} onChange={event => change(event.target.value)}>
-      {!options.some(([key]) => key === value) && <SelectOption value={value}>{value || 'Choose…'}</SelectOption>}
-      {options.map(([key, name]) => <SelectOption key={key} value={key}>{name}</SelectOption>)}
-    </Select>
-  </div>;
+  const select = <Select id={id} label={label} className="w-full" value={value} disabled={busy} onChange={event => change(event.target.value)}>
+    {!options.some(([key]) => key === value) && <SelectOption value={value}>{value || 'Choose…'}</SelectOption>}
+    {options.map(([key, name]) => <SelectOption key={key} value={key}>{name}</SelectOption>)}
+  </Select>;
+  return action ? <div className="typed-select-row">{select}{action}</div> : select;
 }
 
 function choices(values: readonly string[]): [string, string][] {
@@ -184,9 +180,7 @@ function LiteralField(props: FieldProps & { action?: ReactNode }) {
     case 'string':
     case 'hex': return <TextField label={label} value={displayField(value)} disabled={edit.busy} trailing={action} data-primary-editor
       onChange={event => write(event.target.value)} />;
-    case 'boolean': return <div className="flex items-center justify-between gap-space100"><label className="flex check-label-min items-center gap-space100 copy-body">
-      <Checkbox checked={value === true} disabled={edit.busy} onChange={event => write(event.target.checked)} />{label}
-    </label>{action}</div>;
+    case 'boolean': return <BooleanField label={label} checked={value === true} busy={edit.busy} action={action} onChange={checked => write(checked)} />;
     case 'dimensionUnit':
     case 'durationUnit':
     case 'lineCap':
@@ -209,7 +203,7 @@ function LiteralField(props: FieldProps & { action?: ReactNode }) {
     case 'dimension':
     case 'duration': {
       const object = objectValue(value);
-      return <fieldset className="flex min-w-0 flex-col gap-space100" aria-label={label}>
+      return <fieldset className="flex min-w-0 flex-col gap-space150" aria-label={label}>
         {(label !== 'Token value' || action) && <FieldHeading label={label} action={action} />}
         <TypedValue {...props} field={[...field, 'value']} type="number" label={field.length ? label + ' value' : 'Token value'}
           value={object['value']} write={next => write(withField(object, 'value', next))} />
@@ -228,7 +222,7 @@ function LiteralField(props: FieldProps & { action?: ReactNode }) {
     case 'strokeStyle': {
       const pattern = isJsonObject(value);
       const object = objectValue(value);
-      return <fieldset className="grid min-w-0 gap-space100">
+      return <fieldset className="grid min-w-0 gap-space150">
         {(label !== 'Token value' || action) && <FieldHeading label={label} action={action} />}
         <StyledSelect label="Stroke format" value={pattern ? 'pattern' : 'keyword'}
           options={ [['keyword', 'Keyword'], ['pattern', 'Dash pattern']] } busy={edit.busy}
@@ -270,6 +264,20 @@ function LiteralField(props: FieldProps & { action?: ReactNode }) {
   }
 }
 
+function BooleanField({ label, checked, busy, action, onChange }: {
+  label: string; checked: boolean; busy: boolean; action?: ReactNode; onChange: (checked: boolean) => void;
+}) {
+  const id = useId();
+  const labelId = useId();
+  return <div className="flex items-center justify-between gap-space100">
+    <div className="flex check-label-min items-center gap-space100 copy-body">
+      <Checkbox id={id} aria-labelledby={labelId} checked={checked} disabled={busy} onChange={event => onChange(event.target.checked)} />
+      <label id={labelId} htmlFor={id}>{label}</label>
+    </div>
+    {action}
+  </div>;
+}
+
 function FieldHeading({ label, action }: { label: string; action?: ReactNode }) {
   return <div className="token-editor-label flex min-w-0 items-center justify-between gap-space100">{label}{action}</div>;
 }
@@ -277,7 +285,7 @@ function FieldHeading({ label, action }: { label: string; action?: ReactNode }) 
 function ObjectFields(props: FieldProps & { action?: ReactNode; members: readonly (readonly [string, string, string])[] }) {
   const { field, label, value, write, members } = props;
   const object = objectValue(value);
-  return <fieldset className="grid min-w-0 gap-space100" aria-label={label}>
+  return <fieldset className="grid min-w-0 gap-space150" aria-label={label}>
     {(!props.hideLegend && label !== 'Token value' || props.action) && <FieldHeading label={label} action={props.action} />}
     {members.map(([key, name, type]) => <TypedValue key={key} {...props} field={[...field, key]} label={name} type={type} hideLegend={false} value={object[key]}
       write={next => write(withField(object, key, next))} />)}
@@ -289,7 +297,7 @@ function ColorComponent(props: FieldProps & { opacity?: boolean }) {
   const omitted = opacity ? undefined : 'none';
   const included = value !== omitted;
   const [previous, setPrevious] = useState<JsonValue>();
-  return <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-start">
+  return <div className="typed-channel-row grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-space100">
     <Checkbox aria-label={opacity ? 'Include opacity' : 'Include ' + label.toLowerCase() + ' channel'} checked={included} disabled={edit.busy}
       onChange={event => {
         if (event.target.checked) {
@@ -338,28 +346,34 @@ function ArrayFields({ values, itemType, itemLabel, min, ...props }: FieldProps 
     setKeys(ids);
     write(updated);
   }
-  return <div className="grid min-w-0 gap-space100">
+  return <div className="grid min-w-0 gap-space150">
     {values.map((item, index) => {
       const label = itemLabel + ' ' + (index + 1);
       const id = keys[index];
       const bodyId = idPrefix + '-' + id;
       const showing = !compact || id === expanded;
-      return <section key={id} aria-label={label} className="grid min-w-0 gap-space50 rounded-lg border pad-space100">
+      const controls = <div className="flex">
+        <IconButton type="button" size="xsmall" label={'Move ' + label + ' up'} disabled={edit.busy || !index}
+          onClick={() => move(index, index - 1)}><ArrowUp aria-hidden="true" /></IconButton>
+        <IconButton type="button" size="xsmall" label={'Move ' + label + ' down'} disabled={edit.busy || index === values.length - 1}
+          onClick={() => move(index, index + 1)}><ArrowDown aria-hidden="true" /></IconButton>
+        <IconButton type="button" size="xsmall" label={'Remove ' + label} disabled={edit.busy || values.length <= min}
+          onClick={() => { setKeys(keys.filter((_, keyIndex) => keyIndex !== index)); write(values.filter((_, itemIndex) => itemIndex !== index)); }}>
+          <Trash2 aria-hidden="true" />
+        </IconButton>
+      </div>;
+      if (!compact) return <div key={id} className="typed-array-row">
+        <TypedValue {...props} field={[...field, String(index)]} label={label} type={itemType} value={item}
+          write={next => { if (next !== undefined) write(values.map((current, itemIndex) => index === itemIndex ? next : current)); }} />
+        {controls}
+      </div>;
+      return <section key={id} aria-label={label} className="typed-array-card grid min-w-0 gap-space50">
         <div className="flex min-w-0 items-center justify-between gap-space50">
-          {compact ? <Button type="button" variant="text" size="xsmall" aria-expanded={showing} aria-controls={bodyId}
+          <Button type="button" variant="text" size="xsmall" aria-expanded={showing} aria-controls={bodyId}
             onClick={() => setExpanded(showing ? undefined : id)}>
             <ChevronDown aria-hidden="true" className={showing ? 'rotate-180' : undefined} /> {label}
-          </Button> : <span className="copy-small copy-emphasis">{label}</span>}
-          <div className="flex">
-            <IconButton type="button" size="xsmall" label={'Move ' + label + ' up'} disabled={edit.busy || !index}
-              onClick={() => move(index, index - 1)}><ArrowUp aria-hidden="true" /></IconButton>
-            <IconButton type="button" size="xsmall" label={'Move ' + label + ' down'} disabled={edit.busy || index === values.length - 1}
-              onClick={() => move(index, index + 1)}><ArrowDown aria-hidden="true" /></IconButton>
-            <IconButton type="button" size="xsmall" label={'Remove ' + label} disabled={edit.busy || values.length <= min}
-              onClick={() => { setKeys(keys.filter((_, keyIndex) => keyIndex !== index)); write(values.filter((_, itemIndex) => itemIndex !== index)); }}>
-              <Trash2 aria-hidden="true" />
-            </IconButton>
-          </div>
+          </Button>
+          {controls}
         </div>
         <div id={bodyId} hidden={!showing}>
           {showing && <TypedValue {...props} field={[...field, String(index)]} label={label} type={itemType} value={item} hideLegend={compact}
@@ -426,7 +440,7 @@ function ColorFields(props: FieldProps & { action?: ReactNode }) {
     write({ ...withField(object, 'colorSpace', next), components: converted.components });
   }
 
-  return <fieldset className="grid min-w-0 gap-space100">
+  return <fieldset className="grid min-w-0 gap-space150">
     {(props.label !== 'Token value' || props.action) && <FieldHeading label={props.label} action={props.action} />}
     <TypedValue {...props} field={[...field, 'colorSpace']} label="Color space" type="colorSpace" value={object['colorSpace']}
       write={changeSpace} />
@@ -438,7 +452,7 @@ function ColorFields(props: FieldProps & { action?: ReactNode }) {
         setSpaceWarning('');
       }}>Undo color-space conversion</Button>}
     {srgb && <TextField label="sRGB hex"
-      trailing={<span aria-label="Color preview" className="grid swatch-md overflow-hidden rounded-sm border">
+      trailing={<span aria-label="Color preview" className="token-swatch-box grid swatch-md overflow-hidden rounded-sm border">
         <span style={{ backgroundColor: swatch?.css }} />
       </span>} aria-label={field.length ? props.label + ' sRGB hex' : 'Token value'} value={editableHex ? hexText : '—'}
       disabled={edit.busy || !editableHex} data-primary-editor ref={input => input?.setCustomValidity(!editableHex || /^#[0-9a-f]{6}$/iu.test(hexText) ? '' :

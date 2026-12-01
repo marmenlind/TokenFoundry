@@ -11,18 +11,18 @@ function Indicator({ service, label, message, state, icon }: {
   </span>;
 }
 
-export function SyncStatus({ hasFigma, hasSnapshot, connected, offline, busy, changed, forms, nativeAttention, sourceAttention }: {
+export function SyncStatus({ hasFigma, hasSnapshot, connected, offline, busy, changed, forms, nativeAttention, sourceAttention, projectionAttention = '' }: {
   hasFigma: boolean; hasSnapshot: boolean; connected: boolean; offline: boolean; busy: boolean; changed: number; forms: number;
-  nativeAttention: string; sourceAttention: boolean;
+  nativeAttention: string; sourceAttention: boolean; projectionAttention?: string;
 }) {
   const local = changed ? `${changed} local ${changed === 1 ? 'change' : 'changes'}` : forms ? 'Unfinished edits' : '';
-  const nativeMessage = !hasFigma ? 'Waiting for Figma' : nativeAttention || (busy ? 'Syncing…' : local || (hasSnapshot ? 'Up to date' : 'Connected'));
-  const nativeState = !hasFigma ? 'bad' : nativeAttention || busy || local ? 'pending' : 'good';
+  const nativeMessage = !hasFigma ? 'Waiting for Figma' : nativeAttention || projectionAttention || (busy ? 'Syncing…' : local || (hasSnapshot ? 'Up to date' : 'Connected'));
+  const nativeState = !hasFigma ? 'bad' : nativeAttention || projectionAttention || busy || local ? 'pending' : 'good';
   const remoteMessage = offline ? 'Offline' : !connected ? busy ? 'Connecting…' : 'Not connected' :
     nativeAttention || sourceAttention ? 'Changes need review' : busy ? 'Syncing…' : local ? 'Changes waiting to sync' : 'Up to date';
   const remoteState = offline || !connected ? 'bad' : nativeAttention || sourceAttention || busy || local ? 'pending' : 'good';
   return <output className="plugin-sync-indicators" aria-live="polite">
     <Indicator service="figma" label="Figma" message={nativeMessage} state={nativeState} icon={<FigmaIcon filled />} />
-    <Indicator service="workspace" label="Workspace" message={remoteMessage} state={remoteState} icon={<DesktopCloud aria-hidden="true" />} />
+    <Indicator service="workspace" label="Cloud" message={remoteMessage} state={remoteState} icon={<DesktopCloud aria-hidden="true" />} />
   </output>;
 }

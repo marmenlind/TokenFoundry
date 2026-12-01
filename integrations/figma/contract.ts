@@ -1,7 +1,10 @@
+import { isNativeOptions, isNativeTarget } from './native-mapping.ts';
+import type { NativeOptions, NativeTarget } from './native-mapping.ts';
 import { isJsonValue, isRecord, isUnknownArray } from '../../lib/json.ts';
 import type { JsonValue } from '../../lib/json.ts';
 import { isFigmaEasing, isCubicEasing } from './easing.ts';
 import type { FigmaEasing } from './easing.ts';
+import { validProjectPath } from '../../lib/project-path.ts';
 
 export interface SourceFile { path: string; text: string }
 export interface FigmaColor { r: number; g: number; b: number; a: number }
@@ -15,15 +18,21 @@ export interface VariableRow {
   type: 'COLOR' | 'FLOAT' | 'STRING' | 'BOOLEAN' | 'TIMING' | 'EASING';
   sourceType: string;
   before: JsonValue;
+  resolvedSource?: JsonValue;
   value: FigmaValue;
   alias?: string;
   unit?: string;
   editable: boolean;
+  target?: NativeTarget;
+  projection?: 'exact' | 'approximate';
+  projectionReason?: string;
+  scale?: number;
 }
 export interface FigmaBundle {
   format: 'token-foundry/figma';
   version: 1;
   name: string;
+  nativeOptions?: NativeOptions;
   revision: string;
   files: SourceFile[];
   variables: VariableRow[];
@@ -37,7 +46,7 @@ export interface TokenProposal {
   workspaceId?: string;
   intentId?: string;
   intentSequence?: number;
-  changes: { path: string; before: JsonValue; after: JsonValue }[];
+  changes: { path: string; before: JsonValue; after: JsonValue; source?: { file: string; id?: string } }[];
 }
 export const maximumBytes = 8 * 1024 * 1024;
 export function sourceFiles(value: unknown): value is SourceFile[] {
@@ -78,12 +87,17 @@ export function isVariableRow(value: unknown): value is VariableRow {
     typeof value['type'] === 'string' && ['COLOR', 'FLOAT', 'STRING', 'BOOLEAN', 'TIMING', 'EASING'].includes(value['type']) && isFigmaValue(value['value']) &&
     (value['type'] !== 'TIMING' || typeof value['value'] === 'number' && value['value'] >= 0 && value['sourceType'] === 'duration' && ['ms', 's'].includes(String(value['unit']))) &&
     (value['type'] !== 'EASING' || value['sourceType'] === 'cubicBezier' && isCubicEasing(value['value'])) &&
-    isJsonValue(value['before']) && typeof value['editable'] === 'boolean' &&
+    isJsonValue(value['before']) && (value['resolvedSource'] === undefined || isJsonValue(value['resolvedSource'])) && typeof value['editable'] === 'boolean' &&
+    (value['target'] === undefined || isNativeTarget(value['target'])) &&
+    (value['projection'] === undefined || value['projection'] === 'exact' || value['projection'] === 'approximate') &&
+    (value['projectionReason'] === undefined || typeof value['projectionReason'] === 'string') &&
+    (value['scale'] === undefined || typeof value['scale'] === 'number' && Number.isFinite(value['scale']) && value['scale'] > 0) &&
     (value['alias'] === undefined || typeof value['alias'] === 'string') && (value['unit'] === undefined || typeof value['unit'] === 'string');
 }
 export function isBundle(value: unknown): value is FigmaBundle {
   return isRecord(value) && typeof value['name'] === 'string' && sourceFiles(value['files']) && value['format'] === 'token-foundry/figma' && value['version'] === 1 &&
     typeof value['revision'] === 'string' && /^[a-f0-9]{64}$/u.test(value['revision']) &&
+    (value['nativeOptions'] === undefined || isNativeOptions(value['nativeOptions'])) &&
     isUnknownArray(value['variables']) && value['variables'].every(isVariableRow) &&
     isUnknownArray(value['unsupported']) && value['unsupported'].every(row => isRecord(row) && typeof row['path'] === 'string' && typeof row['reason'] === 'string');
 }
@@ -92,5 +106,7 @@ export function isTokenProposal(value: unknown): value is TokenProposal {
     (value['intentId'] === undefined && value['intentSequence'] === undefined || typeof value['intentId'] === 'string' && /^[a-f0-9]{64}$/u.test(value['intentId']) && typeof value['intentSequence'] === 'number' && Number.isSafeInteger(value['intentSequence']) && value['intentSequence'] > 0) &&
     /^[a-f0-9]{64}$/u.test(value['sourceRevision']) && (value['submissionId'] === undefined || typeof value['submissionId'] === 'string' && /^[a-f0-9]{64}$/u.test(value['submissionId']) && typeof value['acknowledgedReceipt'] === 'string' && typeof value['workspaceId'] === 'string') &&
     (value['acknowledgedReceipt'] === undefined || typeof value['acknowledgedReceipt'] === 'string') && isUnknownArray(value['changes']) &&
-    value['changes'].every(row => isRecord(row) && typeof row['path'] === 'string' && isJsonValue(row['before']) && isJsonValue(row['after']));
+    value['changes'].every(row => isRecord(row) && typeof row['path'] === 'string' && isJsonValue(row['before']) && isJsonValue(row['after']) &&
+      (row['source'] === undefined || isRecord(row['source']) && typeof row['source']['file'] === 'string' && validProjectPath(row['source']['file']) &&
+        (row['source']['id'] === undefined || typeof row['source']['id'] === 'string') && (row['before'] === null || typeof row['before'] === 'string') && (row['after'] === null || typeof row['after'] === 'string')));
 }

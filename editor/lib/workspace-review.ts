@@ -21,7 +21,6 @@ export type WorkspaceReviewRequest =
   | ({ kind: 'resolver-edit'; workspace: Workspace; scope: ResolverEditScope } & ResolverEdit)
   | { kind: 'source'; workspace: Workspace; file: string; text: string; scope: ResolverEditScope | undefined }
   | { kind: 'edit'; workspace: Workspace; file: string; change: TokenChange }
-  | { kind: 'proposal'; workspace: Workspace; text: string }
   | { kind: 'restore-inherited'; workspace: Workspace; path: string }
   | { kind: 'move'; workspace: Workspace; moves: readonly Move[]; operation: 'move' | 'rename' | 'duplicate' }
   | { kind: 'delete'; workspace: Workspace; paths: readonly string[] }

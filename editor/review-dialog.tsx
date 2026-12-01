@@ -92,7 +92,7 @@ function LinkImpact({ impact }: { impact: readonly (Review['impact'][number] & {
     </ul></div>} />;
 }
 
-export function ReviewChanges({ data, busy, error, notice, close, save, onClosed, secondaryAction, confirm = 'Apply to workspace' }: {
+export function ReviewChanges({ data, busy, error, notice, close, save, onClosed, secondaryAction, confirm = 'Apply to project' }: {
   data: RenderData<Review | null>; busy: boolean; error: string; notice?: string; close: () => void; save: () => void;
   onClosed?: () => void; confirm?: string; secondaryAction?: ReactNode;
 }) {
@@ -114,7 +114,6 @@ export function ReviewChanges({ data, busy, error, notice, close, save, onClosed
   const firstRecord = recordsPage * pageSize;
   return <ActionDialog busy={busy} className="review-dialog" open={Boolean(review)} onOpenChange={(open) => { if (!open && !busy) close(); }}
     onAfterClose={() => { if (!review) setExitingReview(undefined); onClosed?.(); }}
-    style={{ inlineSize: '48rem' }}
     title={structure?.title ?? (importedValues ? 'Review value changes' : bulk ? 'Review selected token edits' : 'Review changes')}
     description={importedValues
       ? 'Applying these values keeps your other edits. To save or download, use Review changes.'

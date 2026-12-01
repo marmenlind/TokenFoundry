@@ -118,7 +118,7 @@ export async function workspaceBrowser(
   const session = typeof subjectOrSession === 'string' ? { subject: subjectOrSession, transport: 'cookie' as const } : subjectOrSession;
   const { subject, legacySubject, transport = 'cookie' } = session;
   const url = new URL(request.url);
-  const match = /^\/git\/workspaces(?:\/([a-f0-9]{64})(?:\/(name|documents|pair|invites|revoke|resolve|review|cancel-save))?)?$/u.exec(url.pathname);
+  const match = /^\/git\/workspaces(?:\/([a-f0-9]{64})(?:\/(name|documents|pair|invites|revoke|unlink|resolve|review|cancel-save))?)?$/u.exec(url.pathname);
   if (!match) return undefined;
   if (!config.WORKSPACES || !config.WORKSPACE_INDEX) fail(503, 'Shared workspaces are unavailable. Your local draft is retained.');
   if (!['GET', 'POST', 'PUT', 'DELETE'].includes(request.method)) return json({ message: 'Route not found.' }, 404);
@@ -175,7 +175,7 @@ export async function workspaceBrowser(
     const inviteId = randomSecret();
     const inviteSecret = config.FIGMA_CONNECTION_KEY ? await workspaceInviteCapability(id, inviteId, config.FIGMA_CONNECTION_KEY) : randomSecret();
     const invited = await store.fetch(new Request('https://workspace/invites', {
-      method: 'POST', headers, body: JSON.stringify({ id: inviteId, secret: inviteSecret, role: body['role'] }),
+      method: 'POST', headers, body: JSON.stringify({ id: inviteId, secret: inviteSecret, role: body['role'], ...(body['document'] === undefined ? {} : { document: body['document'] }) }),
     }));
     if (!invited.ok) return invited;
     const result: unknown = await invited.json();

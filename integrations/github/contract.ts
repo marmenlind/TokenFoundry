@@ -8,6 +8,8 @@ export interface RepositorySnapshot {
   files: { path: string; text: string }[];
   branch?: string;
   pullRequest?: string;
+  completedRequest?: 'merged' | 'closed';
+  reconciliationBase?: { path: string; text: string }[];
   empty?: boolean;
   /** First-save read boundary, retained in recovery until the reviewed project is published. */
   destinationPaths?: string[];
@@ -49,6 +51,8 @@ export function isSnapshot(value: unknown): value is RepositorySnapshot {
     typeof value['revision'] === 'string' && commitOid.test(value['revision']) && typeof value['root'] === 'string' && isUnknownArray(value['files']) &&
     value['files'].every(sourceFile) && (value['branch'] === undefined || typeof value['branch'] === 'string' && proposalBranch.test(value['branch'])) &&
     (value['pullRequest'] === undefined || pullRequestUrl(value['pullRequest'], value['repository'])) &&
+    (value['completedRequest'] === undefined || value['completedRequest'] === 'merged' || value['completedRequest'] === 'closed') &&
+    (value['reconciliationBase'] === undefined || isUnknownArray(value['reconciliationBase']) && value['reconciliationBase'].every(sourceFile)) &&
     (value['empty'] === undefined || typeof value['empty'] === 'boolean') &&
     (value['destinationPaths'] === undefined || isUnknownArray(value['destinationPaths']) && value['destinationPaths'].length <= 200 && value['destinationPaths'].every(path => typeof path === 'string')) &&
     (value['excluded'] === undefined || isUnknownArray(value['excluded']) && value['excluded'].length <= 100_000 && value['excluded'].every(path => typeof path === 'string'));

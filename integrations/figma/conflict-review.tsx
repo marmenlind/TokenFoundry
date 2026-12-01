@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Button, Card, Select, SelectOption, TextField } from '@token-catalog/forge-react';
+import { Button, Card, Select, SelectOption, TextArea, TextField } from '@token-catalog/forge-react';
 import type { VariableRow } from './contract.ts';
 import { sameLocalValue, sameSourceValue } from './contract.ts';
 import type { LocalValue, PullChoice, PullConflict } from './merge.ts';
@@ -32,13 +32,13 @@ export function parseVariableValue(row: VariableRow, text: string): LocalValue {
   return text;
 }
 
-export function ConflictReview({ conflicts, rows, busy, applying, apply, cancel, drafts, onDraftsChange, resumeInput, submitted = false, native, updated = false }: {
+export function ConflictReview({ conflicts, rows, busy, applying, apply, cancel, drafts, onDraftsChange, resumeInput, submitted = false, native, updated = false, localLabel = 'Figma', remoteLabel = 'Foundry' }: {
   conflicts: readonly PullConflict[]; rows: readonly VariableRow[]; busy: boolean; applying?: boolean;
   apply: (choices: PullChoice[]) => void; cancel: () => void;
   drafts?: readonly ConflictDraft[]; onDraftsChange?: (drafts: ConflictDraft[]) => void;
   resumeInput?: (draft: ConflictDraft) => (() => void) | undefined;
   submitted?: boolean; native?: { values: ReadonlyMap<string, LocalValue>; rows: readonly VariableRow[] };
-  updated?: boolean;
+  updated?: boolean; localLabel?: string; remoteLabel?: string;
 }) {
   const [localDrafts, setLocalDrafts] = useState<ConflictDraft[]>([]);
   const current = drafts ?? localDrafts;
@@ -71,19 +71,19 @@ export function ConflictReview({ conflicts, rows, busy, applying, apply, cancel,
     <ul>{conflicts.map(item => {
       const row = byPath.get(item.path);
       return <li key={item.path}>
-        <Card variant="outlined" headline={item.path} headlineAs="h3">
+        <Card variant="outlined" headline={item.source ? item.source.file + (item.source.parts.length ? ' · ' + item.source.parts.join('.') : '') : item.path} headlineAs="h3">
           <dl className="copy-small"><dt>Before</dt><dd>{withUnit(item.before, item.beforeUnit)}</dd>
-            <dt>{submitted ? 'Submitted Figma' : 'Figma'}</dt><dd>{withUnit(item.local, item.beforeUnit)}</dd><dt>Foundry</dt><dd>{item.remote === null ? 'Removed from source' : withUnit(item.remote, item.remoteUnit)}</dd>
-            {submitted && native && (!native.values.has(item.path) || !sameLocalValue(native.values.get(item.path), item.local)) && <><dt>Current Figma</dt><dd>{native.values.has(item.path) ? withUnit(native.values.get(item.path), nativeRows.get(item.path)?.unit) : 'Value unavailable'}</dd></>}</dl>
+            <dt>{submitted ? `Submitted ${localLabel}` : localLabel}</dt><dd>{withUnit(item.local, item.beforeUnit)}</dd><dt>{remoteLabel}</dt><dd>{item.remote === null ? 'Removed from source' : withUnit(item.remote, item.remoteUnit)}</dd>
+            {submitted && native && (!native.values.has(item.path) || !sameLocalValue(native.values.get(item.path), item.local)) && <><dt>Current {localLabel}</dt><dd>{native.values.has(item.path) ? withUnit(native.values.get(item.path), nativeRows.get(item.path)?.unit) : 'Value unavailable'}</dd></>}</dl>
           {retainedChoices.get(item.path) && !choices.get(item.path) && <p className="copy-small tone-supporting">Saved input kept. Choose an option after reviewing the current values.</p>}
           <Select label="Resolution" aria-label={'Keep value for ' + item.path} value={choices.get(item.path) ?? ''} disabled={busy}
             onChange={event => update(item.path, { keep: event.target.value })}>
-            <SelectOption value="">Choose a value…</SelectOption><SelectOption value="source">Use Foundry value</SelectOption>
-            {row?.editable && <SelectOption value="figma">{submitted ? 'Keep submitted Figma value' : 'Keep Figma value'}</SelectOption>}
-            {row?.editable && <SelectOption value="custom">Enter another value</SelectOption>}
+            <SelectOption value="">Choose a value…</SelectOption><SelectOption value="source">{`Use ${remoteLabel} value`}</SelectOption>
+            {(row?.editable || item.source) && <SelectOption value="figma">{submitted ? `Keep submitted ${localLabel} value` : `Keep ${localLabel} value`}</SelectOption>}
+            {(row?.editable || item.source) && <SelectOption value="custom">Enter another value</SelectOption>}
             {row?.editable && <SelectOption value="alias">Reference another token</SelectOption>}
           </Select>
-          {retainedChoices.get(item.path) === 'custom' && row?.type === 'EASING' ? <EasingField value={custom.get(item.path) ?? ''} source={row.value} disabled={busy} onChange={text => update(item.path, { text })} /> : ['custom', 'alias'].includes(retainedChoices.get(item.path) ?? '') && row && <TextField
+          {retainedChoices.get(item.path) === 'custom' && item.source ? <TextArea label={item.source.kind === 'file' ? 'Source text' : 'Definition (JSON)'} value={custom.get(item.path) ?? ''} disabled={busy} onChange={event => update(item.path, { text: event.target.value })} /> : retainedChoices.get(item.path) === 'custom' && row?.type === 'EASING' ? <EasingField value={custom.get(item.path) ?? ''} source={row.value} disabled={busy} onChange={text => update(item.path, { text })} /> : ['custom', 'alias'].includes(retainedChoices.get(item.path) ?? '') && row && <TextField
             label={retainedChoices.get(item.path) === 'alias' ? 'Target token path' : row.type === 'COLOR' ? 'Color (#RRGGBBAA)' : 'Value' + (row.unit ? ' (' + row.unit + ')' : '')}
             disabled={busy} value={custom.get(item.path) ?? ''} onChange={event => update(item.path, { text: event.target.value })} />}
         </Card>
@@ -94,7 +94,7 @@ export function ConflictReview({ conflicts, rows, busy, applying, apply, cancel,
       <p className="copy-small tone-supporting">These tokens no longer conflict. Resume or discard saved draft input.</p>
       <ul>{retained.map(draft => { const resume = resumeInput?.(draft); return <li key={draft.path}>
         <Card variant="outlined" headline={draft.path} headlineAs="h4"
-          supporting={({ source: 'Use Foundry value', figma: submitted ? 'Keep submitted Figma value' : 'Keep Figma value', custom: 'Enter another value', alias: 'Reference another token' })[draft.keep]}
+          supporting={({ source: `Use ${remoteLabel} value`, figma: submitted ? `Keep submitted ${localLabel} value` : `Keep ${localLabel} value`, custom: 'Enter another value', alias: 'Reference another token' })[draft.keep]}
           actions={<>
             {resume && <Button variant="outlined" data-snackbar-avoid="" disabled={busy} onClick={resume}>Resume token edit</Button>}
             <Button variant="text" data-snackbar-avoid="" disabled={busy} onClick={() => discard(draft.path)}>Discard earlier input</Button>
@@ -113,7 +113,7 @@ export function ConflictReview({ conflicts, rows, busy, applying, apply, cancel,
           if (!choice) throw new Error('Choose a value for ' + item.path + '.');
           const text = custom.get(item.path) ?? '';
           if (choice === 'alias' && !text.trim()) throw new Error('Enter a target token path.');
-          return { path: item.path, value: choice === 'source' ? item.remote : choice === 'figma' ? item.local : choice === 'alias' ? { alias: text.trim() } : row ? parseVariableValue(row, text) : null };
+          return { path: item.path, value: choice === 'source' ? item.remote : choice === 'figma' ? item.local : choice === 'alias' ? { alias: text.trim() } : item.source ? text : row ? parseVariableValue(row, text) : null };
         });
         setError(''); apply(next);
       } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }

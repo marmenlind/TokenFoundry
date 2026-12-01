@@ -3,7 +3,6 @@ import { base64url, EncryptJWT } from 'jose';
 import { worker } from '../../worker/index.ts';
 import { createNamespace } from '../../scripts/workspace-dev.ts';
 import { isRecord, requireValue } from '../../lib/json.ts';
-import { execFileSync } from 'node:child_process';
 import { sourceQuery } from '../github-source-query.ts';
 
 export function githubFixture(empty = false) {
@@ -12,6 +11,8 @@ export function githubFixture(empty = false) {
   const commits = new Map<string, Map<string, string>>();
   const refs = new Map<string, string>();
   const pulls = new Map<string, number>();
+  const closedPulls = new Map<string, { number: number; state: 'closed'; merged_at: string | null; head: { ref: string; sha: string } }>();
+  let nextPull = 1;
   const parents = new Map<string, string>();
   const commitFiles = new Map<string, { filename: string; status: string }[]>();
   if (!empty) { const first = oid(); commits.set(first, new Map([['unrelated.txt', 'Keep this file\n']])); refs.set('main', first); }
@@ -27,6 +28,15 @@ export function githubFixture(empty = false) {
     if (path.includes('/git/ref/heads/')) {
       const revision = refs.get(path.split('/git/ref/heads/')[1] ?? '');
       return revision ? Response.json({ object: { sha: revision } }) : new Response(null, { status: 404 });
+    }
+    if (path.includes('/compare/')) {
+      const [base, head] = (path.split('/compare/')[1] ?? '').split('...');
+      const ancestors = new Set<string>();
+      let cursor = head;
+      while (cursor) { ancestors.add(cursor); cursor = parents.get(cursor); }
+      cursor = base;
+      while (cursor && !ancestors.has(cursor)) cursor = parents.get(cursor);
+      return Response.json({ merge_base_commit: { sha: requireValue(cursor, 'common ancestor') } });
     }
     if (path.includes('/git/commits/')) {
       const revision = path.split('/git/commits/')[1] ?? '';
@@ -89,13 +99,22 @@ export function githubFixture(empty = false) {
       return Response.json({ data: { createCommitOnBranch: { commit: { oid: revision } } } });
     }
     if (path.endsWith('/pulls')) {
-      if (method === 'GET') { const number = pulls.get((url.searchParams.get('head') ?? '').split(':')[1] ?? ''); return Response.json(number ? [{ number }] : []); }
+      if (method === 'GET') {
+        const head = (url.searchParams.get('head') ?? '').split(':')[1] ?? '';
+        if (url.searchParams.get('state') === 'closed') { const closed = closedPulls.get(head); return Response.json(closed ? [closed] : []); }
+        const number = pulls.get(head); return Response.json(number ? [{ number }] : []);
+      }
       if (typeof data['head'] !== 'string') throw new Error('Missing proposal branch.');
-      const number = pulls.get(data['head']) ?? pulls.size + 1; pulls.set(data['head'], number); return Response.json({ number });
+      const number = pulls.get(data['head']) ?? nextPull++; pulls.set(data['head'], number); return Response.json({ number });
     }
     throw new Error('Unexpected fixture request ' + method + ' ' + path);
   };
-  return { transport, pulls, refs, commits, initializations: () => initializations, advance: (branch: string, files: Map<string, string>) => {
+  return { transport, pulls, refs, commits, finish: (branch: string, merged: boolean) => {
+    const sha = requireValue(refs.get(branch), 'proposal head');
+    closedPulls.set(branch, { number: requireValue(pulls.get(branch), 'request number'), state: 'closed', merged_at: merged ? new Date().toISOString() : null, head: { ref: branch, sha } });
+    pulls.delete(branch);
+    if (merged) refs.set('main', sha);
+  }, initializations: () => initializations, advance: (branch: string, files: Map<string, string>) => {
     const parent = requireValue(refs.get(branch), 'external commit parent'), before = requireValue(commits.get(parent), 'external baseline'), revision = oid();
     const changes = [...new Set([...before.keys(), ...files.keys()])].filter(path => before.get(path) !== files.get(path)).map(filename => ({ filename,
       status: !files.has(filename) ? 'removed' : !before.has(filename) ? 'added' : 'modified' }));
@@ -118,15 +137,4 @@ export async function installGitWorker(page: Page, transport: typeof fetch) {
     });
     await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) });
   });
-}
-
-export function liveGitTransport(repository: string): typeof fetch {
-  const credential = execFileSync('gh', ['auth', 'token'], { encoding: 'utf8' }).trim();
-  return async (input, options) => {
-    const url = new URL(input instanceof Request ? input.url : input);
-    if (url.pathname === '/user/installations') return Response.json({ installations: [{ id: 1 }] });
-    if (url.pathname === '/user/installations/1/repositories') return Response.json({ repositories: [{ full_name: repository }] });
-    const headers = new Headers(options?.headers); headers.set('Authorization', 'Bearer ' + credential);
-    return fetch(input, { ...options, headers });
-  };
 }

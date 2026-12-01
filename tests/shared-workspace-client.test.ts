@@ -143,3 +143,27 @@ await test('a response for another workspace does not change the active editor o
   client.change({ client: 'other-workspace', snapshot: snapshot(42) }); finish?.(); await pending;
   assert.equal(client.recovery(), undefined); assert.equal(client.replacements(), 0); assert.deepEqual(client.get().snapshot.files, files(42));
 });
+
+await test('closing and reopening a project releases its slow request and ignores the old reply', async () => {
+  let finish: (() => void) | undefined;
+  let entered: (() => void) | undefined;
+  const waiting = new Promise<void>(resolve => { finish = resolve; });
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const server = transport(await createWorkspace('a'.repeat(64), snapshot()));
+  let loads = 0;
+  const session = new WorkspaceClient({ ...server.api, create: async () => {
+    const response = workspaceView(server.get());
+    if (++loads === 1) { entered?.(); await waiting; }
+    return response;
+  } });
+  const client = browser(snapshot());
+  const old = session.sync('browser', client.context); await started;
+  session.release('browser');
+  client.change({ snapshot: snapshot(12) });
+  const reopened = session.sync('browser', client.context);
+  assert.notEqual(reopened, old);
+  finish?.(); await Promise.all([old, reopened]);
+  assert.deepEqual(client.get().snapshot.files, files(12));
+  assert.deepEqual(workspaceView(server.get()).draft.files, files(12));
+  assert.equal(session.get('browser').phase, 'saved');
+});

@@ -2,7 +2,7 @@
 import { compareContexts, resolveResolverPlan } from '../../lib/resolver.ts';
 import type { ResolverResolution } from '../../lib/resolver.ts';
 import { errorMessage } from '../../lib/json.ts';
-import { diffFile, openWorkspace, reviewAffectedResolvers, reviewBulkEdit, reviewDelete, reviewDuplicate, reviewEdit, reviewMoves, reviewProposal, reviewRemoveOverride, reviewResolverStructure, reviewResolverValue, reviewSource, reviewWorkspace, workspaceChanges } from '../../lib/workspace.ts';
+import { diffFile, openWorkspace, reviewAffectedResolvers, reviewBulkEdit, reviewDelete, reviewDuplicate, reviewEdit, reviewMoves, reviewRemoveOverride, reviewResolverStructure, reviewResolverValue, reviewSource, reviewWorkspace, workspaceChanges } from '../../lib/workspace.ts';
 import type { Review, Workspace } from '../../lib/workspace.ts';
 import { restoreWorkspace, reviewDelta } from './workspace-delta.ts';
 import type { WorkerReply, WorkerTask, WorkspaceWorkerRequest, WorkspaceWorkerResult } from './workspace-review.ts';
@@ -37,7 +37,6 @@ async function review(workspace: Workspace, operation: Extract<WorkspaceWorkerRe
     }
     case 'source': return reviewSource(workspace, operation.file, operation.text, true, operation.scope);
     case 'edit': return reviewEdit(workspace, operation.file, operation.change);
-    case 'proposal': return reviewProposal(workspace, operation.text);
     case 'restore-inherited': return reviewRemoveOverride(workspace, operation.path);
     case 'delete': return reviewDelete(workspace, operation.paths);
     case 'bulk':

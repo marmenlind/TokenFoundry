@@ -5,6 +5,7 @@ import { figmaBundle, proposalReview, sourceRevision } from '../figma/projection
 import { proposalPull } from '../figma/proposal-pull.ts';
 import { identifySubmission, submissionReceipt } from '../figma/submission.ts';
 import { isTokenProposal, sameSourceValue, sourceFiles } from '../figma/contract.ts';
+import { hasSourceChanges } from '../figma/source-changes.ts';
 import type { FigmaBundle, SourceFile, TokenProposal } from '../figma/contract.ts';
 import { importedValue, isAcknowledgement } from '../figma/merge.ts';
 import type { FigmaAcknowledgement, PullChoice } from '../figma/merge.ts';
@@ -45,12 +46,23 @@ export interface SharedWorkspace {
   replicas?: DocumentReplica[];
 }
 export interface DocumentConnection { id: string; expires: number; created?: number; baseline: string; offered: string; acknowledged?: boolean }
+export interface CloudAccess { kind: 'anonymous' | 'account' | 'repository'; expiresAt?: number }
+export const isCloudAccess = (value: unknown): value is CloudAccess => isRecord(value) &&
+  ['anonymous', 'account', 'repository'].includes(String(value['kind'])) &&
+  (value['expiresAt'] === undefined || typeof value['expiresAt'] === 'number' && Number.isFinite(value['expiresAt']));
 export interface WorkspaceView {
+  access?: CloudAccess;
   id: string; name: string; version: number; draft: SourceSnapshot; baseline: SourceSnapshot; repository?: RepositoryPin;
   documents: (Omit<LinkedDocument, 'receipt' | 'submitted' | 'submissions'> & { expires?: number; connections?: DocumentConnection[] })[]; incoming: IncomingChange[]; activity: WorkspaceEvent[];
   repositorySave?: RepositorySave;
 }
 export interface SharedRecovery { id: string; origin: string; accepted: SourceSnapshot; checkpoint?: SourceSnapshot; repository?: RepositoryPin }
+export function fileLinkState(view: WorkspaceView, document: string) {
+  const file = view.documents.find(item => item.id === document);
+  return { file: file ? { id: file.id, name: file.name, role: file.role } : null,
+    connections: (file?.connections ?? []).map(connection => connection.id).toSorted(),
+    incoming: view.incoming.filter(item => item.document === document).toSorted((a, b) => a.id.localeCompare(b.id)) };
+}
 export class SourceSnapshotUnavailable extends Error {}
 export const isIdentity = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
 export const isRepositoryPin = (value: unknown): value is RepositoryPin => isRecord(value) && typeof value['repository'] === 'string' && repositoryName.test(value['repository']) &&
@@ -90,6 +102,7 @@ export const isSharedWorkspace = (value: unknown): value is SharedWorkspace => i
     ['created', 'edited', 'paired', 'received', 'resolved', 'disconnected'].includes(String(row['kind'])) && (row['document'] === undefined || typeof row['document'] === 'string'));
 
 export const isWorkspaceView = (value: unknown): value is WorkspaceView => isRecord(value) && isIdentity(value['id']) && typeof value['name'] === 'string' &&
+  (value['access'] === undefined || isCloudAccess(value['access'])) &&
   Number.isSafeInteger(value['version']) && isSource(value['draft']) && isSource(value['baseline']) &&
   (value['repositorySave'] === undefined || isRepositorySave(value['repositorySave'])) &&
   (value['repository'] === undefined || isRepositoryPin(value['repository'])) && isUnknownArray(value['documents']) && value['documents'].every(isDocumentView) &&
@@ -153,8 +166,11 @@ export async function saveWorkspace(state: SharedWorkspace, before: string, inpu
   if (draft.revision === state.draft && baseline.revision === state.baseline && sameSourceValue(input.repository, state.repository)) return state;
   // A stale client cannot silently move the repository checkpoint backwards.
   if (before !== state.draft && baseline.revision !== state.baseline) throw new Error('The repository baseline changed during this edit. Refresh the workspace before saving.');
-  const { repository: oldPin, ...rest } = withSource(withSource(state, draft), baseline); void oldPin;
-  return advance({ ...rest, draft: draft.revision, baseline: baseline.revision, ...(input.repository ? { repository: input.repository } : {}) }, 'edited');
+  const { repository: oldPin, repositorySave, ...rest } = withSource(withSource(state, draft), baseline);
+  // A completed request's receipt belongs to its old checkpoint. Keeping it after
+  // rebasing a closed request could replay that result for an identical new save.
+  const keepReceipt = repositorySave && (!repositorySave.result || sameSourceValue(oldPin, input.repository));
+  return advance({ ...rest, ...(keepReceipt ? { repositorySave } : {}), draft: draft.revision, baseline: baseline.revision, ...(input.repository ? { repository: input.repository } : {}) }, 'edited');
 }
 export function renameWorkspace(state: SharedWorkspace, before: string, name: string) {
   if (!name.trim() || name.trim().length > 120) throw new Error('Use a workspace name between 1 and 120 characters.');
@@ -216,9 +232,19 @@ export function pairDocument(state: SharedWorkspace, file: Pick<LinkedDocument, 
   return advance({ ...state, documents: [...state.documents, { ...file, baseline: state.draft, offered: state.draft }] }, 'paired', file.id);
 }
 export function disconnectDocument(state: SharedWorkspace, id: string): SharedWorkspace {
-  // Keep both the durable document identity and its draft; access grants are revoked by the transport.
+  // The transport revokes grants and then prunes links without pending work.
   if (!state.documents.some(item => item.id === id)) throw new Error('This Figma file is not linked to the workspace.');
   return advance(state, 'disconnected', id);
+}
+export function removeDocument(state: SharedWorkspace, id: string): SharedWorkspace {
+  if (!state.documents.some(file => file.id === id)) return state;
+  return advance({ ...state, documents: state.documents.filter(file => file.id !== id),
+    replicas: (state.replicas ?? []).filter(replica => replica.document !== id), incoming: state.incoming.filter(item => item.document !== id) }, 'disconnected', id);
+}
+export function pruneInactiveDocuments(state: SharedWorkspace, active: ReadonlySet<string>): SharedWorkspace {
+  const removed = new Set(state.documents.filter(file => !active.has(file.id) && !state.incoming.some(item => item.document === file.id)).map(file => file.id));
+  return !removed.size ? state : advance({ ...state, documents: state.documents.filter(file => !removed.has(file.id)),
+    replicas: (state.replicas ?? []).filter(replica => !removed.has(replica.document)) }, 'disconnected');
 }
 function cursorFor(state: SharedWorkspace, document: string, replica?: string): SourceCursor {
   const cursor = replica ? state.replicas?.find(item => item.id === replica && item.document === document) : state.documents.find(item => item.id === document);
@@ -295,10 +321,11 @@ export async function receiveChanges(state: SharedWorkspace, id: string, input: 
   if (!file || file.role !== 'library') throw new Error('Shared tokens can be edited from the linked library file.');
   if (!isTokenProposal(input)) throw new Error('The token changes are incomplete.');
   const proposal = input.submissionId ? await identifySubmission(input, input.acknowledgedReceipt, state.id) : input;
+  if (hasSourceChanges(input) && !input.submissionId) throw new Error('Source edits require an identified submission. Reopen the updated plugin before sending them.');
   if (input.submissionId && (input.workspaceId !== state.id || input.submissionId !== proposal.submissionId)) throw new Error('This submission does not match its workspace or token changes. Retain the native edits and review the current source.');
   const cursor = cursorFor(state, id, replica);
   const history = cursor.submissions ?? (cursor.submitted && cursor.receipt ? [{ proposal: cursor.submitted, receipt: cursor.receipt }] : []);
-  const known = history.find(entry => sameSourceValue(entry.proposal, proposal));
+  const known = history.find(entry => proposal.submissionId ? entry.proposal.submissionId === proposal.submissionId : sameSourceValue(entry.proposal, proposal));
   if (known) return { state, accepted: true, bundle: await projection(state), acknowledgement: known.receipt, conflicts: [] };
   if (cursor.submitted && sameSourceValue(cursor.submitted, proposal) && cursor.receipt) return { state, accepted: true, bundle: await projection(state), acknowledgement: cursor.receipt, conflicts: [] };
   if (!proposal.submissionId && cursor.receipt?.submissionId) throw new SourceSnapshotUnavailable('Reopen the updated Foundry plugin before sending more edits. Your native values are retained.');
@@ -333,11 +360,12 @@ export async function receiveChanges(state: SharedWorkspace, id: string, input: 
   const receipt: FigmaAcknowledgement = { id: (replica ?? id) + ':' + (state.version + 1), sourceRevision: proposal.sourceRevision,
     ...(proposal.submissionId ? { submissionId: proposal.submissionId, previousReceipt: proposal.acknowledgedReceipt ?? '' } : {}),
     values: submitted.variables.filter(row => proposal.changes.some(change => change.path === row.path)).map(row => ({ path: row.path, value: importedValue(row) })) };
-  const submissions = proposal.submissionId ? [...history.filter(entry => (entry.proposal.acknowledgedReceipt ?? '') === proposal.acknowledgedReceipt), { proposal, receipt }] : undefined;
+  const recorded = hasSourceChanges(proposal) ? { ...proposal, changes: [] } : proposal;
+  const submissions = proposal.submissionId ? [...history.filter(entry => (entry.proposal.acknowledgedReceipt ?? '') === proposal.acknowledgedReceipt), { proposal: recorded, receipt }] : undefined;
   if (submissions && (submissions.length > 16 || new TextEncoder().encode(JSON.stringify(submissions)).length > 1024 * 1024)) throw new SourceSnapshotUnavailable('Read the latest source acknowledgement before sending more edits. Your native values are retained.');
   const source = await checkedSource((result.review?.next ?? current).files.map(({ path, text }) => ({ path, text })));
   const { consumedReceipt, ...settledCursor } = cursor; void consumedReceipt;
   const next = advance(withCursor({ ...withSource(state, source), draft: source.revision, incoming: state.incoming.filter(item => item.document !== id || item.replica !== replica) }, id, replica,
-    { ...settledCursor, offered: source.revision, receipt, submitted: proposal, ...(submissions ? { submissions } : {}), ...(nativeIntent ? { nativeIntent } : {}) }), choices ? 'resolved' : 'received', id);
+    { ...settledCursor, offered: source.revision, receipt, submitted: recorded, ...(submissions ? { submissions } : {}), ...(nativeIntent ? { nativeIntent } : {}) }), choices ? 'resolved' : 'received', id);
   return { state: next, accepted: true, bundle: await projection(next), acknowledgement: receipt, conflicts: [] };
 }

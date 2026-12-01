@@ -155,9 +155,7 @@ function AuthorDialog({ target, tree, file, files, author, close, reviewing, che
           <SelectOption value={reference}>{orderEntryLabel({ $ref: reference }, file, target.index ?? 0)}</SelectOption>}
         {options.map(option => <SelectOption key={option.reference} value={option.reference}>{option.label}</SelectOption>)}
       </Select>}
-      {kind === 'entry' && !reference && <label htmlFor={id} className="grid gap-space50 copy-body">Inline entry JSON
-        <Textarea id={id} rows={6} value={json} spellCheck={false} className="code-editor" onChange={event => setJson(event.target.value)} />
-      </label>}
+      {kind === 'entry' && !reference && <Textarea id={id} label="Inline entry JSON" rows={6} value={json} spellCheck={false} className="code-editor" onChange={event => setJson(event.target.value)} />}
       {kind === 'set' && <ResolverSourceFields {...{ sources, setSources, file }} options={sourceOptions} />}
       {kind === 'modifier' && <>
         {contexts.length > 0 && <div className="card-group">

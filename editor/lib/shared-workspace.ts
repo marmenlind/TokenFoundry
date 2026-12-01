@@ -59,6 +59,7 @@ export function useSharedWorkspace({ client, snapshot, recovery, enabled, canApp
     return () => clearTimeout(timer);
   }, [client, context, enabled, hosted, populated, session, snapshot]);
   return { ...state, phase, draftSaved, hosted, sync: (choices?: RepositoryChoice[]) => session.sync(client, context, choices),
+    release: () => session.release(client),
     current: () => session.get(client),
     adopt: (view: WorkspaceView) => session.adopt(client, view, context) };
 }

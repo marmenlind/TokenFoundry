@@ -111,7 +111,7 @@ export async function openLocalFolder(folder: WritableDirectory, options: {
   const handles = await listFiles(folder);
   const raw = await readFolderSources(handles, options.paths, options.destination, !!options.recovery?.write);
   if (options.recovery && !options.recovery.write && options.recovery.baseline.some(file => file.path === projectFile) && !handles.has(projectFile)) {
-    throw new Error('This folder has no saved project manifest. Choose the original folder or use Save as to save a copy.');
+    throw new Error('This folder has no saved project manifest. Choose the original folder or connect another folder from Project.');
   }
   const selected = options.destination ? raw.filter(file => file.path === projectFile || options.paths?.includes(file.path) || folderTokenSources([file]).length) : folderTokenSources(raw);
   if (!selected.length && !options.destination) throw new Error(emptyFolder);

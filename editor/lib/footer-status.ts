@@ -4,7 +4,7 @@ import type { WorkspaceClientState } from '../../integrations/workspace/session.
 
 export interface StatusLight { state: 'good' | 'bad' | 'pending'; label: string }
 export interface ServiceStatus { connection: StatusLight; sync: StatusLight }
-export interface RepositoryOperation { client: string; phase: 'saving' | 'checking' | 'failed'; problem?: string }
+export interface RepositoryOperation { client: string; phase: 'saving' | 'checking' | 'waiting' | 'failed'; problem?: string }
 const light = (state: StatusLight['state'], label: string): StatusLight => ({ state, label });
 
 export function githubStatus({ enabled, online, session, error, repository, dirty, stale, interrupted, operation }: {
@@ -21,27 +21,27 @@ export function githubStatus({ enabled, online, session, error, repository, dirt
   const connection = repository ? light('good', 'Signed in as @' + session.login + ' · ' + repository.repository) : light('bad', 'No repository connected');
   const sync = !repository ? light('pending', 'Choose a repository') :
     operation?.phase === 'failed' ? light('bad', 'Save failed. Try again.') :
-      operation ? light('pending', operation.phase === 'saving' ? 'Saving changes…' : 'Checking for repository changes…') :
+      operation ? light('pending', operation.phase === 'saving' ? 'Saving changes…' : operation.phase === 'waiting' ? 'Updates waiting for the current edit' : 'Checking for repository changes…') :
         stale ? light('pending', 'Review the latest repository changes') :
           interrupted ? light('pending', 'Resume the unfinished save') :
             dirty ? light('pending', 'Changes waiting to be saved') :
-              light('good', repository.pullRequest ? 'All changes saved to the merge request' : 'No changes since opening the repository');
+              light('good', repository.pullRequest ? 'All changes saved to the pull request' : 'No changes since opening the repository');
   return { connection, sync };
 }
 
 export function figmaStatus(view: WorkspaceView | undefined, phase: WorkspaceClientState['phase'], online: boolean, now: number): ServiceStatus {
-  if (!view) return { connection: light('bad', 'Not connected'), sync: light('pending', 'Start a shared workspace to connect') };
+  if (!view) return { connection: light('bad', 'Not connected'), sync: light('pending', 'Connect Figma from the Figma page') };
   const connections = view.documents.flatMap(file => file.connections ?? (file.expires ? [{ id: file.id, offered: file.offered, expires: file.expires, baseline: file.baseline, acknowledged: file.acknowledged === true }] : []))
     .filter(connection => connection.expires > now);
   const count = connections.length;
   const paired = `${count} paired ${count === 1 ? 'device' : 'devices'}`;
-  if (!online || phase === 'offline') return { connection: light('pending', "Can't check while offline"), sync: light('pending', "Can't check while offline") };
+  if (!online || phase === 'offline') return { connection: light('pending', 'Unavailable while offline'), sync: light('pending', 'Unavailable while offline') };
   const connection = light(count ? 'good' : 'bad', count ? paired : 'Not connected');
   const current = connections.filter(device => device.acknowledged && device.baseline === view.draft.revision).length;
   const sync = view.incoming.length ? light('pending', 'Changes need review') :
-    phase === 'conflict' || phase === 'invalid' ? light('pending', 'Review workspace changes to sync') :
+    phase === 'conflict' || phase === 'invalid' ? light('pending', 'Review project changes to sync') :
       !count ? light('pending', 'No paired devices') :
-        phase === 'saving' || phase === 'updates' ? light('pending', 'Waiting for workspace updates') :
+        phase === 'saving' || phase === 'updates' ? light('pending', 'Waiting for cloud updates') :
           current === count ? light('good', count === 1 ? 'Up to date' : 'Up to date on all devices') :
             light('pending', current ? `${current} of ${count} devices up to date` : 'Waiting for updates');
   return { connection, sync };

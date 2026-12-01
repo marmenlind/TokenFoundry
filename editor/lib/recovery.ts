@@ -32,14 +32,14 @@ export interface FolderRecovery {
   choices?: RepositoryChoiceDraft[];
   renames?: SourceRenameChoice[];
 }
-export interface ArchiveRecovery { name: string; baseline: Source[]; choices?: RepositoryChoiceDraft[]; renames?: SourceRenameChoice[] }
 export interface RecoveryWork {
   name: string; files: Source[]; baseline: Source[]; github?: RepositorySnapshot; folder: boolean;
+  copyGroup?: { id: string; baseline: Source[] };
   editor?: RecoveryEditor;
   repositoryReview?: { snapshot: RepositorySnapshot; choices: RepositoryChoiceDraft[]; renames?: SourceRenameChoice[] };
   shared?: SharedRecovery;
   folderLocation?: FolderRecovery;
-  archiveLocation?: ArchiveRecovery;
+  figmaDocuments?: number;
 }
 export interface RecoveryRecord extends RecoveryWork { id: string; revision: number; updated: number }
 const isSources = (value: unknown): value is Source[] => isUnknownArray(value) && value.every(file => isRecord(file) && typeof file['path'] === 'string' && typeof file['text'] === 'string');
@@ -72,8 +72,9 @@ const isEditor = (value: unknown): value is RecoveryEditor => isRecord(value) &&
 export const isRecoveryRecord = (value: unknown): value is RecoveryRecord => isRecord(value) && typeof value['id'] === 'string' &&
   typeof value['revision'] === 'number' && Number.isSafeInteger(value['revision']) && value['revision'] > 0 && typeof value['updated'] === 'number' &&
   typeof value['name'] === 'string' && isSources(value['files']) && isSources(value['baseline']) && typeof value['folder'] === 'boolean' &&
+  (value['copyGroup'] === undefined || isRecord(value['copyGroup']) && typeof value['copyGroup']['id'] === 'string' && value['copyGroup']['id'].length > 0 && isSources(value['copyGroup']['baseline'])) &&
   (value['folderLocation'] === undefined || isFolderRecovery(value['folderLocation'])) &&
-  (value['archiveLocation'] === undefined || isRecord(value['archiveLocation']) && isFolderRecovery({ ...value['archiveLocation'], excluded: [] })) &&
+  (value['figmaDocuments'] === undefined || typeof value['figmaDocuments'] === 'number' && Number.isSafeInteger(value['figmaDocuments']) && value['figmaDocuments'] >= 0) &&
   (value['github'] === undefined || isSnapshot(value['github'])) && (value['editor'] === undefined || isEditor(value['editor'])) &&
   (value['shared'] === undefined || isSharedRecovery(value['shared'])) &&
   (value['repositoryReview'] === undefined || isRecord(value['repositoryReview']) && isSnapshot(value['repositoryReview']['snapshot']) &&
@@ -142,15 +143,36 @@ export async function listRecovery(): Promise<RecoveryRecord[]> {
   } finally { db.close(); }
 }
 
-export async function deleteRecovery(id: string): Promise<void> {
+/** Verify every reviewed revision, then replace/remove the copies in one transaction. */
+export async function replaceRecoveryCopies(copies: readonly RecoveryRecord[], replacement?: RecoveryWork & { id: string }): Promise<RecoveryRecord | undefined> {
+  if (!copies.length || new Set(copies.map(copy => copy.id)).size !== copies.length || replacement && !copies.some(copy => copy.id === replacement.id)) throw new Error('Choose the browser copies to reconcile.');
   const db = await database();
   try {
-    await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction('work', 'readwrite');
-      transaction.objectStore('work').delete(id);
-      transaction.addEventListener('complete', () => resolve());
-      transaction.addEventListener('error', () => reject(transaction.error ?? new Error('The local recovery copy could not be removed.')));
-      transaction.addEventListener('abort', () => reject(transaction.error ?? new Error('The local recovery copy could not be removed.')));
+    return await new Promise((resolve, reject) => {
+      const transaction = db.transaction('work', 'readwrite'), store = transaction.objectStore('work'), read = store.getAll();
+      let result: RecoveryRecord | undefined;
+      let stale = false;
+      let operationError: unknown;
+      read.addEventListener('success', () => {
+        const values: unknown = read.result;
+        if (!isUnknownArray(values) || !values.every(isRecoveryRecord) || copies.some(copy => !values.some(current => current.id === copy.id && current.revision === copy.revision)) ||
+          replacement && values.some(current => !copies.some(copy => copy.id === current.id) && (replacement.shared
+            ? current.shared?.origin === replacement.shared.origin && current.shared?.id === replacement.shared.id
+            : !!replacement.copyGroup && !current.shared && current.copyGroup?.id === replacement.copyGroup.id))) {
+          stale = true; transaction.abort(); return;
+        }
+        try {
+          if (replacement) {
+            const previous = copies.find(copy => copy.id === replacement.id);
+            result = { ...replacement, revision: (previous?.revision ?? 0) + 1, updated: Date.now() };
+            store.put(result);
+          }
+          for (const copy of copies) if (copy.id !== replacement?.id) store.delete(copy.id);
+        } catch (failure) { operationError = failure; transaction.abort(); }
+      });
+      transaction.addEventListener('complete', () => resolve(result));
+      transaction.addEventListener('error', () => reject(transaction.error ?? new Error('The browser copies could not be updated.')));
+      transaction.addEventListener('abort', () => reject(stale ? new Error('A browser copy changed in another tab. Refresh the review to include its latest work.') : operationError ?? transaction.error ?? new Error('The browser copies could not be updated.')));
     });
   } finally { db.close(); }
 }

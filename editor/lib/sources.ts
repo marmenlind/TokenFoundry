@@ -5,7 +5,7 @@ import { decodeFolderCandidate, emptyFolder, folderTokenSources, ignoredDirector
 import reference from '../../examples/reference.tokens.json?raw';
 import system from '../../examples/system.tokens.json?raw';
 import component from '../../examples/component.tokens.json?raw';
-import { openProjectArchive, parseProject as readProjectManifest, projectArchive, projectSources, readProject } from '../../lib/project.ts';
+import { openProjectArchive, parseProject as readProjectManifest, projectArchive, projectDirectory, projectSources, readProject } from '../../lib/project.ts';
 
 export function openExample(): Workspace {
   return openWorkspace('Example', projectSources('Example', [
@@ -18,8 +18,8 @@ export function openExample(): Workspace {
 export async function openFiles(files: readonly File[], folder: boolean): Promise<Workspace> {
   const first = files[0];
   if (!first) throw new Error('Choose at least one token file.');
-  if (!folder && files.some(file => /\.foundry$/iu.test(file.name))) {
-    if (files.length !== 1) throw new Error('Open one .foundry project at a time.');
+  if (!folder && files.some(file => /\.zip$/iu.test(file.name))) {
+    if (files.length !== 1) throw new Error('Open one project ZIP at a time.');
     const sources = openProjectArchive(new Uint8Array(await first.arrayBuffer()));
     return openWorkspace(readProject(sources)?.name ?? first.name, sources);
   }
@@ -46,8 +46,7 @@ export async function openFiles(files: readonly File[], folder: boolean): Promis
 }
 
 export function downloadProject(workspace: Workspace): void {
-  const name = workspace.name.replace(/[^\p{L}\p{N}._ -]/gu, '-').replace(/\.foundry$/iu, '') || 'project';
-  download(name + '.foundry', projectArchive(workspace.name, workspace.files).buffer, 'application/zip');
+  download(projectDirectory(workspace.name) + '.zip', projectArchive(workspace.name, workspace.files).buffer, 'application/zip');
 }
 
 export function download(name: string, content: BlobPart, type: string): void {

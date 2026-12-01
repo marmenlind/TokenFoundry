@@ -1,10 +1,10 @@
 import { useState } from 'react';
 import { Button, Card, Select, SelectOption, TextField } from '@token-catalog/forge-react';
 import { ActionDialog } from './components/ui/dialog.tsx';
-import type { Workspace } from '../lib/workspace.ts';
+import type { Workspace, SourceImportChoice } from '../lib/workspace.ts';
 import { projectFile, projectRoot } from '../lib/project.ts';
 
-type Choice = 'replace' | 'skip' | { path: string };
+type Choice = SourceImportChoice;
 export function AddSourcesDialog({ current, incoming, close, apply }: {
   current: Workspace; incoming: Workspace; close: () => void; apply: (choices: ReadonlyMap<string, Choice>) => void;
 }) {
@@ -15,7 +15,9 @@ export function AddSourcesDialog({ current, incoming, close, apply }: {
     setChoices(previous => new Map(previous).set(path, choice));
   }
   return <ActionDialog open title="Add token sources" onOpenChange={open => { if (!open) close(); }}
-    description="Keep source files separate. Equivalent token definitions share one logical view and retain their source files.">
+    description="Imported files stay separate. Matching token names share one view."
+    actions={<><Button variant="text" onClick={close}>Cancel</Button>
+      <Button disabled={collisions.some(file => !choices.has(file.path))} onClick={() => apply(choices)}>Review import</Button></>}>
     <div className="grid gap-space150">
       {files.map(file => {
         const existing = current.files.find(source => source.path === file.path);
@@ -25,20 +27,18 @@ export function AddSourcesDialog({ current, incoming, close, apply }: {
           supporting={existing?.text === file.text ? 'Identical file — skipped' : existing ? 'A different file already uses this path.' : 'New source file'}>
           {existing && existing.text !== file.text && <Select label={'Import ' + file.path} value={renamed ? 'rename' : choice ?? ''} onChange={event => {
             const value = event.target.value;
-            if (value === 'replace' || value === 'skip') remember(file.path, value);
+            if (value === 'merge' || value === 'skip') remember(file.path, value);
             else if (value === 'rename') {
               const prefix = projectRoot(current.files);
               remember(file.path, { path: prefix + 'imported/' + file.path.slice(prefix.length) });
             }
           }}>
             <SelectOption value="" disabled>Choose an action</SelectOption>
-            <SelectOption value="skip">Skip</SelectOption><SelectOption value="replace">Replace</SelectOption><SelectOption value="rename">Use another path</SelectOption>
+            <SelectOption value="skip">Skip</SelectOption><SelectOption value="merge">Merge tokens</SelectOption><SelectOption value="rename">Use another path</SelectOption>
           </Select>}
           {renamed && <TextField label={'New path for ' + file.path} value={choice.path} onChange={event => remember(file.path, { path: event.target.value })} />}
         </Card>;
       })}
-      <div className="flex justify-end gap-space100"><Button variant="text" onClick={close}>Cancel</Button>
-        <Button disabled={collisions.some(file => !choices.has(file.path))} onClick={() => apply(choices)}>Review import</Button></div>
     </div>
   </ActionDialog>;
 }

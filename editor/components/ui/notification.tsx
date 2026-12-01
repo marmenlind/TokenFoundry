@@ -10,5 +10,5 @@ export function Notification({ message, onDismiss }: NotificationProps) {
 
 function Message({ message, onDismiss }: NotificationProps) {
   const [open, setOpen] = useState(true);
-  return <Snackbar open={open} message={message} duration={6000} onOpenChange={shown => { setOpen(shown); if (!shown) onDismiss?.(); }} />;
+  return <Snackbar open={open} message={message} duration={onDismiss ? 6000 : 0} onOpenChange={shown => { setOpen(shown); if (!shown) onDismiss?.(); }} />;
 }

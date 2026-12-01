@@ -15,9 +15,11 @@ import { dtcgTypes } from './token-types.ts';
 import { tokenFieldType, validateTokenValue } from './validate-token.ts';
 import type { TokenChange, TokenFile } from './token-types.ts';
 import { mergeRepositorySources } from './repository-merge.ts';
-import type { RepositoryChoice } from './repository-merge.ts';
+import type { RepositoryChoice, RepositoryConflict } from './repository-merge.ts';
 import type { SourceRenameChoice } from './source-renames.ts';
 import { isProjectFile, projectFile, projectSources, readProject } from './project.ts';
+import { mergeTokenImport } from './token-import.ts';
+import { RepositoryConflicts, repositoryChoiceTarget } from './repository-merge.ts';
 
 interface Source { readonly path: string; readonly text: string }
 interface WorkspaceFile extends TokenFile {
@@ -79,6 +81,10 @@ export interface FileChange {
   after: string | null;
 }
 
+export class NoChanges extends Error {
+  constructor() { super('There are no changes to review.'); }
+}
+
 export interface Review {
   file: string;
   diff: string;
@@ -121,7 +127,7 @@ export function withReviewDiff(draft: Omit<Review, 'diff'>, changes: () => reado
 
 interface ValueChange { path: string; before: JsonValue; after: JsonValue }
 
-function parseProposal(text: string): ValueChange[] {
+export function parseProposal(text: string): ValueChange[] {
   let document: JsonValue;
   try {
     document = parseJson(text);
@@ -130,7 +136,7 @@ function parseProposal(text: string): ValueChange[] {
   }
   if (!isJsonObject(document) || document['schemaVersion'] !== 1 ||
     !Array.isArray(document['changes']) || !document['changes'].length) {
-    throw new Error('No token value changes found. Choose a .json file with old and new values. To open token files, use File → Open token files.');
+    throw new Error('No token value changes found. Choose JSON with old and new values, or use Add tokens to import DTCG sources.');
   }
   const paths = new Set<string>();
   return document['changes'].map((change: JsonValue, index: number) => {
@@ -453,7 +459,7 @@ function sourceLocation(tree: JsonValue, parts: readonly string[]): (string | nu
 }
 
 export function reviewResolverValue(workspace: Workspace, file: string, parts: readonly string[],
-  value: JsonValue, insert = false): Review {
+  value: JsonValue | undefined, insert = false): Review {
   const source = requireValue(workspace.files.find(entry => entry.path === file), 'source file');
   const location = sourceLocation(source.tree, parts);
   const text = applyEdits(source.text, modify(source.text, location, value, {
@@ -670,7 +676,8 @@ export function reviewCreateSource(workspace: Workspace, path: string, text: str
   return reviewAffectedResolvers(workspace, reviewFiles(workspace, next.files, new Set(), '', { rejectNewInvalid: true }));
 }
 
-export function reviewAddSources(workspace: Workspace, input: readonly Source[], choices: ReadonlyMap<string, 'replace' | 'skip' | { path: string }> = new Map()): Review {
+export type SourceImportChoice = 'merge' | 'skip' | { path: string };
+export function reviewAddSources(workspace: Workspace, input: readonly Source[], choices: ReadonlyMap<string, SourceImportChoice> = new Map(), definitions: readonly RepositoryChoice[] = []): Review {
   const sources = new Map(workspace.files.map(file => [file.path, { path: file.path, text: file.text }]));
   let imported = openWorkspace('Import', input.filter(file => !isProjectFile(file.path))).files;
   for (const [from, choice] of choices) {
@@ -682,6 +689,7 @@ export function reviewAddSources(workspace: Workspace, input: readonly Source[],
     });
   }
   const renamed = new Map([...choices].flatMap(([from, choice]) => typeof choice === 'object' ? [[choice.path, from] as const] : []));
+  const conflicts: RepositoryConflict[] = [];
   for (const source of imported) {
     const originalPath = renamed.get(source.path) ?? source.path;
     const choice = choices.get(originalPath);
@@ -689,13 +697,28 @@ export function reviewAddSources(workspace: Workspace, input: readonly Source[],
     const path = source.path;
     const existing = sources.get(path);
     if (existing?.text === source.text) continue;
-    if (existing && (choice !== 'replace' || path !== originalPath)) throw new Error('A different file already exists at ' + path + '. Choose Replace, Skip or another path.');
-    sources.set(path, { path, text: source.text });
+    if (existing && (choice !== 'merge' || path !== originalPath)) throw new Error('A different file already exists at ' + path + '. Choose Merge tokens, Skip or another path.');
+    try {
+      const text = existing ? mergeTokenImport(existing, source.text, definitions.filter(definition => repositoryChoiceTarget(definition.id)?.file === path)) : source.text;
+      sources.set(path, { path, text });
+    } catch (failure) {
+      if (!(failure instanceof RepositoryConflicts)) throw failure;
+      conflicts.push(...failure.conflicts);
+    }
   }
+  if (conflicts.length) throw new RepositoryConflicts(conflicts);
   const files = openWorkspace(workspace.name, projectSources(workspace.name, [...sources.values()])).files;
   const review = reviewFiles(workspace, files, new Set(), '', { previewValidation: true });
   review.structure = { title: 'Add token sources', paths: [], files: workspaceChanges({ baseline: workspace.files, files }).length };
   return reviewAffectedResolvers(workspace, review);
+}
+
+export function reviewImportedSources(workspace: Workspace, sources: readonly Source[]): Review {
+  if (sources.length === workspace.files.length && sources.every(source => workspace.files.some(file => file.path === source.path && file.text === source.text))) throw new NoChanges();
+  const files = openWorkspace(workspace.name, workspace.files.some(file => isProjectFile(file.path)) ? projectSources(workspace.name, sources) : sources).files;
+  const review = reviewAffectedResolvers(workspace, reviewFiles(workspace, files, new Set(), '', { previewValidation: true }));
+  review.next = { ...review.next, name: readProject(files)?.name ?? workspace.name };
+  return review;
 }
 
 export function reviewSourcePath(workspace: Workspace, from: string, to?: string): Review {
@@ -808,9 +831,11 @@ export function reviewRepositorySources(name: string, baseline: readonly Source[
 
 export function reviewAgainstLatest(workspace: Workspace, latest: Workspace, choices: readonly RepositoryChoice[] = [], renames: readonly SourceRenameChoice[] = []): Review | null {
   const sources = mergeRepositorySources(workspace.baseline, workspace.files, latest.files, choices, renames);
-  const files = openWorkspace(workspace.name, sources).files;
+  const name = readProject(sources)?.name ?? workspace.name;
+  const files = openWorkspace(name, sources).files;
   if (!workspaceChanges({ baseline: latest.files, files }).length) return null;
-  const next = reviewAffectedResolvers(latest, reviewFiles(latest, files, new Set(), '', { knownWorkspace: workspace }));
+  const namedLatest = { ...latest, name };
+  const next = reviewAffectedResolvers(namedLatest, reviewFiles(namedLatest, files, new Set(), '', { knownWorkspace: workspace }));
   if (next.validationErrors?.length) throw new Error(next.validationErrors.join('\n'));
   return next;
 }
@@ -1331,7 +1356,7 @@ function reviewFiles(workspace: Workspace, files: readonly WorkspaceFile[], edit
 
 function describeReview(before: Workspace, next: Workspace, path: string): Review {
   const changes = workspaceChanges({ baseline: before.files, files: next.files });
-  if (!changes.length) throw new Error('There are no changes to review.');
+  if (!changes.length) throw new NoChanges();
   const impact = [...new Set([...before.graph.resolved.keys(), ...next.graph.resolved.keys()])].flatMap((id) => {
     const previous = before.graph.resolved.get(id);
     const after = next.graph.resolved.get(id);

@@ -1,10 +1,11 @@
-import { useCallback, useId, useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useCallback, useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { TokenBrowser } from './token-browser.tsx';
 import { ActionDialog } from '@/components/ui/dialog';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { ChevronLeft, ChevronRight, Folder, Search, X } from './icons.tsx';
-import { ChipSelect, SelectOption, Button, IconButton, List, ListItemButton, TextField } from '@token-catalog/forge-react';
+import { ArrowLeft, ChevronLeft, ChevronRight, Folder, Search, X } from './icons.tsx';
+import { ChipSelect, ConnectedButtonGroup, SelectOption, Button, IconButton, List, ListItemButton, TextField } from '@token-catalog/forge-react';
 import { fieldDependsOn, leafName, parentPath } from '../lib/document.ts';
 import type { DocumentGraph } from '../lib/document.ts';
 import type { JsonValue } from '../lib/json.ts';
@@ -16,6 +17,7 @@ import { FolderTree } from './folder-tree.tsx';
 import { TokenValue } from './token-value.tsx';
 import { tokenDisplayName, valueFieldLabel } from './lib/value-shape.ts';
 
+export const CompactTokenNavigation = createContext(false);
 const limit = 50;
 
 function focusFirstField(button: HTMLButtonElement | null) {
@@ -108,6 +110,7 @@ export function ReferenceDialog({ choose, close, error, renderRawForm, initialRa
   initialRaw?: boolean;
   renderRawForm?: (id: string, close: () => void) => ReactNode;
 }) {
+  const compact = useContext(CompactTokenNavigation);
   const [open, setOpen] = useState(true);
   const [raw, setRaw] = useState(initialRaw);
   const rawFormId = useId();
@@ -116,28 +119,44 @@ export function ReferenceDialog({ choose, close, error, renderRawForm, initialRa
     if (target && choose(target) !== false) setOpen(false);
   }
 
+  const chosenText = !raw && target
+    ? tokenDisplayName(target.path) + (target.field.length ? '.' + valueFieldLabel(target.field, options.graph.resolved.get(target.path) ??
+      options.graph.tokens.get(target.path)?.value, options.graph.tokens.get(target.path)?.type) : '')
+    : '';
+  const chosen = !compact && chosenText && <span className="min-w-0 self-center break-all copy-small tone-supporting" aria-live="polite">
+    {chosenText}
+  </span>;
+
   const dialog = <ActionDialog open={open} onOpenChange={setOpen} onAfterClose={close}
-    title={raw ? 'Enter a value' : 'Link a token'} className={raw ? 'raw-value-dialog' : 'reference-dialog'} data-component-assets
+    title={raw ? 'Enter a value' : 'Link token'} className={raw ? 'raw-value-dialog' : 'reference-dialog'} data-compact-navigation={compact || undefined} data-component-assets
     onKeyDown={event => {
       if (event.key !== 'Escape') return;
+      if (event.target instanceof Element && event.target.closest('[aria-expanded="true"]')) return;
       event.preventDefault();
       event.stopPropagation();
       setOpen(false);
     }}
     actions={<>
-      {renderRawForm && <Button variant="text" className="me-auto" onClick={() => setRaw(!raw)}>
-        {raw ? 'Link a token' : 'Enter a value'}
+      {!compact && renderRawForm && <Button variant="text" className="me-auto reference-mode-action" onClick={() => setRaw(!raw)}>
+        {raw ? 'Link token' : 'Enter value'}
       </Button>}
-      {!raw && target && <span className="min-w-0 self-center break-all copy-small tone-supporting" aria-live="polite">
-        {tokenDisplayName(target.path)}{target.field.length ? ' / ' + valueFieldLabel(target.field, options.graph.resolved.get(target.path) ??
-          options.graph.tokens.get(target.path)?.value, options.graph.tokens.get(target.path)?.type) : ''}
-      </span>}
+      {chosen}
+
       <Button variant="text" onClick={() => setOpen(false)}>Cancel</Button>
       {raw ? <Button type="submit" form={rawFormId}>Use value</Button> :
-        <Button disabled={!target} onClick={apply}>Link token</Button>}
+        <Button disabled={!target} onClick={apply}>{compact ? 'Link' : 'Link token'}</Button>}
     </>}>
     <div className="reference-dialog-body">
+      {compact && renderRawForm && <div className="reference-dialog-mode">
+        <ConnectedButtonGroup label="Value source" size="xsmall" width="fill" value={raw ? 'raw' : 'link'}
+          options={[{ value: 'link', label: 'Link token' }, { value: 'raw', label: 'Enter value' }]}
+          onChange={mode => setRaw(mode === 'raw')} />
+      </div>}
       <ReferencePicker {...options} target={target} choose={setTarget} apply={apply} hidden={raw} />
+      {compact && chosenText && <div className="reference-dialog-selected" aria-live="polite">
+        <span className="copy-small tone-supporting">Selected</span>
+        <span className="code-text copy-small wrap-anywhere">{chosenText}</span>
+      </div>}
       {raw && renderRawForm?.(rawFormId, () => setOpen(false))}
       {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
     </div>
@@ -148,6 +167,7 @@ export function ReferenceDialog({ choose, close, error, renderRawForm, initialRa
 function ReferencePicker({ graph, source, sourceField, sourcePaths, type, target, seed, flexible, choose, apply, hidden }: ReferenceOptions & {
   choose: (choice: ReferenceChoice | undefined) => void; apply: () => void; hidden: boolean;
 }) {
+  const compact = useContext(CompactTokenNavigation);
   const [group, setGroup] = useState(() => {
     let initial = target?.path ?? parentPath(source);
     while (!graph.groups.has(initial) && initial) initial = parentPath(initial);
@@ -234,7 +254,20 @@ function ReferencePicker({ graph, source, sourceField, sourcePaths, type, target
     else buttons[next]?.focus();
   }
 
-  return <section aria-label="Link a reference" className="reference-picker" hidden={hidden}>
+  if (compact) return <div className="reference-compact-browser" hidden={hidden}>
+    {fields && fieldToken ? <TokenBrowser key={'fields:' + fieldToken} label={'Fields in ' + fieldToken} initialGroup="" initialQuery=""
+      items={fields.map(({ field, value, type: fieldType }) => ({ id: JSON.stringify(field), path: field.join('.'),
+        selected: equalChoice(target, fieldToken, field), supporting: <TokenValue value={value} swatch={fieldType === 'color'} wrap />,
+        select: () => choose({ path: fieldToken, field }) }))}>
+      <IconButton label="Back to tokens" size="small" onClick={() => setFieldToken(undefined)}><ArrowLeft /></IconButton>
+    </TokenBrowser> : <TokenBrowser key="tokens" label="Link token" initialGroup={current} initialQuery={seed}
+      items={[...candidates].map(path => ({ id: path, path, selected: equalChoice(target, path, []),
+        supporting: <TokenValue value={graph.resolved.get(path)} swatch={type === 'color'} wrap />,
+        actions: canUseToken(path) && tokenFields.has(path) ? <IconButton label={'Browse fields in ' + path} size="xsmall" onClick={() => showFields(path)}><ChevronRight /></IconButton> : undefined,
+        select: () => canUseToken(path) ? choose({ path, field: [] }) : showFields(path) }))} />}
+  </div>;
+
+  return <section aria-label="Link token" className="reference-picker" hidden={hidden}>
     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-space100">
       <TextField
         ref={search}

@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { build } from 'esbuild';
+import { sourceChanges } from '../integrations/figma/source-changes.ts';
+import { sourceWorkspace } from '../figma/source-editing.ts';
+import { sourceTokens, prepareSourceEdit } from '../figma/source-editing.ts';
 import { figmaBundle } from '../integrations/figma/projection.ts';
-import { openWorkspace } from '../lib/workspace.ts';
+import { openWorkspace, reviewEdit } from '../lib/workspace.ts';
 import { isBundle, isFigmaValue, isTokenProposal, sameSourceValue } from '../integrations/figma/contract.ts';
 import type { FigmaValue, TokenProposal, VariableRow } from '../integrations/figma/contract.ts';
 import { isRecord, requireValue } from '../lib/json.ts';
@@ -51,26 +54,29 @@ function fixture(initialCode = code) {
   let writesBeforeFailure = -1;
   let undoCommits = 0;
   const collections: { id: string; key: string; name: string; hiddenFromPublishing: boolean; defaultModeId: string; modes: { modeId: string; name: string }[];
-    renameMode: (id: string, name: string) => void; getPluginData: (key: string) => string; setPluginData: (key: string, value: string) => void }[] = [];
+    addMode: (name: string) => string; renameMode: (id: string, name: string) => void; getPluginData: (key: string) => string; setPluginData: (key: string, value: string) => void }[] = [];
   const variables: FakeVariable[] = [];
   const messages: Record<string, unknown>[] = [];
-  let notifyMessage: (() => void) | undefined;
+  const waiters = new Set<() => void>();
   const ui = { onmessage: (_message: unknown): void => undefined, postMessage: (message: unknown) => {
     if (isRecord(message)) messages.push(message);
-    notifyMessage?.();
+    for (const notify of waiters) notify();
   } };
-  const root = { getPluginData: (key: string) => data.get(key) ?? '', setPluginData: (key: string, value: string) => {
+  const boundNodes: { boundVariables: unknown }[] = [];
+  const root = { findAll: () => boundNodes, getPluginData: (key: string) => data.get(key) ?? '', setPluginData: (key: string, value: string) => {
     snapshotWrites.push(key);
     if (key === failKey) { failKey = ''; throw new Error('Injected snapshot write failure'); }
     data.set(key, value);
   } };
   const device = new Map<string, unknown>();
-  const api = { ui, root, showUI: () => undefined, notify: () => undefined, commitUndo: () => { undoCommits++; },
+  const api = { ui, root, loadAllPagesAsync: () => Promise.resolve(), showUI: () => undefined, notify: () => undefined, commitUndo: () => { undoCommits++; },
+    openExternal: (url: string) => { messages.push({ type: 'foundry-opened', request: url.includes('#pair=') ? 'open-foundry' : 'open-public-editor', url }); for (const notify of waiters) notify(); },
     clientStorage: { keysAsync: () => Promise.resolve([...device.keys()]), getAsync: (key: string) => Promise.resolve(device.get(key)), setAsync: (key: string, value: unknown) => { device.set(key, value); return Promise.resolve(); }, deleteAsync: (key: string) => { device.delete(key); return Promise.resolve(); } }, variables: {
     getLocalVariableCollectionsAsync: () => Promise.resolve(collections), getLocalVariablesAsync: () => Promise.resolve(variables),
     createVariableCollection: (name: string) => {
       const collection = { id: 'collection-' + collections.length, key: 'collection-key-' + collections.length, hiddenFromPublishing: false, name, defaultModeId: 'source', modes: [{ modeId: 'source', name: 'Source' }],
-        renameMode: (_id: string, _name: string) => undefined, ...pluginData() };
+        renameMode: (id: string, title: string) => { const mode = collection.modes.find(item => item.modeId === id); if (mode) mode.name = title; },
+        addMode: (title: string): string => { const id = collection.id + ':mode-' + collection.modes.length; collection.modes.push({ modeId: id, name: title }); return id; }, ...pluginData() };
       collections.push(collection); return collection;
     },
     createVariable: (name: string, collection: { id: string }, type: VariableRow['type']) => {
@@ -100,17 +106,19 @@ function fixture(initialCode = code) {
     const offset = messages.length;
     const owns = (item: Record<string, unknown>) => item['request'] === message.type &&
       (message['serial'] === undefined || item['serial'] === message['serial']) && (message['client'] === undefined || item['client'] === message['client']);
-    const terminal = message.type === 'inspect' || message.type === 'edit' || message.type === 'resolve-native-unit' ? ['state', 'error'] :
-      message.type === 'save-token-forms' ? ['token-forms-saved', 'token-forms-error', 'error'] : message.type === 'restore-token-forms' ? ['saved-token-forms', 'token-forms-error', 'error'] :
+    const terminal = message.type === 'inspect' || message.type === 'resolve-native-unit' ? ['state', 'error'] :
+      message.type === 'save-source-forms' ? ['source-forms-saved', 'source-forms-error', 'error'] : message.type === 'restore-source-forms' ? ['source-forms', 'source-forms-error', 'error'] :
       message.type === 'remember-connection' ? ['connection-saved', 'connection-storage-error', 'error'] : message.type === 'restore-connection' ? ['saved-connection', 'error'] :
         message.type === 'forget-connection' ? ['connection-forgotten', 'error'] :
-        message.type === 'proposal' ? ['proposal', 'error'] : message.type === 'cancel-pull' ? ['pull-cancelled'] : message.type === 'build-library' ? ['library-built', 'error'] : ['pulled', 'conflicts', 'error'];
+        message.type === 'open-foundry' || message.type === 'open-public-editor' ? ['foundry-opened', 'error'] :
+        message.type === 'proposal' ? ['proposal', 'error'] : message.type === 'restore-preview' ? ['preview-restored', 'error'] : message.type === 'cancel-pull' ? ['pull-cancelled'] : message.type === 'build-library' ? ['library-built', 'error'] : ['pulled', 'source-edited', 'mapping-review', 'conflicts', 'error'];
     const result = new Promise<Record<string, unknown>>((resolve, reject) => {
-      const timer = setTimeout(() => { notifyMessage = undefined; reject(new Error('Controller did not complete ' + message.type)); }, 2000);
-      notifyMessage = () => {
+      const listener = () => {
         const found = messages.slice(offset).find(item => owns(item) && terminal.includes(String(item['type'])));
-        if (found) { clearTimeout(timer); notifyMessage = undefined; resolve(found); }
+        if (found) { clearTimeout(timer); waiters.delete(listener); resolve(found); }
       };
+      const timer = setTimeout(() => { waiters.delete(listener); reject(new Error('Controller did not complete ' + message.type)); }, 2000);
+      waiters.add(listener);
     });
     ui.onmessage(message);
     const completed = await result;
@@ -118,20 +126,27 @@ function fixture(initialCode = code) {
     await new Promise<void>(resolve => { setTimeout(resolve, 0); });
     return messages.slice(offset).find(item => owns(item) && item['type'] === 'error') ?? completed;
   };
+  // Simulate the designer changing native variables outside this plugin's source editor.
   const edit = async (input: { path: string; value?: FigmaValue; alias?: string }) => {
-    const state = await send({ type: 'inspect' });
-    const source = state['bundle'];
-    assert(isRecord(source));
-    const local = state['local'];
-    assert(Array.isArray(local));
-    const before: unknown = local.find((row: unknown) => isRecord(row) && row['path'] === input.path);
-    assert(isRecord(before));
-    return send({ type: 'edit', ...input, revision: source['revision'], expected: before['value'] });
+    const variable = requireValue(variables.find(item => item.getPluginData('foundry-token-path') === input.path || item.getPluginData('foundry-native-cells').includes(JSON.stringify(input.path) + ':')), input.path);
+    const target = input.alias ? requireValue(variables.find(item => item.getPluginData('foundry-token-path') === input.alias), input.alias) : undefined;
+    const scale = Number(variable.getPluginData('foundry-value-scale') || '1');
+    const value = target ? api.variables.createVariableAlias(target) : typeof input.value === 'number' ? input.value * scale : input.value;
+    variable.setValueForMode('source', value);
+    return send({ type: 'inspect' });
   };
-  return { send, dispatch: (message: unknown) => ui.onmessage(message), nativeVariables: api.variables, edit, restart, root, variables, collections, messages, snapshotWrites, undoCount: () => undoCommits,
-    variable: (path: string) => requireValue(variables.find(variable => variable.getPluginData('foundry-token-path') === path), path),
+  return { boundNodes, send, dispatch: (message: unknown) => ui.onmessage(message), nativeVariables: api.variables, edit, restart, root, variables, collections, messages, snapshotWrites, undoCount: () => undoCommits,
+    variable: (path: string) => requireValue(variables.find(variable => variable.getPluginData('foundry-token-path') === path || variable.getPluginData('foundry-native-cells').includes(JSON.stringify(path) + ':')), path),
     failSnapshot: () => { failKey = 'foundry-snapshot-head'; }, failValueAfter: (count: number) => { writesBeforeFailure = count; },
     addMode: () => { collections[0]?.modes.push({ modeId: 'other', name: 'Other context' }); } };
+}
+
+async function applyMappingReview(app: ReturnType<typeof fixture>, response: Record<string, unknown>, keep: string[] = []) {
+  const review = response['review']; assert(isRecord(review) && Array.isArray(review['groups']));
+  return app.send({ type: 'apply-mappings', id: review['id'], mappingChoices: review['groups'].map((group: unknown) => {
+    assert(isRecord(group) && Array.isArray(group['values']));
+    return { group: group['key'], variable: group['selected'], keep: group['values'].flatMap((value: unknown) => isRecord(value) && typeof value['path'] === 'string' && keep.includes(value['path']) ? [value['path']] : []) };
+  }) });
 }
 
 await test('native submission identity survives restart and changes after consuming a receipt without export document writes', async () => {
@@ -222,11 +237,6 @@ await test('timing variables use native seconds and preserve authored millisecon
   await app.edit({ path: 'alias', alias: 'seconds' }); assert.deepEqual(JSON.parse(JSON.stringify(app.variable('alias').valuesByMode['source'])), { type: 'VARIABLE_ALIAS', id: app.variable('seconds').id });
   const aliased = (await app.send({ type: 'proposal' }))['proposal']; assert(isTokenProposal(aliased));
   assert.deepEqual(JSON.parse(JSON.stringify(aliased.changes[1])), { path: 'alias', before: '{delay}', after: '{seconds}' });
-  const before = app.variable('delay').valuesByMode['source']; const undo = app.undoCount();
-  const rejected = await app.edit({ path: 'delay', value: -1 }); assert.equal(rejected['type'], 'error'); assert.match(String(rejected['message']), /negative/u);
-  assert.equal(app.variable('delay').valuesByMode['source'], before); assert.equal(app.undoCount(), undo);
-  const rounded = await app.edit({ path: 'delay', value: 400.000001 }); assert.equal(rounded['type'], 'error'); assert.equal(rounded['code'], 'timing-precision');
-  assert.equal(app.variable('delay').valuesByMode['source'], before); assert.equal(app.undoCount(), undo);
   await app.edit({ path: 'seconds', value: 0.4 }); app.variable('seconds').valuesByMode['source'] = Math.fround(0.4);
   const secondsEdit = (await app.send({ type: 'proposal' }))['proposal']; assert(isTokenProposal(secondsEdit));
   assert.deepEqual(JSON.parse(JSON.stringify(secondsEdit.changes.find(change => change.path === 'seconds'))), { path: 'seconds', before: { value: 0.3, unit: 's' }, after: { value: 0.4, unit: 's' } });
@@ -243,14 +253,11 @@ await test('easing imports native curves and aliases, retains source precision a
   app.restart(); const edited = (await app.send({ type: 'proposal' }))['proposal']; assert(isTokenProposal(edited));
   assert.deepEqual(JSON.parse(JSON.stringify(edited.changes)), [{ path: 'curve', before: points, after: [0.123456789, -0.25, 0.876543211, 1.125] }]);
   assert.equal(app.variable('curve').id, original.id);
-  const undo = app.undoCount(); const rejected = await app.edit({ path: 'curve', value: curve([0.123456781234567, -0.25, 0.876543211, 1.125]) });
-  assert.equal(rejected['type'], 'error'); assert.equal(rejected['code'], 'easing-precision'); assert.equal(app.undoCount(), undo);
   original.setValueForMode('source', { type: 'QUICK' }); const state = await app.send({ type: 'inspect' });
   assert.match(String(state['issue']), /no cubic Bézier mapping/u); assert(isBundle(state['bundle']));
   assert.match(JSON.stringify(state['local']), /QUICK/u); assert.equal((await app.send({ type: 'proposal' }))['type'], 'error');
   assert.equal((await app.edit({ path: 'curve', value: curve(points) }))['type'], 'state');
   const repaired = (await app.send({ type: 'proposal' }))['proposal']; assert(isTokenProposal(repaired)); assert.equal(repaired.changes.length, 0);
-  await app.edit({ path: 'curve', alias: 'alias' }); assert.match(String(app.messages.at(-1)?.['message']), /circular/u);
 });
 
 await test('easing import resumes a failed initial write and rejects excessive points before journaling', async () => {
@@ -274,14 +281,14 @@ await test('custom numeric and easing conflict choices cannot silently consume p
     const before = JSON.stringify(app.variable(path).valuesByMode); const undo = app.undoCount();
     const review = await app.send({ type: 'pull', bundle: incoming }); assert.equal(review['type'], 'conflicts');
     const refused = await app.send({ type: 'resolve-pull', id: review['id'], choices: [{ path, value: excessivePrecision }] });
-    assert.equal(refused['type'], 'error'); assert.match(String(refused['message']), /round-trip/u);
+    assert.equal(refused['type'], 'error'); assert.match(String(refused['message']), /Edit the source token directly instead/u);
     assert.equal(JSON.stringify(app.variable(path).valuesByMode), before); assert.equal(app.undoCount(), undo); assert.equal(app.root.getPluginData('foundry-operation-head'), '');
     assert.equal((await app.send({ type: 'resolve-pull', id: review['id'], choices: [{ path, value: local }] }))['type'], 'pulled');
     const proposal = (await app.send({ type: 'proposal' }))['proposal']; assert(isTokenProposal(proposal)); assert.equal(proposal.changes[0]?.path, path);
   }));
 });
 
-await test('scalar float32 values retain authored precision and ordinary decimal edits while rejecting collapsed input', async () => {
+await test('scalar float32 values retain authored precision and ordinary native decimal edits', async () => {
   const source = await figmaBundle(openWorkspace('Scalar', [{ path: 'scalar.json', text: '{"value":{"$type":"number","$value":0.1234567891234}}' }]));
   const app = fixture(); await app.send({ type: 'pull', bundle: source });
   assert.equal(app.variable('value').valuesByMode['source'], Math.fround(0.1234567891234));
@@ -289,8 +296,7 @@ await test('scalar float32 values retain authored precision and ordinary decimal
   assert.equal((await app.edit({ path: 'value', value: 0.3 }))['type'], 'state'); app.restart();
   const edited = (await app.send({ type: 'proposal' }))['proposal']; assert(isTokenProposal(edited));
   assert.deepEqual(JSON.parse(JSON.stringify(edited.changes)), [{ path: 'value', before: 0.1234567891234, after: 0.3 }]);
-  const undo = app.undoCount(); const rejected = await app.edit({ path: 'value', value: 0.300000001 });
-  assert.equal(rejected['code'], 'number-precision'); assert.equal(app.variable('value').valuesByMode['source'], Math.fround(0.3)); assert.equal(app.undoCount(), undo);
+
 });
 
 await test('a newly supported timing projection imports with the same source revision without rewriting an unchanged legacy mapping', async () => {
@@ -444,23 +450,16 @@ await test('concept pairing crosses the controller message boundary and resumes 
   assert.equal((await native.send({ type: 'pull', bundle: source }))['type'], 'pulled', 'Explicit disconnection permits using the file with a local source.');
 });
 
-await test('unfinished token forms survive controller restart without changing native values, source or Undo history', async () => {
-  const native = fixture(); const source = await snapshot(8); await native.send({ type: 'pull', bundle: source });
-  const row = source.variables.find(variable => variable.path === 'space'); assert(row);
-  const form = { row, before: 8, revision: source.revision, kind: 'value', text: 'unfinished-number' };
-  await native.send({ type: 'restore-token-forms' });
-  const writes = native.snapshotWrites.length; const undo = native.undoCount();
-  const saved = await native.send({ type: 'save-token-forms', forms: [form], serial: 1 });
-  assert.equal(saved['type'], 'token-forms-saved'); assert.equal(saved['serial'], 1);
-  native.restart(); const restored = await native.send({ type: 'restore-token-forms' });
-  assert.equal(JSON.stringify(restored['forms']), JSON.stringify([form]));
-  assert.equal(native.variable('space').valuesByMode['source'], 8);
-  assert.equal(native.snapshotWrites.length, writes); assert.equal(native.undoCount(), undo);
-  const malformed = await native.send({ type: 'save-token-forms', forms: [{ ...form, revision: 'invalid' }], serial: 2 });
-  assert.equal(malformed['type'], 'token-forms-error');
-  assert.equal(JSON.stringify((await native.send({ type: 'restore-token-forms' }))['forms']), JSON.stringify([form]));
-  await native.send({ type: 'save-token-forms', forms: [], serial: 3 }); native.restart();
-  assert.equal(JSON.stringify((await native.send({ type: 'restore-token-forms' }))['forms']), '[]');
+await test('unfinished source forms survive restart without native, source or Undo writes', async () => {
+  const native = fixture(), source = await snapshot(8); await native.send({ type: 'pull', bundle: source });
+  const form = { key: 'space', target: { file: 'tokens/test.tokens.json', path: 'space', type: 'dimension', before: { $type: 'dimension', $value: { value: 8, unit: 'px' } } }, action: 'edit',
+    draft: { create: false, mode: 'inspector', column: 'value', path: 'space', name: 'space', type: 'dimension', original: { value: 8, unit: 'px' }, originalDescription: '', description: '', value: 'unfinished-number' } };
+  await native.send({ type: 'restore-source-forms' }); const writes = native.snapshotWrites.length, undo = native.undoCount();
+  assert.equal((await native.send({ type: 'save-source-forms', sourceForms: [form] }))['type'], 'source-forms-saved');
+  native.restart(); assert.equal(JSON.stringify((await native.send({ type: 'restore-source-forms' }))['forms']), JSON.stringify([form]));
+  assert.equal(native.variable('space').valuesByMode['source'], 8); assert.equal(native.snapshotWrites.length, writes); assert.equal(native.undoCount(), undo);
+  assert.equal((await native.send({ type: 'save-source-forms', sourceForms: [{ ...form, target: { before: null } }] }))['type'], 'source-forms-error');
+  assert.equal(JSON.stringify((await native.send({ type: 'restore-source-forms' }))['forms']), JSON.stringify([form]));
 });
 
 await test('library builds use only the accepted source, reject archived source identities and block unmapped modes', async () => {
@@ -508,37 +507,6 @@ await test('reopening after native undo rebases its local reversion without writ
   assert(sameSourceValue(exported['proposal']['changes'], [{ path: 'space', before: { value: 12, unit: 'px' }, after: { value: 8, unit: 'px' } }]));
 });
 
-await test('native edits require a current source and native value baseline, retaining newer edits on rejection', async () => {
-  const base = await snapshot(8);
-  await Promise.all([{}, { revision: base.revision }, { expected: 8 }, { revision: '0'.repeat(64), expected: 8 }].map(async preconditions => {
-    const app = fixture(); await app.send({ type: 'pull', bundle: base });
-    assert.equal((await app.send({ type: 'edit', path: 'space', value: 12, ...preconditions }))['type'], 'error');
-    assert.equal(app.variable('space').valuesByMode['source'], 8);
-  }));
-  const app = fixture(); await app.send({ type: 'pull', bundle: base });
-  app.variable('space').setValueForMode('source', 10);
-  const stale = await app.send({ type: 'edit', path: 'space', value: 12, revision: base.revision, expected: 8 });
-  assert.equal(stale['type'], 'error'); assert.match(String(stale['message']), /changed in Figma while/u);
-  assert.equal(app.variable('space').valuesByMode['source'], 10);
-  const result = await app.send({ type: 'proposal' });
-  assert(isRecord(result['proposal']));
-  assert(sameSourceValue(result['proposal']['changes'], [{ path: 'space', before: { value: 8, unit: 'px' }, after: { value: 10, unit: 'px' } }]));
-  await app.send({ type: 'pull', bundle: base });
-  assert.equal((await app.send({ type: 'edit', path: 'space', value: 12, revision: base.revision, expected: 10 }))['type'], 'state');
-  assert.equal(app.variable('space').valuesByMode['source'], 12);
-});
-
-await test('native edit baselines preserve zero and reference values', async () => {
-  const base = await figmaBundle(openWorkspace('Baselines', [{ path: 'tokens/test.tokens.json', text: JSON.stringify({
-    count: { $type: 'number', $value: 0 }, alias: { $type: 'number', $value: '{count}' },
-  }) }]));
-  await Promise.all([{ path: 'count', expected: 0, value: 1 }, { path: 'alias', expected: { alias: 'count' }, value: 2 }].map(async input => {
-    const app = fixture(); await app.send({ type: 'pull', bundle: base });
-    assert.equal((await app.send({ type: 'edit', revision: base.revision, ...input }))['type'], 'state');
-    assert.equal(app.variable(input.path).valuesByMode['source'], input.value);
-  }));
-});
-
 await test('controller applies source, Figma and custom conflict choices with stable native identities and a new proposal baseline', async () => {
   await Promise.all([10, 12, 14].map(async value => {
     const app = fixture();
@@ -576,7 +544,7 @@ await test('controller refuses stale conflict choices when native values change 
   assert.equal(app.variable('space').valuesByMode['source'], 16);
 });
 
-await test('native edits cannot bind to archived variables that are outside the accepted source snapshot', async () => {
+await test('native edits referencing archived variables cannot be exported as valid source changes', async () => {
   const app = fixture();
   await app.send({ type: 'pull', bundle: await snapshot(8) });
   await app.edit({ path: 'alias', value: 12 });
@@ -586,9 +554,8 @@ await test('native edits cannot bind to archived variables that are outside the 
   assert.equal(app.variable('alias').hiddenFromPublishing, true);
   await app.edit({ path: 'space', alias: 'alias' });
   const exported = await app.send({ type: 'proposal' });
-  assert.equal(app.variable('space').valuesByMode['source'], 8);
-  assert(isRecord(exported['proposal'])); assert(sameSourceValue(exported['proposal']['changes'], []));
-  assert(app.messages.some(message => message['type'] === 'error' && String(message['message']).includes('current source snapshot')));
+  assert.equal(exported['type'], 'error');
+  assert.match(String(exported['message']), /snapshot/u);
 });
 
 await test('additional native modes are reported and cannot be silently omitted from an exported proposal', async () => {
@@ -647,7 +614,7 @@ await test('native percentage projection migrates old values with stable aliases
   }));
 });
 
-await test('native percentage projection rejects mixed-unit aliases before import or a direct edit', async () => {
+await test('native percentage projection rejects mixed-unit aliases before import', async () => {
   const app = fixture(scaledCode);
   const mixed = await figmaBundle(openWorkspace('Units', [{ path: 'tokens/test.json', text: JSON.stringify({
     value: { $type: 'number', $value: 0.1 }, opacity: { $type: 'number', $value: '{value}' },
@@ -659,9 +626,7 @@ await test('native percentage projection rejects mixed-unit aliases before impor
     value: { $type: 'number', $value: 0.1 }, opacity: { $type: 'number', $value: 0.1 },
   }) }]));
   assert.equal((await app.send({ type: 'pull', bundle: separate }))['type'], 'pulled');
-  await app.edit({ path: 'opacity', alias: 'value' });
   assert.equal(app.variable('opacity').valuesByMode['source'], 10);
-  assert(app.messages.some(message => message['type'] === 'error' && String(message['message']).includes('incompatible native number units')));
 });
 
 await test('an ambiguous interrupted unit conversion can be reviewed, preserves later edits and refuses stale unit choices', async () => {
@@ -845,7 +810,11 @@ await test('pull adopts matching unmanaged single-mode playground variables and 
   const inkId = ink.id;
   const textId = text.id;
 
-  const result = await app.send({ type: 'pull', bundle });
+  const review = await app.send({ type: 'pull', bundle });
+  assert.equal(review['type'], 'mapping-review');
+  assert.equal(existingCollection.getPluginData('foundry-collection'), '');
+  assert(isRecord(review['review']));
+  const result = await applyMappingReview(app, review, ['system.color.text']);
   assert.equal(result['type'], 'pulled');
   assert.equal(app.collections.length, 1);
   assert.equal(existingCollection.getPluginData('foundry-collection'), '1');
@@ -856,6 +825,306 @@ await test('pull adopts matching unmanaged single-mode playground variables and 
   const first = conflictApp.nativeVariables.createVariableCollection('First');
   conflictApp.nativeVariables.createVariable('reference/color/ink', first, 'FLOAT');
   const refused = await conflictApp.send({ type: 'pull', bundle });
-  assert.equal(refused['type'], 'error');
-  assert.match(String(refused['message']), /already uses the source name/u);
+  assert.equal(refused['type'], 'mapping-review');
+  assert(isRecord(refused['review']) && Array.isArray(refused['review']['groups']));
+  const blocked: unknown = refused['review']['groups'][0];
+  assert(isRecord(blocked) && Array.isArray(blocked['candidates']));
+  assert.equal(blocked['candidates'].length, 0);
+});
+
+await test('playground reconciliation adopts extra variables, preserves alias bindings and leaves unrelated collections unchanged', async () => {
+  const app = fixture(); await app.send({ type: 'pull', bundle: await snapshot(8) });
+  const collection = requireValue(app.collections[0], 'managed collection');
+  const button = app.nativeVariables.createVariable('component/button/container', collection, 'FLOAT');
+  button.setValueForMode('source', 7);
+  const unrelated = app.nativeVariables.createVariableCollection('Another library');
+  const sameName = app.nativeVariables.createVariable(button.name, unrelated, 'FLOAT'); sameName.setValueForMode('source', 99);
+  const consumer = app.nativeVariables.createVariable('consumer', unrelated, 'FLOAT');
+  consumer.setValueForMode('source', app.nativeVariables.createVariableAlias(button));
+  const incoming = await figmaBundle(openWorkspace('Project', [{ path: 'tokens.json', text: JSON.stringify({
+    space: { $type: 'dimension', $value: { value: 8, unit: 'px' } }, alias: { $type: 'dimension', $value: '{space}' },
+    component: { button: { container: { $type: 'number', $value: 12 } }, card: { padding: { $type: 'number', $value: '{component.button.container}' } } },
+  }) }]));
+  const ids = app.variables.map(variable => variable.id), writes = app.snapshotWrites.length;
+  const review = await app.send({ type: 'pull', bundle: incoming, workspace: 'c'.repeat(64) }); assert(isRecord(review['review']));
+  assert.equal(review['type'], 'mapping-review'); assert.equal(app.snapshotWrites.length, writes);
+  await app.send({ type: 'cancel-pull' }); assert.equal(button.valuesByMode['source'], 7);
+  assert.equal(readStored(app.root, 'foundry-snapshot-head', isRecord)?.['workspace'], undefined);
+  assert.deepEqual(app.variables.map(variable => variable.id), ids);
+  const again = await app.send({ type: 'pull', bundle: incoming, workspace: 'c'.repeat(64) }); assert(isRecord(again['review']));
+  const applied = await applyMappingReview(app, again, ['component.button.container']);
+  assert.equal(applied['type'], 'pulled'); assert.equal(app.variable('component.button.container').id, button.id);
+  assert.equal(readStored(app.root, 'foundry-snapshot-head', isRecord)?.['workspace'], 'c'.repeat(64));
+  assert.equal(button.valuesByMode['source'], 7); assert.equal(sameName.valuesByMode['source'], 99);
+  assert.deepEqual(consumer.valuesByMode['source'], { type: 'VARIABLE_ALIAS', id: button.id });
+  assert.deepEqual(app.variable('component.card.padding').valuesByMode['source'], { type: 'VARIABLE_ALIAS', id: button.id });
+  assert.equal(app.collections.length, 2);
+  const proposal = (await app.send({ type: 'proposal' }))['proposal']; assert(isTokenProposal(proposal));
+  assert.equal(proposal.changes[0]?.path, 'component.button.container');
+});
+
+await test('stale adoption reviews refresh before mutation and interrupted adoption resumes with the same variable IDs', async () => {
+  const app = fixture(); await app.send({ type: 'pull', bundle: await snapshot(8) });
+  const extra = app.nativeVariables.createVariable('extra', requireValue(app.collections[0], 'collection'), 'FLOAT');
+  extra.setValueForMode('source', 5);
+  const next = await figmaBundle(openWorkspace('Project', [{ path: 'tokens.json', text: JSON.stringify({
+    space: { $type: 'dimension', $value: { value: 8, unit: 'px' } }, alias: { $type: 'dimension', $value: '{space}' },
+    extra: { $type: 'number', $value: 7 }, created: { $type: 'number', $value: 17 },
+  }) }]));
+  const review = await app.send({ type: 'pull', bundle: next }); assert(isRecord(review['review']));
+  extra.setValueForMode('source', 6); const writes = app.snapshotWrites.length;
+  const stale = await applyMappingReview(app, review); assert.equal(stale['type'], 'error');
+  assert.equal(app.snapshotWrites.length, writes); assert.equal(extra.valuesByMode['source'], 6);
+  const refreshed = await app.send({ type: 'refresh-mappings' }); assert.equal(refreshed['type'], 'mapping-review');
+  app.failValueAfter(0);
+  const interrupted = await applyMappingReview(app, refreshed, ['extra']);
+  assert.equal(interrupted['type'], 'error'); assert(app.root.getPluginData('foundry-mapped-operation-head'));
+  app.restart(); const resumed = await app.send({ type: 'resume-pull' }); assert.equal(resumed['type'], 'mapping-review');
+  assert.equal((await applyMappingReview(app, resumed, ['extra']))['type'], 'pulled');
+  assert.equal(app.variable('extra').id, extra.id); assert.equal(extra.valuesByMode['source'], 6);
+  assert.equal(app.variable('created').valuesByMode['source'], 17); assert.equal(app.variables.length, 4);
+});
+
+await test('source-only edits and their native previews survive restart, reject stale writes and sync without changing variable IDs', async () => {
+  const app = fixture(), base = await snapshot(8);
+  await app.send({ type: 'pull', bundle: base });
+  const id = app.variable('space').id;
+  const work = openWorkspace(base.name, base.files);
+  const edited = reviewEdit(work, 'tokens/test.tokens.json', { path: 'font', create: true, node: { $type: 'fontFamily', $value: ['Noto Sans', 'sans-serif'] } }).next;
+  const next = await figmaBundle(edited);
+  const before = await app.send({ type: 'inspect' });
+  assert.equal(before['type'], 'state', JSON.stringify(before));
+  const result = await app.send({ type: 'edit-source', bundle: next, revision: base.revision, nativeValues: before['local'] });
+  assert.equal(result['type'], 'source-edited', JSON.stringify(result)); assert.equal(app.variable('space').id, id);
+  app.restart(); const state = await app.send({ type: 'inspect' });
+  assert(isBundle(state['bundle']) && isBundle(state['sourceBase']));
+  assert.equal(JSON.stringify(state['sourceBase'].files), JSON.stringify(base.files)); assert.equal(JSON.stringify(state['bundle'].files), JSON.stringify(next.files));
+  assert(Number(state['changed']) > 0);
+  const proposal = sourceChanges(base, sourceWorkspace(next, new Map(next.variables.map(row => [row.path, row.alias ? { alias: row.alias } : row.value]))));
+  const sent = await app.send({ type: 'proposal', id: 'a'.repeat(64), sourceProposal: proposal, revision: next.revision, nativeValues: state['local'] });
+  assert(isTokenProposal(sent['proposal'])); assert.equal(JSON.stringify(sent['proposal'].changes), JSON.stringify(proposal.changes));
+  const stale = await app.send({ type: 'edit-source', bundle: base, revision: base.revision, nativeValues: state['local'] });
+  assert.equal(stale['type'], 'error');
+  const accepted = await app.send({ type: 'pull', bundle: next, acknowledgement: { id: 'accepted-source', sourceRevision: base.revision, values: [] } });
+  assert.equal(accepted['type'], 'pulled');
+  const clean = await app.send({ type: 'inspect' });
+  assert.equal(clean['sourceBase'], undefined); assert.equal(clean['changed'], 0); assert.equal(app.variable('space').id, id);
+  // Undo can restore only source data, with no native variable value difference.
+  writeStored(app.root, 'foundry-snapshot-head', { bundle: base, receipt: '', workspace: 'a'.repeat(64) }); app.restart();
+  const undone = await app.send({ type: 'inspect' });
+  assert(isBundle(undone['sourceBase'])); assert.equal(undone['sourceBase'].revision, next.revision);
+  assert(Number(undone['changed']) > 0); 
+});
+
+await test('configured rem previews normalize native pixels and require source review without changing authored units', async () => {
+  const app = fixture();
+  const original = openWorkspace('Rem', [{ path: 'tokens.json', text: '{"gap":{"$type":"dimension","$value":{"value":1.25,"unit":"rem"}}}' }]);
+  const bundle = await figmaBundle(original, { rootFontSize: 20 });
+  const offered = await app.send({ type: 'pull', bundle }); const review = offered['review']; assert(isRecord(review) && Array.isArray(review['groups']));
+  const applied = await app.send({ type: 'apply-mappings', id: review['id'], mappingChoices: review['groups'].map((group: unknown) => { assert(isRecord(group)); return { group: group['key'], variable: group['selected'] }; }) });
+  assert.equal(applied['type'], 'pulled', JSON.stringify(applied));
+  const variable = requireValue(app.variables.find(item => item.name === 'gap'), 'gap'), id = variable.id;
+  assert.equal(variable.valuesByMode['source'], 25);
+  variable.setValueForMode('source', 30);
+  const observed = await app.send({ type: 'inspect' });
+  assert.equal(JSON.stringify(observed['local']), JSON.stringify([{ path: 'gap', value: 1.5 }]));
+  assert.equal(typeof observed['issue'], 'string');
+  const reviewed = reviewEdit(original, 'tokens.json', { path: 'gap', create: false, node: { $value: { value: 1.5, unit: 'rem' } } }).next;
+  const next = await figmaBundle(reviewed, bundle.nativeOptions);
+  const result = await app.send({ type: 'edit-source', bundle: next, revision: bundle.revision, nativeValues: observed['local'] });
+  assert.equal(result['type'], 'source-edited', JSON.stringify(result));
+  assert.equal(variable.id, id); assert.equal(variable.valuesByMode['source'], 30);
+  const state = await app.send({ type: 'inspect' });
+  assert.equal(state['issue'], undefined); assert(isBundle(state['bundle']));
+  assert.equal(state['bundle'].variables[0]?.unit, 'rem');
+  variable.setValueForMode('source', 35);
+  const stalePreview = await app.send({ type: 'restore-preview', path: 'gap', revision: next.revision, expected: 1.5 });
+  assert.equal(stalePreview['type'], 'error'); assert.equal(variable.valuesByMode['source'], 35);
+  assert.equal((await app.send({ type: 'restore-preview', path: 'gap', revision: next.revision, expected: 1.75 }))['type'], 'preview-restored');
+  assert.equal(variable.valuesByMode['source'], 30); assert.equal(variable.id, id);
+  const restored = await app.send({ type: 'inspect' }); assert(isBundle(restored['bundle'])); assert.equal(restored['bundle'].files[0]?.text, next.files[0]?.text);
+});
+
+await test('explicit source contexts share native IDs across modes and keep other collections intact', async () => {
+  const app = fixture();
+  const source = openWorkspace('Contexts', [{ path: 'appearance.resolver.json', text: JSON.stringify({ version: '2025.10', modifiers: { Appearance: { default: 'Light', contexts: {
+    Light: [{ gap: { $type: 'number', $value: 4 }, linked: { $type: 'number', $value: '{gap}' } }],
+    Dark: [{ gap: { $type: 'number', $value: 8 }, linked: { $type: 'number', $value: '{gap}' } }],
+  } } }, resolutionOrder: [{ $ref: '#/modifiers/Appearance' }] }) }]);
+  const mappings = ['Light', 'Dark'].map(name => ({ id: name.toLowerCase(), resolver: 'appearance.resolver.json', inputs: { Appearance: name }, collection: { name: 'Theme' }, mode: { name } }));
+  const bundle = await figmaBundle(source, { mappings });
+  assert.equal(bundle.variables.length, 4); assert.equal(bundle.files[0]?.text, source.files[0]?.text);
+  const other = app.nativeVariables.createVariableCollection('Other'); const foreign = app.nativeVariables.createVariable('Unrelated', other, 'FLOAT'); foreign.setValueForMode('source', 17);
+  const offered = await app.send({ type: 'pull', bundle }); assert.equal(offered['type'], 'mapping-review', JSON.stringify(offered));
+  const review = offered['review']; assert(isRecord(review) && Array.isArray(review['groups']));
+  const choices = review['groups'].map((group: unknown) => { assert(isRecord(group)); return { group: group['key'], variable: group['selected'] }; });
+  const result = await app.send({ type: 'apply-mappings', id: review['id'], mappingChoices: choices }); assert.equal(result['type'], 'pulled', JSON.stringify(result));
+  const state = await app.send({ type: 'inspect' }); assert.equal(state['issue'], undefined); assert.equal(state['changed'], 0);
+  const variables = app.variables.filter(variable => variable.name === 'gap' || variable.name === 'linked'); assert.equal(variables.length, 2);
+  const gap = variables.find(variable => variable.name === 'gap'), linked = variables.find(variable => variable.name === 'linked'); assert(gap && linked);
+  const theme = app.collections.find(collection => collection.name === 'Theme'); assert(theme); assert.equal(theme.modes.length, 2);
+  for (const mode of theme.modes) { assert.equal(gap.valuesByMode[mode.modeId], mode.name === 'Light' ? 4 : 8); assert.equal(JSON.stringify(linked.valuesByMode[mode.modeId]), JSON.stringify({ type: 'VARIABLE_ALIAS', id: gap.id })); }
+  assert.equal(foreign.valuesByMode['source'], 17); app.restart();
+  assert.equal((await app.send({ type: 'inspect' }))['changed'], 0);
+  const retried = await app.send({ type: 'pull', bundle }); assert.equal(retried['type'], 'pulled', JSON.stringify(retried)); assert.equal(app.variables.filter(variable => variable.name === 'gap').length, 1);
+  const dark = requireValue(theme.modes.find(mode => mode.name === 'Dark'), 'Dark mode');
+  gap.setValueForMode(dark.modeId, 10);
+  const incoming = await figmaBundle(openWorkspace('Contexts', [{ path: source.files[0]?.path ?? '', text: (source.files[0]?.text ?? '').replace('"$value":8', '"$value":12') }]), bundle.nativeOptions);
+  const update = await app.send({ type: 'pull', bundle: incoming }); assert.equal(update['type'], 'mapping-review', JSON.stringify(update));
+  const difference = update['review']; assert(isRecord(difference) && Array.isArray(difference['groups']));
+  const keep = difference['groups'].map((group: unknown) => { assert(isRecord(group)); return { group: group['key'], variable: group['selected'], ...(group['token'] === 'gap' ? { keep: ['dark:gap'] } : {}) }; });
+  assert.equal((await app.send({ type: 'apply-mappings', id: difference['id'], mappingChoices: keep }))['type'], 'pulled');
+  assert.equal(gap.valuesByMode[dark.modeId], 10); assert.equal(gap.id, variables[0]?.id);
+  const pending = await app.send({ type: 'inspect' }); assert.equal(typeof pending['issue'], 'string'); assert(isBundle(pending['bundle']));
+  const authored = openWorkspace(incoming.name, incoming.files), entry = requireValue(sourceTokens(authored).find(row => row.path === 'gap' && row.context === 'Appearance.Dark'), 'Dark gap');
+  const reviewed = prepareSourceEdit(authored, entry.target, { create: false, mode: 'inspector', column: 'value', path: entry.path, name: entry.path,
+    type: entry.token.type, original: entry.token.value, originalDescription: '', description: '', value: '10' }, 'edit');
+  const sourceEdit = await app.send({ type: 'edit-source', bundle: await figmaBundle(reviewed.next, bundle.nativeOptions), revision: incoming.revision, nativeValues: pending['local'] });
+  assert.equal(sourceEdit['type'], 'source-edited', JSON.stringify(sourceEdit)); assert.equal((await app.send({ type: 'inspect' }))['issue'], undefined);
+  const saved = await app.send({ type: 'inspect' }); assert(isBundle(saved['bundle']));
+  theme.name = 'Renamed theme'; theme.renameMode(dark.modeId, 'Night');
+  const renamed = await figmaBundle(reviewed.next, saved['bundle'].nativeOptions);
+  const reimported = await app.send({ type: 'edit-source', bundle: renamed, revision: renamed.revision, sourceRevision: incoming.revision, nativeValues: saved['local'] });
+  assert.equal(reimported['type'], 'source-edited', JSON.stringify(reimported));
+  assert.equal(app.collections.length, 2); assert.equal(app.variables.filter(variable => variable.name === 'gap').length, 1);
+
+
+});
+
+await test('native type replacement requires fresh review, keeps existing bindings and aliases, and cancels without mutation', async () => {
+  const app = fixture();
+  const work = openWorkspace('Type review', [{ path: 'tokens.json', text: '{"metric":{"$type":"number","$value":8}}' }]);
+  const original = await figmaBundle(work); await app.send({ type: 'pull', bundle: original });
+  const old = app.variable('metric'), collection = app.collections[0]; assert(collection);
+  const alias = app.nativeVariables.createVariable('Legacy alias', collection, 'FLOAT'); alias.setValueForMode('source', { type: 'VARIABLE_ALIAS', id: old.id });
+  app.boundNodes.push({ boundVariables: { width: { type: 'VARIABLE_ALIAS', id: old.id } } });
+  const updated = await figmaBundle(reviewEdit(work, 'tokens.json', { path: 'metric', create: false, node: { $type: 'fontFamily', $value: 'Noto Sans' } }).next);
+  const before = await app.send({ type: 'inspect' });
+  const offer = () => app.send({ type: 'edit-source', bundle: updated, revision: original.revision, nativeValues: before['local'] });
+  let offered = await offer(); assert.equal(offered['type'], 'mapping-review', JSON.stringify(offered));
+  await app.send({ type: 'cancel-pull' }); assert.equal(app.variables.length, 2); assert.equal(old.valuesByMode['source'], 8);
+  offered = await offer(); let review = offered['review']; assert(isRecord(review) && Array.isArray(review['groups']));
+  const group: unknown = review['groups'][0]; assert(isRecord(group) && Array.isArray(group['retained']));
+  assert.equal(JSON.stringify(group['retained']), JSON.stringify([{ id: old.id, type: 'FLOAT', bindings: 1, aliases: 1 }]));
+  const choices = [{ group: group['key'], variable: '' }];
+  old.setValueForMode('source', 9);
+  const stale = await app.send({ type: 'apply-mappings', id: review['id'], mappingChoices: choices }); assert.equal(stale['type'], 'error'); assert.equal(app.variables.length, 2);
+  const refreshed = await app.send({ type: 'refresh-mappings' }); review = refreshed['review']; assert(isRecord(review));
+  const applied = await app.send({ type: 'apply-mappings', id: review['id'], mappingChoices: choices }); assert.equal(applied['type'], 'source-edited', JSON.stringify(applied));
+  assert.equal(old.valuesByMode['source'], 9); assert.equal(JSON.stringify(alias.valuesByMode['source']), JSON.stringify({ type: 'VARIABLE_ALIAS', id: old.id }));
+  assert.equal(app.boundNodes[0]?.boundVariables && JSON.stringify(app.boundNodes[0].boundVariables), JSON.stringify({ width: { type: 'VARIABLE_ALIAS', id: old.id } }));
+  const replacement = app.variables.find(variable => variable.name === 'metric'); assert(replacement); assert.notEqual(replacement.id, old.id); assert.equal(replacement.valuesByMode['source'], 'Noto Sans');
+  assert(old.hiddenFromPublishing); app.restart(); assert.equal((await app.send({ type: 'inspect' }))['issue'], undefined);
+});
+
+await test('an interrupted context update resumes from its journal and retains later native edits after review', async () => {
+  const app = fixture(), work = openWorkspace('Recovery', [{ path: 'tokens.json', text: '{"space":{"$type":"number","$value":4}}' }]);
+  const options = { mappings: [{ id: 'source', collection: { name: 'Recovery' }, mode: { name: 'Source' } }] };
+  const bundle = await figmaBundle(work, options), offered = await app.send({ type: 'pull', bundle });
+  const review = offered['review']; assert(isRecord(review) && Array.isArray(review['groups']));
+  const choices = review['groups'].map((group: unknown) => { assert(isRecord(group)); return { group: group['key'], variable: group['selected'] }; });
+  await app.send({ type: 'apply-mappings', id: review['id'], mappingChoices: choices });
+  const variable = requireValue(app.variables.find(item => item.name === 'space'), 'space'), id = variable.id;
+  const state = await app.send({ type: 'inspect' }); assert(isBundle(state['bundle']));
+  const next = await figmaBundle(reviewEdit(work, 'tokens.json', { path: 'space', create: false, node: { $value: 8 } }).next, state['bundle'].nativeOptions);
+  app.failSnapshot();
+  const failed = await app.send({ type: 'edit-source', revision: bundle.revision, bundle: next, nativeValues: state['local'] });
+  assert.equal(failed['type'], 'error'); assert.equal(variable.valuesByMode['source'], 8);
+  app.restart(); variable.setValueForMode('source', 9);
+  assert.equal((await app.send({ type: 'inspect' }))['recovery'], true);
+  const resumed = await app.send({ type: 'resume-pull' }), current = resumed['review']; assert(isRecord(current) && Array.isArray(current['groups']));
+  const retained = current['groups'].map((group: unknown) => { assert(isRecord(group)); return { group: group['key'], variable: group['selected'], keep: ['source:space'] }; });
+  assert.equal((await app.send({ type: 'apply-mappings', id: current['id'], mappingChoices: retained }))['type'], 'source-edited');
+  assert.equal(variable.id, id); assert.equal(variable.valuesByMode['source'], 9); assert.equal(app.variables.length, 1);
+  assert.equal((await app.send({ type: 'inspect' }))['recovery'], false);
+});
+
+await test('ambiguous existing native collections retain editable source until destinations are reviewed', async () => {
+  const app = fixture(), work = openWorkspace('Authored', [{ path: 'tokens.json', text: '{"space":{"$type":"number","$value":4},"font":{"$type":"fontFamily","$value":["Noto Sans","sans-serif"]}}' }]);
+  const bundle = await figmaBundle(work); await app.send({ type: 'pull', bundle });
+  const first = requireValue(app.collections[0], 'first collection'); first.name = 'Renamed';
+  const extra = app.nativeVariables.createVariableCollection('Another'); extra.setPluginData('foundry-collection', '1');
+  const observed = await app.send({ type: 'inspect' }); assert(isBundle(observed['bundle'])); assert.equal(typeof observed['issue'], 'string');
+  const edited = reviewEdit(work, 'tokens.json', { path: 'font', create: false, node: { $value: ['Noto Serif', 'serif'] } }).next;
+  const result = await app.send({ type: 'edit-source', bundle: await figmaBundle(edited), revision: bundle.revision, nativeValues: observed['local'] });
+  assert.equal(result['type'], 'source-edited', JSON.stringify(result));
+  const retained = await app.send({ type: 'inspect' }); assert(isBundle(retained['bundle'])); assert.equal(retained['changed'], 1);
+  assert.equal(retained['bundle'].files[0]?.text, edited.files[0]?.text);
+  const beforeIds = app.variables.map(variable => variable.id);
+  const mapped = await figmaBundle(edited, { mappings: [{ id: 'source', collection: { id: first.id, name: first.name }, mode: { id: first.defaultModeId, name: 'Source' } }] });
+  const offer = await app.send({ type: 'edit-source', bundle: mapped, revision: mapped.revision, sourceRevision: bundle.revision, nativeValues: retained['local'] });
+  const review = offer['review']; assert(isRecord(review) && Array.isArray(review['groups']));
+  const choices = review['groups'].map((group: unknown) => { assert(isRecord(group)); return { group: group['key'], variable: group['selected'] }; });
+  assert.equal((await app.send({ type: 'apply-mappings', id: review['id'], mappingChoices: choices }))['type'], 'source-edited');
+  assert.equal(JSON.stringify(app.variables.map(variable => variable.id)), JSON.stringify(beforeIds));
+  assert.equal((await app.send({ type: 'inspect' }))['issue'], undefined);
+});
+
+await test('source reverts clear the authored draft and native previews without changing variable IDs', async () => {
+  const app = fixture(), original = await snapshot(8); await app.send({ type: 'pull', bundle: original });
+  const id = app.variable('space').id;
+  const next = await figmaBundle(reviewEdit(openWorkspace(original.name, original.files), original.files[0]?.path ?? '', { path: 'space', create: false, node: { $value: { value: 12, unit: 'px' } } }).next);
+  let state = await app.send({ type: 'inspect' });
+  await app.send({ type: 'edit-source', bundle: next, revision: original.revision, nativeValues: state['local'] });
+  state = await app.send({ type: 'inspect' }); assert(isBundle(state['sourceBase']));
+  assert.equal((await app.send({ type: 'edit-source', bundle: original, revision: next.revision, sourceRevision: original.revision, nativeValues: state['local'] }))['type'], 'source-edited');
+  state = await app.send({ type: 'inspect' }); assert.equal(state['sourceBase'], undefined); assert.equal(state['changed'], 0);
+  assert.equal(app.variable('space').id, id); assert.equal(app.variable('space').valuesByMode['source'], 8);
+});
+await test('mapping review retains another compatible candidate, exposes unmapped modes, and rejects stale source metadata', async () => {
+  const app = fixture(), collection = app.nativeVariables.createVariableCollection('Playground');
+  const one = app.nativeVariables.createVariable('gap', collection, 'FLOAT'), two = app.nativeVariables.createVariable('gap', collection, 'FLOAT'); one.setValueForMode('source', 4); two.setValueForMode('source', 6);
+  collection.addMode('Untouched');
+  const bundle = await figmaBundle(openWorkspace('Review', [{ path: 'tokens.json', text: '{"gap":{"$type":"number","$value":8}}' }]));
+  const offer = await app.send({ type: 'pull', bundle }), review = offer['review']; assert(isRecord(review) && Array.isArray(review['groups']));
+  const group: unknown = review['groups'][0]; assert(isRecord(group));
+  const applied = await app.send({ type: 'apply-mappings', id: review['id'], mappingChoices: [{ group: group['key'], variable: two.id, keep: ['gap'] }] });
+  assert.equal(applied['type'], 'pulled'); assert.equal(app.variable('gap').id, two.id); assert.equal(two.valuesByMode['source'], 6); assert.equal(one.valuesByMode['source'], 4);
+  const state = await app.send({ type: 'inspect' }); assert.equal(JSON.stringify(state['unmappedModes']), JSON.stringify([{ collection: 'Playground', modes: ['Untouched'] }]));
+  const next = await figmaBundle(openWorkspace('Review', [{ path: 'tokens.json', text: '{"gap":{"$type":"number","$value":9}}' }]));
+  const again = await app.send({ type: 'pull', bundle: next }), current = again['review']; assert(isRecord(current));
+  writeStored(app.root, 'foundry-snapshot-head', { bundle, receipt: 'changed elsewhere' });
+  assert.equal((await app.send({ type: 'apply-mappings', id: current['id'], mappingChoices: [{ group: group['key'], variable: two.id }] }))['type'], 'error');
+  assert.equal(two.valuesByMode['source'], 6);
+});
+await test('switching source requires current preimages, cancels without mutation, and carries a new project baseline for sync', async () => {
+  const app = fixture(), original = await snapshot(8); await app.send({ type: 'pull', bundle: original });
+  const pending = await snapshot(10); let state = await app.send({ type: 'inspect' });
+  await app.send({ type: 'edit-source', bundle: pending, revision: original.revision, nativeValues: state['local'] });
+  state = await app.send({ type: 'inspect' });
+  const destination = await snapshot(12), carried = await snapshot(14), beforeIds = app.variables.map(variable => variable.id);
+  const stale = await app.send({ type: 'pull', bundle: destination, switch: { revision: original.revision, sourceRevision: original.revision, nativeValues: state['local'] } });
+  assert.equal(stale['type'], 'error'); assert.equal(app.variable('space').valuesByMode['source'], 10);
+  const change = { revision: pending.revision, sourceRevision: original.revision, nativeValues: state['local'] };
+  const offer = await app.send({ type: 'pull', bundle: carried, sourceBase: destination, workspace: 'd'.repeat(64), switch: change }); assert.equal(offer['type'], 'mapping-review');
+  await app.send({ type: 'cancel-pull' }); assert.equal(app.variable('space').valuesByMode['source'], 10); assert.equal(JSON.stringify(app.variables.map(variable => variable.id)), JSON.stringify(beforeIds));
+  const second = await app.send({ type: 'pull', bundle: carried, sourceBase: destination, workspace: 'd'.repeat(64), switch: change });
+  assert.equal((await applyMappingReview(app, second))['type'], 'pulled');
+  state = await app.send({ type: 'inspect' }); assert(isBundle(state['sourceBase'])); assert.equal(state['sourceBase'].revision, destination.revision);
+  assert.equal(readStored(app.root, 'foundry-snapshot-head', isRecord)?.['workspace'], 'd'.repeat(64));
+  const proposal = sourceChanges(destination, openWorkspace(carried.name, carried.files));
+  const outgoing = await app.send({ type: 'proposal', id: 'd'.repeat(64), sourceProposal: proposal, revision: carried.revision, nativeValues: state['local'] });
+  assert(isTokenProposal(outgoing['proposal'])); assert.equal(outgoing['proposal'].sourceRevision, destination.revision);
+  const sameMappingSwitch = await app.send({ type: 'pull', bundle: destination, workspace: '', switch: { revision: carried.revision, sourceRevision: destination.revision, nativeValues: state['local'] } });
+  assert.equal(sameMappingSwitch['type'], 'mapping-review'); await app.send({ type: 'cancel-pull' });
+  assert.equal(app.variable('space').valuesByMode['source'], 14);
+  const offlineReview = await app.send({ type: 'pull', bundle: destination, workspace: '', switch: { revision: carried.revision, sourceRevision: destination.revision, nativeValues: state['local'] } });
+  app.failValueAfter(0); assert.equal((await applyMappingReview(app, offlineReview))['type'], 'error'); app.restart();
+  const resumed = await app.send({ type: 'resume-pull' }); assert.equal(resumed['type'], 'mapping-review');
+  assert.equal((await applyMappingReview(app, resumed))['type'], 'pulled');
+  assert.equal(readStored(app.root, 'foundry-snapshot-head', isRecord)?.['workspace'] ?? '', '');
+});
+
+await test('open-foundry accepts library and concept roles and rejects unknown roles', async () => {
+  const app = fixture();
+  const base = 'https://foundry.lindstruct.com/#pair=' + 'a'.repeat(64) + '&secret=' + 'b'.repeat(64) + '&document=doc&name=Tokens';
+  const openedLibrary = await app.send({ type: 'open-foundry', connection: base + '&role=library' });
+  assert.equal(openedLibrary['type'], 'foundry-opened');
+  const concept = await app.send({ type: 'open-foundry', connection: base + '&role=concept' });
+  assert.equal(concept['type'], 'foundry-opened');
+  const invalid = await app.send({ type: 'open-foundry', connection: base + '&role=admin' });
+  assert.equal(invalid['type'], 'error');
+  const publicEditor = await app.send({ type: 'open-public-editor' });
+  assert.equal(publicEditor['type'], 'foundry-opened');
+  assert.equal(publicEditor['url'], 'https://foundry.lindstruct.com');
 });
