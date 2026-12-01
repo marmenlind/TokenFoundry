@@ -97,9 +97,9 @@ export function ResolverSourceFields({ sources, setSources, options, file }: {
         </> : <div className="grid gap-space50">
           {manual ? <TextField id={field} label="Reference" aria-label={label + ' reference'} value={source.text}
             supporting="File path, optionally followed by #/group."
-            onChange={event => update(event.target.value)} /> : <Select id={field} aria-label={label} value={source.text} onChange={event => update(event.target.value)}>
-            {!displayed.some(option => option.reference === source.text) && <SelectOption value={source.text}>{options.find(option => option.reference === source.text)?.label ?? (source.text || 'Choose a source')}</SelectOption>}
-            {displayed.map(option => <SelectOption key={option.reference} value={option.reference}>{option.label}</SelectOption>)}
+            onChange={event => update(event.target.value)} /> : <Select id={field} label="Reference" aria-label={label} value={source.text} onChange={event => update(event.target.value)}>
+            {!options.some(option => option.reference === source.text) && <SelectOption value={source.text}>{source.text || 'Choose a source'}</SelectOption>}
+            {options.map(option => <SelectOption key={option.reference} value={option.reference}>{option.label}</SelectOption>)}
           </Select>}
         </div>}
       </li>;

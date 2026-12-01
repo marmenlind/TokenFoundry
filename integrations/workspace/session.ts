@@ -26,6 +26,15 @@ interface Transport {
 const local: WorkspaceClientState = { phase: 'local' };
 
 /** One revisioned session per editor workspace; views/dialogs never own its lifecycle. */
+const snapshotIds = new WeakMap<object, number>();
+let nextSnapshotId = 1;
+function identityOf(value: unknown): string {
+  if (!value || typeof value !== 'object') return String(value);
+  let id = snapshotIds.get(value);
+  if (!id) { id = nextSnapshotId++; snapshotIds.set(value, id); }
+  return String(id);
+}
+
 export class WorkspaceClient {
   readonly #states = new Map<string, WorkspaceClientState>();
   readonly #queues = new Map<string, Promise<void>>();
@@ -73,7 +82,7 @@ export class WorkspaceClient {
       const input = context.current();
       let checked: string | undefined;
       try {
-        if (input.recovery && input.recovery.origin !== input.origin) throw new Error('This cloud copy belongs to ' + input.recovery.origin + '. Your local draft is retained.');
+        if (input.recovery && input.recovery.origin !== input.origin) throw new Error('This cloud copy belongs to ' + input.recovery.origin + '. Your local draft stays in this browser.');
         const previous = this.get(client);
         const basis = previous.accepted ?? input.recovery?.accepted ?? { revision: await sourceRevision(input.snapshot.baseline), files: input.snapshot.baseline };
         const checkpoint = previous.checkpoint ?? input.recovery?.checkpoint ?? { revision: await sourceRevision(input.snapshot.baseline), files: input.snapshot.baseline };
@@ -84,7 +93,7 @@ export class WorkspaceClient {
           if (summary.version !== view.version) view = await this.#transport.load(view.id);
         }
         // Poll permissions/version every time; unchanged drafts need no repeated graph review.
-        checked = JSON.stringify([input.snapshot, input.canApplyRemote, view.version, epoch, basis.revision, checkpoint.revision, repository]);
+        checked = [input.snapshot.name, identityOf(input.snapshot.files), identityOf(input.snapshot.baseline), String(input.canApplyRemote), String(view.version), String(epoch), basis.revision, checkpoint.revision, identityOf(repository)].join(':');
         if (!choices && this.#checked.get(client) === checked) return;
         const files = mergeWorkspaceSources(input.snapshot.name, basis.files, input.snapshot.files, view.draft.files, choices);
         const revision = await sourceRevision(files);
@@ -92,7 +101,7 @@ export class WorkspaceClient {
         const remoteCheckpointChanged = !sameSourceValue(view.repository, repository) || view.baseline.revision !== checkpoint.revision;
         const checkpointUnchanged = sameSourceValue(input.snapshot.repository, view.repository) && await sourceRevision(input.snapshot.baseline) === view.baseline.revision;
         if (superseded()) return;
-        if (localCheckpointChanged && remoteCheckpointChanged && !checkpointUnchanged) throw new Error('The repository checkpoint changed in another client. Retain your draft and review the latest repository revision.');
+        if (localCheckpointChanged && remoteCheckpointChanged && !checkpointUnchanged) throw new Error('The repository checkpoint changed in another client. Keep your draft and review the latest repository revision.');
         if (revision !== view.draft.revision || !checkpointUnchanged) {
           this.#set(client, { phase: 'saving', view, accepted: basis, checkpoint, ...(repository ? { repository } : {}) });
           const pin = localCheckpointChanged ? input.snapshot.repository : view.repository;
@@ -115,7 +124,7 @@ export class WorkspaceClient {
         if (superseded()) return;
         this.#set(client, { phase: error instanceof RepositoryConflicts ? 'conflict' : error instanceof WorkspaceMergeInvalid || error instanceof SharedWorkspaceError && error.status === 422 ? 'invalid' : 'offline', ...(view ? { view } : {}),
           ...(this.get(client).accepted ? { accepted: this.get(client).accepted } : {}),
-          problem: error instanceof Error ? error.message : 'Cloud sync is unavailable. Your local draft is retained.',
+          problem: error instanceof Error ? error.message : 'Cloud sync is unavailable. Your local draft stays in this browser.',
           ...(error instanceof RepositoryConflicts || error instanceof WorkspaceMergeInvalid ? { conflicts: error.conflicts } : {}) });
       } finally {
         if (!superseded()) {

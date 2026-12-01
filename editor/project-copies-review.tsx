@@ -13,7 +13,7 @@ import { errorMessage } from '../lib/json.ts';
 import { openWorkspace } from '../lib/workspace.ts';
 import { isResolverFile } from '../lib/resolver.ts';
 
-const labels: Record<CopyField, string> = { editor: 'Unfinished forms', github: 'GitHub destination', folderLocation: 'Folder destination', repositoryReview: 'Unfinished repository review' };
+const labels: Record<CopyField, string> = { editor: 'Unfinished drafts', github: 'GitHub destination', folderLocation: 'Folder destination', repositoryReview: 'Unfinished repository review' };
 function fieldPreview(copy: RecoveryRecord | undefined, field: CopyField) {
   if (field === 'folderLocation') return copy?.folderLocation && [copy.folderLocation.name,
     copy.folderLocation.write ? 'Interrupted folder save' : copy.folderLocation.choices?.length || copy.folderLocation.renames?.length ? 'Folder changes awaiting review' : 'Folder connection'].join('\n');
@@ -56,13 +56,14 @@ export function ProjectCopiesReview({ copies, complete, cancel, refresh }: { cop
     void Promise.resolve().then(async () => {
       const editor = plan.record.editor;
       const missing = editor?.source && !plan.record.files.some(file => file.path === editor.source?.location.file);
-      if (missing) throw new Error('The unfinished source form edits a removed file. Resume its browser copy to finish or cancel the form, then reconcile again.');
+      if (missing) throw new Error('The unfinished source draft edits a removed file. Open that browser copy to finish or cancel it first.');
       if (editor?.bulk) {
         const workspace = openWorkspace(plan.record.name, plan.record.files);
-        if (!workspace.files.some(isResolverFile) && editor.bulk.paths.some(path => !workspace.graph.tokens.has(path))) throw new Error('The unfinished bulk edit includes removed tokens. Resume its browser copy to finish or cancel the form, then reconcile again.');
+        if (!workspace.files.some(isResolverFile) && editor.bulk.paths.some(path => !workspace.graph.tokens.has(path))) throw new Error('The unfinished bulk edit includes removed tokens. Open that browser copy to finish or cancel it first.');
       }
       const record = await replaceRecoveryCopies(copies, plan.record);
       if (record) complete(record);
+      else committing.current = false;
       return undefined;
     })
       .catch((failure: unknown) => { committing.current = false; setError(errorMessage(failure)); })
@@ -72,13 +73,13 @@ export function ProjectCopiesReview({ copies, complete, cancel, refresh }: { cop
     busy={busy} close={cancel} change={() => {}} apply={renames => {
       const id = plan.moves?.copy.id; if (id) setChoices(value => ({ ...value, renames: { ...value.renames, [id]: renames } }));
     }} />;
-  if (plan && folders && !needsFields && !error && plan.conflict) return <RepositoryConflictReview key={plan.conflict.copy.id} title="Reconcile browser copies" draftLabel="Other browser copy" remoteLabel="Combined project"
+  if (plan && folders && !needsFields && !error && plan.conflict) return <RepositoryConflictReview key={plan.conflict.copy.id} title="Combine browser copies" draftLabel="Other browser copy" remoteLabel="Combined project"
     description="Independent edits combine automatically. Choose which values to keep where the browser copies differ."
     applyLabel="Combine copies" conflicts={plan.conflict.conflicts} drafts={drafts} busy={busy} error="" close={cancel}
     discardDraft={draft => setDrafts(value => value.filter(item => item.id !== draft.id))}
     saveDraft={draft => setDrafts(value => [...value.filter(item => item.id !== draft.id), draft])}
     apply={sources => { const id = plan.conflict?.copy.id; if (id) { setChoices(value => ({ ...value, sources: { ...value.sources, [id]: sources } })); setDrafts([]); } }} />;
-  return <ActionDialog open title="Reconcile browser copies" busy={busy} onOpenChange={open => { if (!open && !busy) cancel(); }}>
+  return <ActionDialog open title="Combine browser copies" busy={busy} onOpenChange={open => { if (!open && !busy) cancel(); }}>
     <div className="grid gap-space200">
       {needsFields && <p className="copy-body">Choose the unfinished work and destinations to keep. Other versions are removed when the copies are combined.</p>}
       {needsFields && plan?.fields.map(({ field, copies: alternatives }) => <section key={field} className="grid gap-space100">
@@ -91,7 +92,7 @@ export function ProjectCopiesReview({ copies, complete, cancel, refresh }: { cop
       {(error || result.error) && <p className="copy-body tone-error" role="alert">{error || result.error}</p>}
       {!needsFields && !error && !result.error && <p className="copy-body">Combining browser copies…</p>}
       <div className="flex justify-end gap-space100"><Button variant="text" disabled={busy} onClick={cancel}>Cancel</Button>
-        {(error || result.error) && <Button disabled={busy} onClick={() => { void refresh().catch((failure: unknown) => setError(errorMessage(failure))); }}>Refresh review</Button>}
+        {(error || result.error) && <Button disabled={busy} onClick={() => { committing.current = false; setError(''); void refresh().catch((failure: unknown) => setError(errorMessage(failure))); }}>Refresh review</Button>}
         {needsFields && <Button disabled={!folders || plan?.fields.some(item => !choices.fields?.[item.field])} onClick={() => setFieldsDone(true)}>Continue</Button>}
       </div>
     </div>

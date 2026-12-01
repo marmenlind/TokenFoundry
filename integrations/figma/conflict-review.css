@@ -55,6 +55,11 @@
   min-inline-size: 0;
 }
 
+.conflict-review :is(.md-outlined-select, .md-outlined-text-field) {
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+
 .conflict-review .actions {
   display: flex;
   gap: var(--md-sys-measurement-space100);

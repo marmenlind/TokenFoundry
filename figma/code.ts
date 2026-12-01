@@ -36,10 +36,10 @@ function numberScale(path: string, source = bundle) {
 function assertNativeRoundTrip(row: VariableRow, value: LocalValue, source: FigmaBundle) {
   const scale = numberScale(row.path, source);
   if (typeof value === 'number' && sourceNumeric(Math.fround(value * scale), scale, row) !== value) {
-    throw Object.assign(new Error('This ' + (row.type === 'TIMING' ? 'timing' : 'numeric') + ' value does not round-trip through the native mapping. Your exact input is retained. Use Foundry to edit the source value.'), { code: row.type === 'TIMING' ? 'timing-precision' : 'number-precision' });
+    throw Object.assign(new Error('Figma cannot store this exact ' + (row.type === 'TIMING' ? 'timing' : 'numeric') + ' value. Edit the source token directly instead.'), { code: row.type === 'TIMING' ? 'timing-precision' : 'number-precision' });
   }
   if (row.type === 'EASING' && isCubicEasing(value) && !sameLocalValue(sourceEasing(roundedEasing(value), isFigmaEasing(row.value) ? row.value : undefined), value)) {
-    throw Object.assign(new Error('These control points do not round-trip through the native mapping. Your exact input is retained. Use Foundry to edit the source value.'), { code: 'easing-precision' });
+    throw Object.assign(new Error('Figma cannot store these exact control points. Edit the source token directly instead.'), { code: 'easing-precision' });
   }
 }
 let queue = Promise.resolve();
@@ -142,14 +142,25 @@ function nativeValue(variable: Variable, mode: string, paths: ReadonlyMap<string
 
 function localValues(rows: ReadonlyMap<string, Variable>, mode: string, motionSource?: FigmaBundle): Map<string, LocalValue> {
   const paths = new Map([...rows].map(([path, variable]) => [variable.id, path]));
+  const mappedModeByPath = new Map<string, string | undefined>();
+  const pathsByMode = new Map<string, Map<string, string>>();
+  for (const [key, item] of rows) {
+    const mapped = mappedMode(item, key);
+    mappedModeByPath.set(key, mapped);
+    if (mapped) {
+      let modePaths = pathsByMode.get(mapped);
+      if (!modePaths) { modePaths = new Map(); pathsByMode.set(mapped, modePaths); }
+      modePaths.set(item.id, key);
+    }
+  }
   const source = new Map(readJournal()?.next.variables.map(row => [row.path, row]) ?? []);
   for (const row of bundle?.variables ?? []) source.set(row.path, row);
   for (const row of motionSource?.variables ?? []) if (row.type === 'TIMING' || row.type === 'EASING') source.set(row.path, row);
   const values = new Map<string, LocalValue>();
   for (const [path, variable] of rows) {
-    const selectedMode = mappedMode(variable, path) ?? mode;
-    const sameModePaths = new Map([...rows].filter(([key, item]) => mappedMode(item, key) === selectedMode).map(([key, item]) => [item.id, key]));
-    const value = nativeValue(variable, selectedMode, mappedMode(variable, path) ? sameModePaths : paths, source.get(path));
+    const mapped = mappedModeByPath.get(path);
+    const selectedMode = mapped ?? mode;
+    const value = nativeValue(variable, selectedMode, mapped ? (pathsByMode.get(selectedMode) ?? paths) : paths, source.get(path));
     if (value !== undefined) values.set(path, value);
   }
   return values;
@@ -179,7 +190,9 @@ async function sameNativeConfiguration(previous: FigmaBundle['nativeOptions'], n
 }
 
 async function finishMapped(next: FigmaBundle, review: MappingReview, choices: MappingChoice[], authoredBase?: FigmaBundle, receipt?: FigmaAcknowledgement, sourceEdit = false, resume = false, workspace = workspaceId) {
-  const journal = await applyMapping(next, review, choices, authoredBase, resume, receipt, sourceEdit, workspace);
+  const journal = await applyMapping(next, review, choices, authoredBase, resume, receipt, sourceEdit, workspace, progress => {
+    post({ type: 'progress', ...progress }, { origin: '*' });
+  });
   next = journal.next;
   activateWorkspace(workspace);
   if (receipt && !authoredBase && (sourceBase || await readSourceAcknowledgement(figma, workspaceId))) await saveSourceAcknowledgement(figma, { bundle: next, receipt: receipt.id, workspace: workspaceId });
@@ -391,14 +404,7 @@ async function pull(next: FigmaBundle, choices?: readonly PullChoice[], expected
   post({ type: sourceEditing || pendingSourceBase ? 'source-edited' : 'pulled', revision: next.revision, count: next.variables.length }, { origin: '*' });
 }
 
-async function inspect() {
-  refreshSnapshot();
-  if (bundle) {
-    const acknowledgedSource = await readSourceAcknowledgement(figma, workspaceId);
-    if (acknowledgedSource && !isOlderReceipt(acknowledgedSource.receipt, lastReceipt)) {
-      sourceBase = sameSourceValue(bundle.files, acknowledgedSource.bundle.files) ? undefined : acknowledgedSource.bundle;
-    }
-  }
+async function inspectSelection() {
   let document = figma.root.getPluginData('foundry-document-identity') || figma.fileKey;
   if (!document) { document = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2); figma.root.setPluginData('foundry-document-identity', document); }
   const selection = figma.currentPage?.selection ?? [];
@@ -412,6 +418,17 @@ async function inspect() {
     return { id: node.id, name: node.name, type: node.type, tokens };
   }));
   post({ type: 'document', document, fileKey: figma.fileKey ?? '', name: figma.root.name || 'Figma file', selection: selected }, { origin: '*' });
+}
+
+async function inspect() {
+  refreshSnapshot();
+  if (bundle) {
+    const acknowledgedSource = await readSourceAcknowledgement(figma, workspaceId);
+    if (acknowledgedSource && !isOlderReceipt(acknowledgedSource.receipt, lastReceipt)) {
+      sourceBase = sameSourceValue(bundle.files, acknowledgedSource.bundle.files) ? undefined : acknowledgedSource.bundle;
+    }
+  }
+  await inspectSelection();
   const management = await managed(), { collection, rows } = management;
   const sourceRows = new Map(bundle?.variables.map(row => [row.path, row]) ?? []);
   const unitConflicts = collection ? [...rows].flatMap(([path, variable]) => {
@@ -463,9 +480,13 @@ async function handle(message: { type?: string; bundle?: FigmaBundle; path?: str
     const queryIndex = message.connection.indexOf('/#pair=');
     const targetOrigin = queryIndex > 0 ? message.connection.slice(0, queryIndex) : '';
     const suffix = queryIndex > 0 ? message.connection.slice(queryIndex) : '';
-    const validSuffix = /^\/#pair=[a-f0-9]{64}&secret=[a-f0-9]{64}&document=[^&]+&name=[^&]+$/u;
+    const validSuffix = /^\/#pair=[a-f0-9]{64}&secret=[a-f0-9]{64}&document=[^&]+&name=[^&]+(?:&role=(?:library|concept))?$/u;
     if (!isAllowedFoundryOrigin(targetOrigin) || !validSuffix.test(suffix)) throw new Error('The Foundry pairing link is invalid.');
     figma.openExternal(message.connection);
+    return;
+  }
+  if (message.type === 'open-public-editor') {
+    figma.openExternal('https://foundry.lindstruct.com');
     return;
   }
   if (message.type === 'restore-connection' || message.type === 'remember-connection') {
@@ -521,7 +542,9 @@ async function handle(message: { type?: string; bundle?: FigmaBundle; path?: str
     const source = bundle?.variables.some(row => row.path === message.path) || readJournal()?.next.variables.some(row => row.path === message.path);
     if (!variable || !collection || !source) throw new Error('The unit review no longer matches the source snapshot.');
     resolveNativeUnit(variable, collection.defaultModeId, message.expectedNative, message.value, numberScale(message.path, readJournal()?.next ?? bundle));
-    return inspect();
+    await inspect();
+    post({ type: 'native-unit-resolved' }, { origin: '*' });
+    return;
   }
   if (message.type === 'resume-pull') {
     const mapped = mappingJournal();
@@ -547,11 +570,11 @@ async function handle(message: { type?: string; bundle?: FigmaBundle; path?: str
     if (!libraryAdapter || !bundle) throw new Error('Open a source snapshot and build this plugin with the design system library adapter.');
     if (readJournal() || startupError || figma.root.getPluginData('foundry-operation')) throw new Error('Complete source recovery before building the UI kit.');
     const { rows, collection } = await managed();
-    if (!collection || collection.modes.length !== 1) throw new Error('Map the source variables and modes before building the UI kit.');
+    if (!collection || (collection.modes.length !== 1 && !hasMappedVariables())) throw new Error('Map the source variables and modes before building the UI kit.');
     const paths = new Set(bundle.variables.map(row => row.path));
     const current = new Map([...rows].filter(([path]) => paths.has(path)));
     if (current.size !== paths.size || !(libraryAdapter.required ?? []).every(path => current.has(path))) throw new Error('Open the ' + libraryAdapter.name + ' source snapshot before building its UI kit.');
-    if ([...current].some(([path, variable]) => nativeScale(variable, collection.defaultModeId) !== numberScale(path))) throw new Error('Open the source snapshot again to apply native number units before building the UI kit.');
+    if ([...current].some(([path, variable]) => nativeScale(variable, mappedMode(variable, path) ?? collection.defaultModeId) !== numberScale(path))) throw new Error('Open the source snapshot again to apply native number units before building the UI kit.');
     const result = await libraryAdapter.build(current);
     post({ type: 'library-built', ...result }, { origin: '*' });
     return;
@@ -644,15 +667,21 @@ const receive: MessageEventHandler = (message: unknown) => {
       const detail = error instanceof Error ? error.message : 'Figma could not complete the request.';
       console.error('Foundry controller error', detail);
       figma.notify(detail, { error: true, timeout: 8000 });
-      await inspect().catch(() => undefined);
       post({ type: 'error', message: detail, ...(isRecord(error) && typeof error['code'] === 'string' ? { code: error['code'] } : {}) }, { origin: '*' });
+      currentRequest = undefined;
+      await inspect().catch(() => undefined);
       return undefined;
     } finally { currentRequest = undefined; }
   });
 };
 Reflect.set(figma.ui, 'onmessage', receive);
 if (typeof figma.on === 'function') {
+  let selectionTimer: ReturnType<typeof setTimeout> | undefined;
   figma.on('selectionchange', () => {
-    queue = queue.then(() => inspect()).catch(() => undefined);
+    if (selectionTimer !== undefined) clearTimeout(selectionTimer);
+    selectionTimer = setTimeout(() => {
+      selectionTimer = undefined;
+      queue = queue.then(() => inspectSelection()).catch(() => undefined);
+    }, 120);
   });
 }

@@ -9,6 +9,21 @@ import { rememberActiveRecovery } from './lib/workspace-location.ts';
 import { linkedCopies, relatedCopies } from './lib/project-copies.ts';
 import { ProjectCopiesReview } from './project-copies-review.tsx';
 
+type RecoveryBaseFields = 'baseline' | 'copyGroup' | 'figmaDocuments' | 'files' | 'folder' | 'folderLocation' | 'github' | 'name' | 'repositoryReview' | 'shared';
+const serializeRecoveryBase = (item: { [K in RecoveryBaseFields]?: RecoveryWork[K] | undefined }) =>
+  JSON.stringify({
+    name: item.name,
+    files: item.files,
+    ...(item.copyGroup ? { copyGroup: item.copyGroup } : {}),
+    baseline: item.baseline,
+    ...(item.figmaDocuments ? { figmaDocuments: item.figmaDocuments } : {}),
+    folder: item.folder,
+    ...(item.folderLocation ? { folderLocation: item.folderLocation } : {}),
+    ...(item.github ? { github: item.github } : {}),
+    ...(item.repositoryReview ? { repositoryReview: item.repositoryReview } : {}),
+    ...(item.shared ? { shared: item.shared } : {}),
+  });
+
 export interface StartupWorkspace { workspace: string; record?: string | undefined; valid: () => boolean; done: () => void; cancel: () => void }
 
 export interface RecoveryStatus { id: string; state: 'saving' | 'saved' | 'failed' }
@@ -44,7 +59,12 @@ export function WorkspaceRecovery({ ref, id, work, enabled, resume, canReplace, 
   const [noticeDismissal, setNoticeDismissal] = useState({ message: errorNotice, dismissed: false });
   if (noticeDismissal.message !== errorNotice) setNoticeDismissal({ message: errorNotice, dismissed: false });
   const error = problem && (problem.id === undefined || problem.id === id) ? problem.message : '';
-  const serialized = useMemo(() => JSON.stringify(work), [work]);
+  const serializedBase = useMemo(() => serializeRecoveryBase({
+    name: work.name, files: work.files, copyGroup: work.copyGroup, baseline: work.baseline,
+    figmaDocuments: work.figmaDocuments, folder: work.folder, folderLocation: work.folderLocation,
+    github: work.github, repositoryReview: work.repositoryReview, shared: work.shared,
+  }), [work.baseline, work.copyGroup, work.figmaDocuments, work.files, work.folder, work.folderLocation, work.github, work.name, work.repositoryReview, work.shared]);
+  const serialized = useMemo(() => serializedBase + '\n' + JSON.stringify(work.editor ?? null), [serializedBase, work.editor]);
   const persist = useCallback((retry = false) => {
     queue.current = queue.current.then(async () => {
       if (retry) failed.current.delete(id);
@@ -75,10 +95,7 @@ export function WorkspaceRecovery({ ref, id, work, enabled, resume, canReplace, 
       rememberActiveRecovery(next.id);
       versions.current.set(next.id, next.revision); failed.current.delete(next.id); setProblem(undefined);
       if (next.revision > 0) {
-        const signature = JSON.stringify({ name: next.name, files: next.files, ...(next.copyGroup ? { copyGroup: next.copyGroup } : {}), baseline: next.baseline,
-          ...(next.figmaDocuments ? { figmaDocuments: next.figmaDocuments } : {}), folder: next.folder, ...(next.folderLocation ? { folderLocation: next.folderLocation } : {}),
-          ...(next.github ? { github: next.github } : {}), ...(next.editor ? { editor: next.editor } : {}),
-          ...(next.repositoryReview ? { repositoryReview: next.repositoryReview } : {}), ...(next.shared ? { shared: next.shared } : {}) });
+        const signature = serializeRecoveryBase(next) + '\n' + JSON.stringify(next.editor ?? null);
         saved.current.set(next.id, signature); notified.current.add(next.id); reportStatus({ id: next.id, state: 'saved' });
       }
       startup?.done();

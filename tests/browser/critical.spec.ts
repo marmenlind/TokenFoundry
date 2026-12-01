@@ -54,7 +54,7 @@ test('create, import and edit retain exact sources after close, resume and reloa
   await (await choosing).setFiles(sources.map(file => ({ name: file.path, mimeType: 'application/json', buffer: Buffer.from(file.text) })));
   const adding = page.getByRole('dialog', { name: 'Add token sources', exact: true });
   await adding.getByRole('button', { name: 'Review import', exact: true }).click();
-  await adding.getByRole('button', { name: 'Apply to workspace', exact: true }).click();
+  await adding.getByRole('button', { name: 'Apply to project', exact: true }).click();
   await edit(page, 12);
   await expect.poll(() => savedSource(page)).toBe(changed(12));
   const importing = page.waitForEvent('filechooser');
@@ -66,7 +66,7 @@ test('create, import and edit retain exact sources after close, resume and reloa
   const conflicts = page.getByRole('dialog', { name: 'Reconcile imported tokens', exact: true });
   await chooseOption(conflicts.getByRole('combobox'), { label: 'Use import definition' });
   await conflicts.getByRole('button', { name: 'Review merged changes', exact: true }).click();
-  await page.getByRole('dialog', { name: 'Add token sources', exact: true }).getByRole('button', { name: 'Apply to workspace', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Add token sources', exact: true }).getByRole('button', { name: 'Apply to project', exact: true }).click();
   await expect.poll(() => savedSource(page)).toBe(changed(16));
   await closeProject(page);
   await page.getByRole('button', { name: 'Critical kit', exact: true }).click();
@@ -109,7 +109,7 @@ test('a portable download opens in a fresh browser with source bytes and identit
       const pending = receiving.getByRole('dialog', { name: format === 'json' ? 'Review value changes' : 'Review changes', exact: true });
       await expect(pending).toBeVisible();
       await expect.poll(() => savedSource(receiving)).toBe(original);
-      await pending.getByRole('button', { name: 'Apply to workspace', exact: true }).click();
+      await pending.getByRole('button', { name: 'Apply to project', exact: true }).click();
       await expect.poll(() => savedSource(receiving)).toBe(changed(12));
       await expect(receiving.getByRole('button', { name: 'Value for extra', exact: true })).toHaveText('3');
     } finally { await changeContext.close(); }
@@ -153,10 +153,11 @@ test('folder conflict review preserves disk changes until the chosen draft is sa
   await saveFolder(page);
   await expect.poll(disk).toBe(changed(12));
   await projectPage(page);
-  await page.getByRole('button', { name: 'Enable cloud sync', exact: true }).click();
+  await page.getByRole('region', { name: 'Cloud storage', exact: true }).getByRole('button', { name: 'Connect', exact: true }).click();
   await expect.poll(() => new URL(page.url()).searchParams.get('workspace')).toBeTruthy();
   const cloud = new URL(page.url()).searchParams.get('workspace');
-  await page.getByRole('region', { name: 'Project folder', exact: true }).getByRole('button', { name: 'Disconnect', exact: true }).click();
+  await page.getByRole('region', { name: 'Project folder', exact: true }).getByRole('button', { name: 'Folder actions', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Disconnect folder', exact: true }).click();
   await expect.poll(async () => (await recoveryCopies(page))[0]?.folder).toBe(false);
   expect((await recoveryCopies(page))[0]?.folderLocation).toBeUndefined();
   await page.reload(); await tokensPage(page);
@@ -215,9 +216,9 @@ test('Git saves update one request and republish after merge without losing loca
   await page.getByRole('button', { name: 'Open repository', exact: true }).click();
   async function publish(update: boolean) {
     await page.getByRole('banner').getByRole('button', { name: 'Review changes', exact: true }).click();
-    await page.getByRole('button', { name: update ? 'Review and update merge request' : 'Review and create merge request', exact: true }).click();
+    await page.getByRole('button', { name: update ? 'Review and update pull request' : 'Review and create pull request', exact: true }).click();
     const review = page.getByRole('dialog', { name: 'Review changes', exact: true });
-    await review.getByRole('button', { name: update ? 'Update merge request' : 'Create merge request', exact: true }).click();
+    await review.getByRole('button', { name: update ? 'Update pull request' : 'Create pull request', exact: true }).click();
     await expect(review).toBeHidden();
   }
   await edit(page, 12); await publish(false);

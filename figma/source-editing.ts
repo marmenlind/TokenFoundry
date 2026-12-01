@@ -151,7 +151,7 @@ export function prepareSourceEdit(work: Workspace, target: SourceTarget, draft: 
     return reviewResolverValue(work, file, target.parts, authoredValue(work, target, readInput(draft.value, target.type, target.before)));
   }
   const token = sourceToken(work, target);
-  if (!sameSourceValue(token.authoredNode, target.before) || token.type !== target.type) throw new Error('The source definition changed. Your form is retained; review its current definition before applying.');
+  if (!sameSourceValue(token.authoredNode, target.before) || token.type !== target.type) throw new Error('This token changed. Review its current definition before applying.');
   const scoped = scopedSource(work, target);
   if (action === 'restore') return target.definition ? reviewResolverValue(work, file, requireValue(target.parts, 'source location'), undefined) : reviewRemoveOverride(scoped, target.path);
   const node: JsonObject = {};
@@ -177,7 +177,7 @@ export function prepareSourceEdit(work: Workspace, target: SourceTarget, draft: 
 }
 
 export function prepareSourceText(work: Workspace, file: string, before: string, after: string) {
-  if (work.files.find(item => item.path === file)?.text !== before) throw new Error('The source file changed. Retain this text and review the current file.');
+  if (work.files.find(item => item.path === file)?.text !== before) throw new Error('The source file changed. Review the current file before applying.');
   return reviewSource(work, file, after, true);
 }
 

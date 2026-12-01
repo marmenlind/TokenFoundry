@@ -20,6 +20,7 @@ import { isProjectFile } from '../lib/project.ts';
 import { CommandMenu } from './command-bar.tsx';
 import { ActionDialog } from './components/ui/dialog.tsx';
 import { Notification } from './components/ui/notification.tsx';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import type { FileChange, TokenBaselineChange, Workspace } from '../lib/workspace.ts';
 import type { SourceFileAction } from './source-file-dialog.tsx';
 import type { useSharedWorkspace } from './lib/shared-workspace.ts';
@@ -67,7 +68,9 @@ export function SourceBrowser({ data, disabled, open, action }: {
 }) {
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(0);
-  const files = data.files.filter(file => file.path.toLowerCase().includes(query.toLowerCase()));
+  const files = data.files
+    .filter(file => file.path.toLowerCase().includes(query.toLowerCase()))
+    .toSorted((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: 'base' }));
   const last = Math.max(0, Math.ceil(files.length / 8) - 1);
   const current = Math.min(page, last);
 
@@ -76,55 +79,57 @@ export function SourceBrowser({ data, disabled, open, action }: {
     as="section"
     aria-label="Source files"
   >
-    <header className="source-browser-header"><h3>Source files <span className="copy-small tone-supporting">{data.files.length}</span></h3>
-      <IconButton size="small" label="New source file" title="New source file" disabled={disabled} data-new-source data-key-tip="N" onClick={() => action({ kind: 'create' })}><Plus /></IconButton>
-    </header>
-    <SearchBar
-      type="search"
-      label="Find source file"
-      leading={<Search aria-hidden="true" />}
-      action={query ? (
-        <IconButton size="xsmall" label="Clear source search" onClick={() => { setQuery(''); setPage(0); }}>
-          <X aria-hidden="true" />
-        </IconButton>
-      ) : undefined}
-      value={query}
-      onChange={event => { setQuery(event.target.value); setPage(0); }}
-    />
-    <List data-variant="segmented" data-actions-layout="inline">
-      {files.slice(current * 8, current * 8 + 8).map(file => (
-        <li key={file.path}>
-          <ListItemButton
-            disabled={disabled}
-            leading={<FileText />}
-            data-source-file={file.path}
-            onClick={() => open(file.path)}
-            actions={
-              <CommandMenu
-                label={`Actions for ${file.path}`}
-                icon={<MoreHorizontal />}
-                disabled={disabled}
-                sections={[
-                    [{ label: 'Download', icon: <Download />, run: () => download(file.path.split('/').at(-1) ?? file.path, file.text, 'application/json') }],
-                    [{ label: 'Rename or move…', icon: <Pencil />, disabled: isProjectFile(file.path), run: () => action({ kind: 'relocate', file: file.path }) }],
-                    [{ label: 'Remove file…', icon: <Trash2 />, destructive: true, disabled: isProjectFile(file.path) || data.files.filter(source => !isProjectFile(source.path)).length < 2, run: () => action({ kind: 'remove', file: file.path }) }],
-                ]}
-              />
-            }
-          >
-            <code className="truncate" title={file.path}>{file.path}</code>
-          </ListItemButton>
-        </li>
-      ))}
-    </List>
-    {!files.length && <p className="copy-body tone-supporting">No matching source files.</p>}
-    {last > 0 && (
-      <div className="flex items-center justify-end gap-space100 copy-small">
-        <IconButton size="xsmall" label="Previous files" disabled={!current} onClick={() => setPage(current - 1)}><ChevronLeft /></IconButton>
-        <span>{current * 8 + 1}–{Math.min(current * 8 + 8, files.length)} of {files.length}</span>
-        <IconButton size="xsmall" label="Next files" disabled={current === last} onClick={() => setPage(current + 1)}><ChevronRight /></IconButton>
-      </div>
-    )}
+    <div className="stack-md">
+      <header className="source-browser-header"><h3>Source files <span className="copy-small tone-supporting">{data.files.length}</span></h3>
+        <IconButton size="small" label="New source file" title="New source file" disabled={disabled} data-new-source data-key-tip="N" onClick={() => action({ kind: 'create' })}><Plus /></IconButton>
+      </header>
+      <SearchBar
+        type="search"
+        label="Find source file"
+        leading={<Search aria-hidden="true" />}
+        action={query ? (
+          <IconButton size="xsmall" label="Clear source search" onClick={() => { setQuery(''); setPage(0); }}>
+            <X aria-hidden="true" />
+          </IconButton>
+        ) : undefined}
+        value={query}
+        onChange={event => { setQuery(event.target.value); setPage(0); }}
+      />
+      {files.length > 0 && <List data-variant="segmented" data-actions-layout="inline">
+        {files.slice(current * 8, current * 8 + 8).map(file => (
+          <li key={file.path}>
+            <ListItemButton
+              disabled={disabled}
+              leading={<FileText />}
+              data-source-file={file.path}
+              onClick={() => open(file.path)}
+              actions={
+                <CommandMenu
+                  label={`Actions for ${file.path}`}
+                  icon={<MoreHorizontal />}
+                  disabled={disabled}
+                  sections={[
+                      [{ label: 'Download', icon: <Download />, run: () => download(file.path.split('/').at(-1) ?? file.path, file.text, 'application/json') }],
+                      [{ label: 'Rename or move…', icon: <Pencil />, disabled: isProjectFile(file.path), run: () => action({ kind: 'relocate', file: file.path }) }],
+                      [{ label: 'Remove file…', icon: <Trash2 />, destructive: true, disabled: isProjectFile(file.path) || data.files.filter(source => !isProjectFile(source.path)).length < 2, run: () => action({ kind: 'remove', file: file.path }) }],
+                  ]}
+                />
+              }
+            >
+              <code className="truncate" title={file.path}>{file.path}</code>
+            </ListItemButton>
+          </li>
+        ))}
+      </List>}
+      {!files.length && <p className="copy-body tone-supporting">No matching source files.</p>}
+      {last > 0 && (
+        <div className="flex items-center justify-end gap-space100 copy-small">
+          <IconButton size="xsmall" label="Previous files" disabled={!current} onClick={() => setPage(current - 1)}><ChevronLeft /></IconButton>
+          <span>{current * 8 + 1}–{Math.min(current * 8 + 8, files.length)} of {files.length}</span>
+          <IconButton size="xsmall" label="Next files" disabled={current === last} onClick={() => setPage(current + 1)}><ChevronRight /></IconButton>
+        </div>
+      )}
+    </div>
   </Card>;
 }
 
@@ -133,17 +138,17 @@ export function WorkspaceStatus({ shared, start, disabled }: {
 }) {
   const [checking, setChecking] = useState(false);
   const summary = shared.view ? shared.phase === 'saved' ? 'Saved to cloud' :
-    shared.phase === 'saving' ? 'Saving to cloud…' : shared.phase === 'offline' ? 'Offline. Browser copy retained.' : 'Review pending updates.' :
+    shared.phase === 'saving' ? 'Saving to cloud…' : shared.phase === 'offline' ? 'Offline · browser copy active' : 'Updates need review' :
     'Not connected';
   return <ProjectConnection name="Cloud" label="Cloud storage" summary={summary} actions={
     shared.view ? <IconButton size="small" label="Check for updates" title="Check cloud updates" loading={checking} disabled={disabled || !shared.hosted || shared.phase === 'saving'} onClick={() => {
       setChecking(true); void shared.sync().finally(() => setChecking(false));
-    }}><RefreshCw /></IconButton> : <Button size="small" variant="outlined" loading={shared.phase === 'saving'} disabled={disabled || !shared.hosted || shared.phase === 'saving'} onClick={start}><DesktopCloud />Enable</Button>
+    }}><RefreshCw /></IconButton> : <Button size="small" variant="outlined" loading={shared.phase === 'saving'} disabled={disabled || !shared.hosted || shared.phase === 'saving'} onClick={start}><DesktopCloud />Connect</Button>
   }>
-    {shared.view?.repository ? <p className="copy-small tone-supporting">Shared with writers to {shared.view.repository.repository} on GitHub. Figma devices are authorized separately.</p> :
-      shared.view?.access?.kind === 'account' ? <p className="copy-small tone-supporting">Private to your account and authorized Figma devices. No automatic expiry.</p> :
-        <p className="copy-small tone-supporting">{shared.view ? 'Anonymous cloud copy. Access uses this browser’s sign-in; clearing it can lose access. Deleted after 30 days without activity.' : 'Signed-in copies belong to your account. Anonymous copies use this browser’s sign-in and expire after 30 days without activity.'}</p>}
-    {shared.view?.access?.kind === 'anonymous' && shared.view.access.expiresAt !== undefined && <p className="copy-small tone-supporting">Retained until {new Date(shared.view.access.expiresAt).toLocaleDateString()} without further activity.</p>}
+    {shared.view?.repository ? <p className="copy-small tone-supporting">Shared with write collaborators on {shared.view.repository.repository}.</p> :
+      shared.view?.access?.kind === 'account' ? <p className="copy-small tone-supporting">Private to your account and linked Figma devices.</p> :
+        <p className="copy-small tone-supporting">{shared.view ? 'Anonymous cloud copy. Deleted after 30 days without activity; sign in to keep access.' : 'Signed-in copies belong to your account. Anonymous copies expire after 30 days without activity.'}</p>}
+    {shared.view?.access?.kind === 'anonymous' && shared.view.access.expiresAt !== undefined && <p className="copy-small tone-supporting">Kept until {new Date(shared.view.access.expiresAt).toLocaleDateString()} without activity.</p>}
     {!shared.hosted && <p className="copy-small tone-supporting">Available in the hosted editor.</p>}
   </ProjectConnection>;
 }
@@ -168,8 +173,15 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, remove
   const [action, setAction] = useState<'approve' | 'invite' | 'snapshot' | 'revoke' | 'remove'>();
   const [pairing, setPairing] = useState(() => readPairing(window.location.hash));
   const [approved, setApproved] = useState(false);
-  const reconnectedUntil = shared.view?.documents.find(file => file.id === reconnecting)?.expires;
-  if (reconnecting && reconnectedUntil) { setReconnecting(undefined); setCode(''); setCopied(false); }
+  const [now, setNow] = useState(Date.now);
+  const expiries = shared.view?.documents.flatMap(file => file.expires ? [file.expires] : []) ?? [];
+  const nextExpiry = Math.min(...expiries.filter(expiry => expiry > now));
+  useEffect(() => {
+    if (!Number.isFinite(nextExpiry)) return undefined;
+    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, nextExpiry - Date.now() + 1));
+    return () => clearTimeout(timer);
+  }, [nextExpiry]);
+  const activeReconnecting = reconnecting && !((shared.view?.documents.find(file => file.id === reconnecting)?.expires ?? 0) > now) ? reconnecting : undefined;
 
   useEffect(() => {
     lifetime.current = { active: true };
@@ -303,13 +315,13 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, remove
   }
 
   const hasLinkedFiles = !!shared.view?.documents.length;
-  const pairingCode = code && <div className="grid gap-space100 margin-top-space100">
+  const pairingCode = code && (!reconnecting || activeReconnecting) && <div className="grid gap-space100 margin-top-space100">
     <TextArea label="One-time pairing code" value={code} readOnly rows={3}
-      supporting={reconnecting ? 'In this Figma file, open TokenFoundry → Project → Connect with a code and paste this code. Expires in 10 minutes.' : 'Paste into the plugin under Project → Connect with a code. Expires in 10 minutes.'} />
-    <div><Button type="button" variant="text" size="small" onClick={() => {
+      supporting={activeReconnecting ? 'In this Figma file, open TokenFoundry → Project → Connect with a code and paste this code. Expires in 10 minutes.' : 'Paste into the plugin under Project → Connect with a code. Expires in 10 minutes.'} />
+    <div className="flex flex-wrap gap-space100"><Button type="button" variant="text" size="small" onClick={() => {
       void navigator.clipboard.writeText(code).then(() => setCopied(true), () => setProblem('Select and copy the pairing code.'));
     }}>{copied ? 'Copied pairing code' : 'Copy pairing code'}</Button>
-    {reconnecting && <Button variant="text" size="small" onClick={() => { setCode(''); setReconnecting(undefined); }}>Close</Button>}</div>
+    {activeReconnecting && <Button variant="text" size="small" onClick={() => { setCode(''); setReconnecting(undefined); }}>Close</Button>}</div>
   </div>;
   const connectionForm = (
             <form className="margin-top-space150 grid gap-space150" onSubmit={event => { event.preventDefault(); void createInvite(); }}>
@@ -359,10 +371,10 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, remove
         </Card>
       )}
 
-      <Notification message={approved ? 'Connected. Return to Figma to continue.' : ''} />
-      <Notification message={problem} />
+      <Notification message={approved ? 'Connected. Return to Figma to continue.' : ''} onDismiss={() => setApproved(false)} />
+      <Notification message={problem} onDismiss={() => setProblem('')} />
 
-      {shared.view && <>
+      {shared.view && (hasLinkedFiles || shared.view.incoming.length > 0) && <>
         <Card
           variant="outlined"
           as="section"
@@ -370,20 +382,19 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, remove
           headline="Linked files"
           headlineAs="h3"
           actions={<>
-            <Button variant="text" size="small" onClick={() => changes()}>
-              Review changes{shared.view.incoming.length ? ` (${shared.view.incoming.length})` : ''}
-            </Button>
+            {shared.view.incoming.length > 0 && <Button variant="text" size="small" onClick={() => changes()}>
+              Review changes ({shared.view.incoming.length})
+            </Button>}
             {hasLinkedFiles && <Button variant="text" size="small" disabled={busy} onClick={() => { setConnecting(value => !value); setReconnecting(undefined); setCode(''); setCopied(false); }}>
               {connecting ? 'Close connection form' : 'Connect another file'}
             </Button>}
           </>}
         >
-          {!shared.view.documents.length && (
-            <p className="copy-body tone-supporting">No Figma files linked yet. Open TokenFoundry in Figma and choose Connect.</p>
-          )}
           {!!shared.view.documents.length && (
             <div className="grid gap-space150">
-              {shared.view.documents.map(file => (
+              {shared.view.documents.map(file => {
+                const active = Boolean(file.expires && file.expires > now);
+                return (
                 <section key={file.id} aria-label={file.name} className="grid gap-space100">
                   <div className="flex flex-wrap items-center justify-between gap-space100">
                     <div>
@@ -394,35 +405,31 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, remove
                     </div>
                     <div className="flex flex-wrap gap-space100">
                       {shared.view?.incoming.some(item => item.document === file.id) && <Button variant="text" size="small" disabled={busy} onClick={() => changes(file.id)}>Review changes</Button>}
-                      {file.expires ? <Button variant="text" size="small" disabled={busy} onClick={() => { void revoke(file.id); }}>Revoke all device access</Button>
+                      {active ? <Button variant="text" size="small" disabled={busy} onClick={() => { void revoke(file.id); }}>Revoke all device access</Button>
                         : <Button variant="outlined" size="small" loading={busy && action === 'invite' && reconnecting === file.id} disabled={busy || disabled} onClick={() => { void createInvite(file); }}>Reconnect</Button>}
-                      <Button variant="text" size="small" disabled={busy || disabled} onClick={() => { void confirmRemoval(file.id); }}>Remove link</Button>
+                      <Button variant="text" color="error" size="small" disabled={busy || disabled} onClick={() => { void confirmRemoval(file.id); }}>Remove link</Button>
                     </div>
                   </div>
-                  {reconnecting === file.id && !file.expires && pairingCode}
+                  {activeReconnecting === file.id && !active && pairingCode}
                   {!!file.connections?.length && (
                     <Disclosure compact label={`Manage connections (${file.connections.length})`}>
-                      <List>
+                      <ul className="grid gap-space50">
                         {file.connections.map(connection => (
-                          <li key={connection.id}>
-                            <ListItemButton
-                              disabled={busy}
-                              supporting={`Device access until ${new Date(connection.expires).toLocaleString()}`}
-                              actions={
-                                <Button variant="text" size="xsmall" disabled={busy} onClick={() => { void revoke(file.id, connection.id); }}>
-                                  Revoke connection
-                                </Button>
-                              }
-                            >
-                              {connection.created ? `Connected ${new Date(connection.created).toLocaleString()}` : 'Existing connection'}
-                            </ListItemButton>
+                          <li key={connection.id} className="flex flex-wrap items-center justify-between gap-space100 pad-block-space50">
+                            <div className="min-w-0">
+                              <p className="copy-body">{connection.created ? `Connected ${new Date(connection.created).toLocaleString()}` : 'Existing connection'}</p>
+                              <p className="copy-small tone-supporting">Device access until {new Date(connection.expires).toLocaleString()}</p>
+                            </div>
+                            <Button variant="text" size="xsmall" disabled={busy} onClick={() => { void revoke(file.id, connection.id); }}>
+                              Revoke connection
+                            </Button>
                           </li>
                         ))}
-                      </List>
+                      </ul>
                     </Disclosure>
                   )}
                 </section>
-              ))}
+              );})}
             </div>
           )}
           {connecting && !pairing && connectionForm}
@@ -482,27 +489,38 @@ export function FigmaWorkspace({ shared, ensureShared, disabled, changes, remove
   </main>;
 }
 
-export function WorkspaceName({ shared, disabled }: { shared: Shared; disabled: boolean }) {
+export function WorkspaceName({ shared, currentName, renameLocal, disabled }: {
+  shared: Shared; currentName?: string; renameLocal?: (name: string) => void; disabled: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const [before, setBefore] = useState('');
   const [name, setName] = useState('');
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
+  const activeName = shared.view?.name ?? currentName ?? '';
+  if (!shared.view && !renameLocal) return null;
   return <>
-    <IconButton label="Rename workspace" size="small" disabled={disabled || !shared.view} onClick={() => { setBefore(shared.view?.name ?? ''); setName(shared.view?.name ?? ''); setProblem(''); setOpen(true); }}><Pencil /></IconButton>
-    <ActionDialog title="Name workspace" open={open} busy={busy} onOpenChange={next => { if (!busy) setOpen(next); }}>
+    <IconButton label="Rename project" size="small" disabled={disabled} onClick={() => { setBefore(activeName); setName(activeName); setProblem(''); setOpen(true); }}><Pencil /></IconButton>
+    <ActionDialog title="Rename project" open={open} busy={busy} onOpenChange={next => { if (!busy) setOpen(next); }}>
       <form className="grid gap-space150" onSubmit={event => {
         event.preventDefault();
-        if (!shared.view || busy) return;
+        if (busy) return;
+        const trimmed = name.trim();
+        if (!trimmed) return;
+        if (!shared.view) {
+          renameLocal?.(trimmed);
+          setOpen(false);
+          return;
+        }
         setBusy(true);
         setProblem('');
-        void workspaceRequest(`/${shared.view.id}/name`, 'POST', { before, name })
+        void workspaceRequest(`/${shared.view.id}/name`, 'POST', { before, name: trimmed })
           .then(async () => { await shared.sync(); setOpen(false); return undefined; })
           .catch((error: unknown) => setProblem(errorMessage(error)))
           .finally(() => setBusy(false));
       }}>
-        <TextField label="Workspace name" value={name} maxLength={120} required disabled={busy} onChange={event => setName(event.target.value)} supporting="Use a distinct name for each branch or experiment." />
-        <Notification message={problem} />
+        <TextField label="Project name" value={name} maxLength={120} required disabled={busy} onChange={event => setName(event.target.value)} supporting="Use a distinct name for each branch or experiment." />
+        {problem && <Alert variant="destructive"><AlertDescription>{problem}</AlertDescription></Alert>}
         <div className="flex justify-end gap-space100">
           <Button variant="text" disabled={busy} data-dialog-close="">Cancel</Button>
           <Button type="submit" loading={busy} disabled={!name.trim()}>Save name</Button>
@@ -650,7 +668,7 @@ function IncomingReview({ workspace, document, replica, revision, done, retained
         cancel={done}
       />
     ) : <div className="workspace-loading-center"><Loading label="Loading conflicting changes" /></div>}
-    <Notification message={problem} />
+    {problem && <Alert variant="destructive"><AlertDescription>{problem}</AlertDescription></Alert>}
   </div>;
 }
 
@@ -694,18 +712,18 @@ function EarlierIncomingInput({ entry, remember, forget, prepareInput }: Omit<In
         </div>
       </div>;
     })}
-    <Notification message={problem} />
+    {problem && <Alert variant="destructive"><AlertDescription>{problem}</AlertDescription></Alert>}
   </Card>;
 }
 
 const changesCopy: Record<WorkspaceSaveMode, { subtitle: (repo?: string) => string; button: string }> = {
   'pull-request': {
-    subtitle: repo => `Review draft changes against ${repo ?? 'the repository'} before creating a merge request.`,
-    button: 'Review and create merge request',
+    subtitle: repo => `Review draft changes against ${repo ?? 'the repository'} before creating a pull request.`,
+    button: 'Review and create pull request',
   },
   'pull-request-update': {
-    subtitle: repo => `Review draft changes against ${repo ?? 'the repository'} before updating the merge request.`,
-    button: 'Review and update merge request',
+    subtitle: repo => `Review draft changes against ${repo ?? 'the repository'} before updating the pull request.`,
+    button: 'Review and update pull request',
   },
   folder: {
     subtitle: () => 'Review draft changes before saving to your local folder.',
@@ -737,7 +755,7 @@ export function WorkspaceChanges({ shared, saveMode, repositoryName, files, toke
 }) {
   const [saveProblem, setSaveProblem] = useState('');
   const [discardOpen, setDiscardOpen] = useState(false);
-  const [pendingAction, setPendingAction] = useState<'review' | 'resume'>();
+  const [pendingAction, setPendingAction] = useState<'review' | 'resume' | 'cancel'>();
   const [tokenPage, setTokenPage] = useState(0);
   const copy = changesCopy[saveMode];
   const tokenPageSize = 25;
@@ -785,9 +803,9 @@ export function WorkspaceChanges({ shared, saveMode, repositoryName, files, toke
           variant="outlined"
           as="section"
           aria-label="Interrupted repository save"
-          headline="Confirm interrupted repository save"
+          headline="Confirm interrupted GitHub save"
           headlineAs="h3"
-          supporting="Check whether GitHub accepted the reviewed save and record its checkpoint. Newer edits stay in the draft."
+          supporting="Check whether GitHub accepted the save and update your project checkpoint."
           actions={<>
             <Button
               loading={pendingAction === 'resume'}
@@ -797,21 +815,23 @@ export function WorkspaceChanges({ shared, saveMode, repositoryName, files, toke
                 void Promise.resolve(resumeSave()).finally(() => setPendingAction(undefined));
               }}
             >
-              Resume reviewed save
+              Resume GitHub save
             </Button>
             {!shared.view.repositorySave.started && (
-              <Button variant="text" disabled={disabled} onClick={() => {
+              <Button variant="text" loading={pendingAction === 'cancel'} disabled={disabled || !!pendingAction} onClick={() => {
                 const view = shared.view;
                 if (!view?.repositorySave) return;
                 setSaveProblem('');
+                setPendingAction('cancel');
                 void workspaceRequest(`/${view.id}/cancel-save`, 'POST', { id: view.repositorySave.id })
                   .then(() => shared.sync())
-                  .catch((failure: unknown) => setSaveProblem(errorMessage(failure)));
-              }}>Cancel unstarted save</Button>
+                  .catch((failure: unknown) => setSaveProblem(errorMessage(failure)))
+                  .finally(() => setPendingAction(undefined));
+              }}>Cancel pending save</Button>
             )}
           </>}
         >
-          <Notification message={saveProblem} />
+          {saveProblem && <Alert variant="destructive"><AlertDescription>{saveProblem}</AlertDescription></Alert>}
         </Card>
       )}
 
@@ -949,7 +969,7 @@ export function WorkspaceChanges({ shared, saveMode, repositoryName, files, toke
     description={`Reset ${files.length} changed source ${files.length === 1 ? 'file' : 'files'} back to the last checkpoint? You can undo this during this session.`}
     actions={<>
       <Button variant="text" data-dialog-close="">Cancel</Button>
-      <Button onClick={() => { setDiscardOpen(false); discard(); }}>Discard changes</Button>
+      <Button color="error" onClick={() => { setDiscardOpen(false); discard(); }}>Discard changes</Button>
     </>}
   /></>;
 }

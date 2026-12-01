@@ -27,7 +27,7 @@ export function EasingField({ value, onChange, source, disabled = false, invalid
     <legend className="copy-emphasis copy-body">Cubic Bézier</legend>
     {fields ? <div className="easing-points">{pointNames.map((name, index) => <TextField key={name} label={name.toUpperCase()} inputMode="decimal" invalid={invalid}
       value={String(fields[index] ?? '')} onChange={event => onChange(JSON.stringify(fields.map((point, offset) => offset === index ? event.target.value : point)))} />)}</div>
-      : <TextField label="Retained curve input" value={value} invalid={invalid} onChange={event => onChange(event.target.value)} />}
+      : <TextField label="Saved curve draft" value={value} invalid={invalid} onChange={event => onChange(event.target.value)} />}
     <p className="copy-small tone-supporting">X1 and X2 range from 0 to 1. Y values can overshoot.</p>
     {points && <div className="easing-preview"><figure aria-label="Cubic Bézier curve preview"><svg viewBox="0 0 192 128" aria-hidden="true">
       <path className="easing-guide" d={`M${x(0)},${y(0)} L${x(1)},${y(1)}`} />

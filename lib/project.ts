@@ -1,7 +1,7 @@
 import { validProjectPath } from './project-path.ts';
 export { validProjectPath } from './project-path.ts';
 import { unzipSync, zipSync, strToU8 } from 'fflate';
-import { isJsonObject, parseJson } from './json.ts';
+import { isJsonObject, parseJson, randomUuid } from './json.ts';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8Bytes } from './utf8.ts';
 
@@ -94,7 +94,7 @@ export function projectSources(name: string, sources: readonly ProjectSource[], 
   const previous = sources.find(file => isProjectFile(file.path));
   const prefix = previous ? previous.path.slice(0, -projectFile.length) : root ? root.replace(/\/$/u, '') + '/' : '';
   const project = previous ? parseProject(previous.text) : {
-    format: 'token-foundry/project' as const, schemaVersion: 2 as const, projectId: crypto.randomUUID(), name, files: [], sourceIds: {},
+    format: 'token-foundry/project' as const, schemaVersion: 2 as const, projectId: randomUuid(), name, files: [], sourceIds: {},
   };
   const files = sources.filter(file => !isProjectFile(file.path));
   if (files.some(file => !file.path.startsWith(prefix) || !validProjectPath(file.path.slice(prefix.length))) || !uniqueSourcePaths(files.map(file => file.path))) {
@@ -107,7 +107,7 @@ export function projectSources(name: string, sources: readonly ProjectSource[], 
   }
   const paths = files.map(file => file.path.slice(prefix.length)).toSorted();
   const next: ProjectManifest = { ...project, schemaVersion: 2, name, files: paths,
-    sourceIds: Object.fromEntries(paths.map(path => [path, ids[path] ?? crypto.randomUUID()])),
+    sourceIds: Object.fromEntries(paths.map(path => [path, ids[path] ?? randomUuid()])),
     ...(project.entrypoints ? { entrypoints: project.entrypoints.map(path => move && prefix + path === move.from ? move.to.slice(prefix.length) : path).filter(path => paths.includes(path)) } : {}) };
   const text = previous && JSON.stringify(project) === JSON.stringify(next) ? previous.text : JSON.stringify(next, null, 2) + '\n';
   parseProject(text);

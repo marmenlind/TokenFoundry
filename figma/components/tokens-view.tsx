@@ -9,9 +9,9 @@ export function TokensView({ busy, activeAction, canOpenSnapshot, onGoToConnect,
       actions={<Button onClick={onGoToConnect}>Connect</Button>} />
     <section className="plugin-group" aria-label="Local options"><h3>Or start locally</h3><List data-variant="segmented">
       <li><ListItemButton leading={<Tokens />} trailing={busy && activeAction === 'load-example' ? <Loading scale={0.5} label="Loading example tokens" /> : undefined}
-        supporting="Load sample color and spacing tokens into this file." disabled={!canOpenSnapshot} onClick={onLoadExample}>Try an example</ListItemButton></li>
+        supporting="Load sample color and spacing tokens into this file." disabled={!canOpenSnapshot} onClick={onLoadExample}>Load example tokens</ListItemButton></li>
       <li><ListItemButton leading={<FileInput />} supporting="Open a snapshot exported from Foundry for offline editing."
-        disabled={!canOpenSnapshot} onClick={onOpenSnapshot}>Import snapshot</ListItemButton></li>
+        disabled={!canOpenSnapshot} onClick={onOpenSnapshot}>Open Figma snapshot…</ListItemButton></li>
     </List></section>
   </section>;
 }

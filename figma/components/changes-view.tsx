@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import { sameSourceValue } from '../../integrations/figma/contract.ts';
 import { SourceChangesView } from './source-changes-view.tsx';
 import type { SourceChange } from '../source-review.ts';
 import type { FileChange } from '../../lib/workspace.ts';
@@ -69,8 +68,7 @@ export function ChangesView({
 }) {
   const [selectedChange, selectChange] = useState<SourceChange | FileChange>();
   const currentSelection = selectedChange && sourceChanges && ('parts' in selectedChange ? sourceChanges.tokens.find(change => change.id === selectedChange.id) : sourceChanges.files.find(change => change.path === selectedChange.path));
-  if (selectedChange && !sameSourceValue(currentSelection, selectedChange)) selectChange(undefined);
-  if (currentSelection && sourceChanges && !sourceConnection && !serverReview && !pullReview) return <SourceChangesView changes={sourceChanges} selected={currentSelection || undefined} select={selectChange} busy={busy || recovery} readOnly={workspace?.role === 'concept'} edit={onEditSource} revert={onRevertSource} />;
+  if (currentSelection && sourceChanges && !sourceConnection && !serverReview && !pullReview) return <SourceChangesView changes={sourceChanges} selected={currentSelection} select={selectChange} busy={busy || recovery} readOnly={workspace?.role === 'concept'} edit={onEditSource} revert={onRevertSource} />;
   if (sourceConnection && !serverReview && !pullReview) return <SourceSwitchView key={sourceConnection.incoming.revision + (sourceConnection.target?.url ?? '')} current={bundle?.name ?? 'Local source'} destination={sourceConnection.name}
       dirty={switchDirty} unfinished={unfinished} canSave={canSaveSwitch} busy={busy} choose={onConfirmSourceConnection} cancel={onCancelSourceConnection} download={onDownloadSource} reviewForms={onReviewForms} />;
   const unitByPath = new Map(bundle?.variables.map(row => [row.path, row.unit] as const) ?? []);
@@ -92,8 +90,8 @@ export function ChangesView({
                 : changed
                   ? `${changed} local ${changed === 1 ? 'change' : 'changes'} waiting to sync.`
                   : unfinished > 0
-                    ? 'All local changes are saved to cloud. Unfinished drafts stay in this plugin until applied.'
-                    : 'All local changes are saved to cloud.';
+                    ? 'All local changes are saved to the cloud. Unfinished drafts stay in this plugin until applied.'
+                    : 'All local changes are saved to the cloud.';
 
   const repoLine = workspace?.repository
     ? `${workspace.repository} · ${
@@ -102,10 +100,10 @@ export function ChangesView({
         : workspace.dirty === false
           ? 'Matches repository checkpoint'
           : 'Checkpoint pending'
-    }${workspace.pullRequest ? ` · Merge request #${workspace.pullRequest.split('/').at(-1) ?? ''}` : ''}`
+    }${workspace.pullRequest ? ` · Pull request #${workspace.pullRequest.split('/').at(-1) ?? ''}` : ''}`
     : undefined;
 
-  return <section className="plugin-section plugin-card-group" aria-label="Workspace changes">
+  return <section className="plugin-section" aria-label="Project changes">
     {recovery && (
       <Card
         as="section"
@@ -189,7 +187,7 @@ export function ChangesView({
       />
     )}
 
-    {!serverReview && !pullReview && sourceChanges && sourceChanges.files.length > 0 && <section className="plugin-source-change-browser" aria-label="Authored changes"><h2>Source changes</h2>
+    {!serverReview && !pullReview && sourceChanges && sourceChanges.files.length > 0 && <section className="plugin-source-change-browser" aria-label="Authored changes">
       <SourceChangesView changes={sourceChanges} selected={currentSelection || undefined} select={selectChange} busy={busy || recovery} readOnly={workspace?.role === 'concept'} edit={onEditSource} revert={onRevertSource} />
     </section>}
 

@@ -58,20 +58,30 @@ export function WorkspaceFooterStatus({ phase, connected, loading, localState, v
     const timer = setTimeout(() => expire(Date.now()), Math.max(0, nextExpiry - Date.now() + 1));
     return () => clearTimeout(timer);
   }, [nextExpiry]);
-  const local: ServiceStatus = {
-    connection: { state: localState === 'failed' ? 'bad' : localState ? 'good' : 'pending', label: localState === 'failed' ? "Couldn't save the local copy" : localState ? 'Available' : 'Not saved yet' },
-    sync: { state: localState === 'failed' ? 'bad' : 'pending', label: localState === 'saving' ? 'Saving browser recovery…' : 'Browser recovery only. Download a project or save to a folder to keep a separate copy.' },
-  };
   const git = githubStatus({ enabled: gitEnabled, online, session: session.data, error: session.error?.message, repository, dirty, stale,
     interrupted: !!view?.repositorySave && !view.repositorySave.result, operation });
   const figma = figmaStatus(view, phase, online, now);
   const disk: ServiceStatus = {
     connection: { state: folder === 'opened' ? 'good' : 'pending', label: folder === 'opened' ? 'Folder opened' : 'Reopen the source folder' },
     sync: { state: folderState === 'failed' ? 'bad' : folder !== 'opened' || folderState !== 'verified' || folderDirty ? 'pending' : 'good',
-      label: folder !== 'opened' ? 'Reopen the source folder' : folderState === 'failed' ? 'Folder could not be verified. Refresh and try again.' : folderState === 'checking' ? 'Checking folder…' : folderState === 'pending' ? 'Review folder changes' : folderDirty ? 'Changes waiting to be saved' : 'Verified on disk' },
+      label: folder !== 'opened' ? 'Reopen the source folder' : folderState === 'failed' ? 'Folder check failed. Refresh and try again.' : folderState === 'checking' ? 'Checking folder…' : folderState === 'pending' ? 'Review folder changes' : folderDirty ? 'Changes waiting to be saved' : 'Verified on disk' },
   };
+  const durableClean = (folder === 'opened' && folderState === 'verified' && !folderDirty) ||
+    (Boolean(repository) && !dirty && !stale && operation?.phase !== 'failed') ||
+    (connected && phase === 'saved');
+  const local: ServiceStatus = {
+    connection: { state: localState === 'failed' ? 'bad' : localState ? 'good' : 'pending', label: localState === 'failed' ? 'Could not save the browser copy' : localState ? 'Available' : 'Not saved yet' },
+    sync: { state: localState === 'failed' ? 'bad' : durableClean ? 'good' : 'pending', label: localState === 'saving' ? 'Saving browser copy…' : durableClean ? 'Saved in browser and destination' : 'Browser copy only. Save to a folder or download the project to keep an external copy.' },
+  };
+  const summaryText = localState === 'failed' ? 'Browser copy failed'
+    : loading ? syncLabel
+      : phase === 'conflict' || phase === 'invalid' ? syncLabel
+        : folder === 'reconnect' ? 'Folder access needed'
+          : folder === 'opened' ? (operation?.phase === 'failed' ? git.sync.label : disk.sync.label)
+            : repository ? git.sync.label
+              : connected ? syncLabel : localLabel;
   return <>
-    <span className="workspace-save-state copy-small" aria-live="polite">{folder === 'reconnect' ? 'Folder access needed' : folder === 'opened' ? disk.sync.label : repository ? git.sync.label : connected ? syncLabel : localLabel}</span>
+    <span className="workspace-save-state copy-small" aria-live="polite">{summaryText}</span>
     <div className="workspace-status-indicators">
       <ServiceIndicator name="Browser copy" kind="local" icon={<Database aria-hidden="true" />} status={local} />
       {folder && <ServiceIndicator name="Source folder" kind="folder" icon={<FolderOpen aria-hidden="true" />} status={disk} />}

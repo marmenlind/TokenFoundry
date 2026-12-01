@@ -57,10 +57,10 @@ function fixture(initialCode = code) {
     addMode: (name: string) => string; renameMode: (id: string, name: string) => void; getPluginData: (key: string) => string; setPluginData: (key: string, value: string) => void }[] = [];
   const variables: FakeVariable[] = [];
   const messages: Record<string, unknown>[] = [];
-  let notifyMessage: (() => void) | undefined;
+  const waiters = new Set<() => void>();
   const ui = { onmessage: (_message: unknown): void => undefined, postMessage: (message: unknown) => {
     if (isRecord(message)) messages.push(message);
-    notifyMessage?.();
+    for (const notify of waiters) notify();
   } };
   const boundNodes: { boundVariables: unknown }[] = [];
   const root = { findAll: () => boundNodes, getPluginData: (key: string) => data.get(key) ?? '', setPluginData: (key: string, value: string) => {
@@ -70,6 +70,7 @@ function fixture(initialCode = code) {
   } };
   const device = new Map<string, unknown>();
   const api = { ui, root, loadAllPagesAsync: () => Promise.resolve(), showUI: () => undefined, notify: () => undefined, commitUndo: () => { undoCommits++; },
+    openExternal: (url: string) => { messages.push({ type: 'foundry-opened', request: url.includes('#pair=') ? 'open-foundry' : 'open-public-editor', url }); for (const notify of waiters) notify(); },
     clientStorage: { keysAsync: () => Promise.resolve([...device.keys()]), getAsync: (key: string) => Promise.resolve(device.get(key)), setAsync: (key: string, value: unknown) => { device.set(key, value); return Promise.resolve(); }, deleteAsync: (key: string) => { device.delete(key); return Promise.resolve(); } }, variables: {
     getLocalVariableCollectionsAsync: () => Promise.resolve(collections), getLocalVariablesAsync: () => Promise.resolve(variables),
     createVariableCollection: (name: string) => {
@@ -109,13 +110,15 @@ function fixture(initialCode = code) {
       message.type === 'save-source-forms' ? ['source-forms-saved', 'source-forms-error', 'error'] : message.type === 'restore-source-forms' ? ['source-forms', 'source-forms-error', 'error'] :
       message.type === 'remember-connection' ? ['connection-saved', 'connection-storage-error', 'error'] : message.type === 'restore-connection' ? ['saved-connection', 'error'] :
         message.type === 'forget-connection' ? ['connection-forgotten', 'error'] :
+        message.type === 'open-foundry' || message.type === 'open-public-editor' ? ['foundry-opened', 'error'] :
         message.type === 'proposal' ? ['proposal', 'error'] : message.type === 'restore-preview' ? ['preview-restored', 'error'] : message.type === 'cancel-pull' ? ['pull-cancelled'] : message.type === 'build-library' ? ['library-built', 'error'] : ['pulled', 'source-edited', 'mapping-review', 'conflicts', 'error'];
     const result = new Promise<Record<string, unknown>>((resolve, reject) => {
-      const timer = setTimeout(() => { notifyMessage = undefined; reject(new Error('Controller did not complete ' + message.type)); }, 2000);
-      notifyMessage = () => {
+      const listener = () => {
         const found = messages.slice(offset).find(item => owns(item) && terminal.includes(String(item['type'])));
-        if (found) { clearTimeout(timer); notifyMessage = undefined; resolve(found); }
+        if (found) { clearTimeout(timer); waiters.delete(listener); resolve(found); }
       };
+      const timer = setTimeout(() => { waiters.delete(listener); reject(new Error('Controller did not complete ' + message.type)); }, 2000);
+      waiters.add(listener);
     });
     ui.onmessage(message);
     const completed = await result;
@@ -278,7 +281,7 @@ await test('custom numeric and easing conflict choices cannot silently consume p
     const before = JSON.stringify(app.variable(path).valuesByMode); const undo = app.undoCount();
     const review = await app.send({ type: 'pull', bundle: incoming }); assert.equal(review['type'], 'conflicts');
     const refused = await app.send({ type: 'resolve-pull', id: review['id'], choices: [{ path, value: excessivePrecision }] });
-    assert.equal(refused['type'], 'error'); assert.match(String(refused['message']), /round-trip/u);
+    assert.equal(refused['type'], 'error'); assert.match(String(refused['message']), /Edit the source token directly instead/u);
     assert.equal(JSON.stringify(app.variable(path).valuesByMode), before); assert.equal(app.undoCount(), undo); assert.equal(app.root.getPluginData('foundry-operation-head'), '');
     assert.equal((await app.send({ type: 'resolve-pull', id: review['id'], choices: [{ path, value: local }] }))['type'], 'pulled');
     const proposal = (await app.send({ type: 'proposal' }))['proposal']; assert(isTokenProposal(proposal)); assert.equal(proposal.changes[0]?.path, path);
@@ -1110,4 +1113,18 @@ await test('switching source requires current preimages, cancels without mutatio
   const resumed = await app.send({ type: 'resume-pull' }); assert.equal(resumed['type'], 'mapping-review');
   assert.equal((await applyMappingReview(app, resumed))['type'], 'pulled');
   assert.equal(readStored(app.root, 'foundry-snapshot-head', isRecord)?.['workspace'] ?? '', '');
+});
+
+await test('open-foundry accepts library and concept roles and rejects unknown roles', async () => {
+  const app = fixture();
+  const base = 'https://foundry.lindstruct.com/#pair=' + 'a'.repeat(64) + '&secret=' + 'b'.repeat(64) + '&document=doc&name=Tokens';
+  const openedLibrary = await app.send({ type: 'open-foundry', connection: base + '&role=library' });
+  assert.equal(openedLibrary['type'], 'foundry-opened');
+  const concept = await app.send({ type: 'open-foundry', connection: base + '&role=concept' });
+  assert.equal(concept['type'], 'foundry-opened');
+  const invalid = await app.send({ type: 'open-foundry', connection: base + '&role=admin' });
+  assert.equal(invalid['type'], 'error');
+  const publicEditor = await app.send({ type: 'open-public-editor' });
+  assert.equal(publicEditor['type'], 'foundry-opened');
+  assert.equal(publicEditor['url'], 'https://foundry.lindstruct.com');
 });

@@ -1,11 +1,11 @@
 import { createPortal } from 'react-dom';
 import { useEffect, useRef, useState } from 'react';
 import type { ComponentType } from 'react';
-import { Button, ButtonLink, Checkbox, IconButton, List, ListItemButton, Progress, Snackbar, TextField } from '@token-catalog/forge-react';
+import { Button, ButtonLink, Checkbox, IconButton, List, ListItemButton, Progress, SearchBar, Snackbar, TextField } from '@token-catalog/forge-react';
 import { FigmaIcon } from './service-icons.tsx';
 import { ActionDialog } from './components/ui/dialog.tsx';
 import { CommandMenu } from './command-bar.tsx';
-import { ChevronDown, ChevronLeft, ChevronRight, Database, DesktopCloud, Download, FileInput, FolderOpen, GitBranch, MoreHorizontal, Plus, Search, Trash2 } from './icons.tsx';
+import { ChevronDown, ChevronLeft, ChevronRight, Database, DesktopCloud, Download, FileInput, FolderOpen, GitBranch, MoreHorizontal, Plus, Search, Trash2, X } from './icons.tsx';
 import { listRecovery, recoveryExport, replaceRecoveryCopies, saveRecovery } from './lib/recovery.ts';
 import { download } from './lib/sources.ts';
 import type { RecoveryRecord } from './lib/recovery.ts';
@@ -18,13 +18,16 @@ import { readPairing } from '../integrations/workspace/pairing.ts';
 import { sameCopyFiles } from './lib/project-copies.ts';
 
 interface HostedProject { id: string; name: string; repository?: string; updated?: number; documents?: number }
-interface Project { id: string; name: string; updated: number; copies: RecoveryRecord[]; hosted?: HostedProject }
+interface Project {
+  id: string; name: string; updated: number; copies: RecoveryRecord[]; hosted?: HostedProject | undefined;
+  folder?: RecoveryRecord['folderLocation'] | undefined; git?: string | undefined; figma: number; cloud: boolean; cloudPending: boolean; unfinished: boolean;
+}
 const isHosted = (value: unknown): value is HostedProject => isRecord(value) && isIdentity(value['id']) && typeof value['name'] === 'string' &&
   (value['repository'] === undefined || typeof value['repository'] === 'string') && (value['updated'] === undefined || typeof value['updated'] === 'number') && (value['documents'] === undefined || typeof value['documents'] === 'number');
 
 // Only an explicit service link joins records. Portable IDs are intentionally not a grouping key.
 function projects(copies: RecoveryRecord[], hosted: HostedProject[]): Project[] {
-  const result = new Map<string, Project>();
+  const result = new Map<string, { id: string; name: string; updated: number; copies: RecoveryRecord[]; hosted?: HostedProject }>();
   for (const remote of hosted) result.set(remote.id, { id: remote.id, name: remote.name, updated: remote.updated ?? 0, copies: [], hosted: remote });
   for (const copy of copies) {
     const linked = copy.shared?.origin === window.location.origin ? copy.shared.id : undefined;
@@ -34,22 +37,29 @@ function projects(copies: RecoveryRecord[], hosted: HostedProject[]): Project[] 
     entry.updated = Math.max(entry.updated, copy.updated);
     result.set(id, entry);
   }
-  return [...result.values()].toSorted((a, b) => b.updated - a.updated);
+  return [...result.values()].toSorted((a, b) => b.updated - a.updated).map(entry => ({
+    id: entry.id,
+    name: entry.name,
+    updated: entry.updated,
+    copies: entry.copies,
+    hosted: entry.hosted,
+    folder: entry.copies.find(copy => copy.folderLocation)?.folderLocation,
+    git: entry.hosted?.repository ?? entry.copies.find(copy => copy.github)?.github?.repository,
+    figma: entry.hosted?.documents ?? Math.max(0, ...entry.copies.map(copy => copy.figmaDocuments ?? 0)),
+    cloud: Boolean(entry.hosted || entry.copies.some(copy => copy.shared)),
+    cloudPending: entry.copies.some(copy => copy.shared && !sameSourceValue(copy.files, copy.shared.accepted.files)),
+    unfinished: entry.copies.some(copy => copy.editor || copy.repositoryReview || !sameCopyFiles(copy.files, copy.shared?.accepted.files ?? copy.baseline)),
+  }));
 }
 
 function Locations({ project }: { project: Project }) {
-  const folder = project.copies.find(copy => copy.folderLocation)?.folderLocation;
-  const git = project.hosted?.repository ?? project.copies.find(copy => copy.github)?.github?.repository;
-  const figma = project.hosted?.documents ?? Math.max(0, ...project.copies.map(copy => copy.figmaDocuments ?? 0));
-  const cloud = project.hosted || project.copies.some(copy => copy.shared);
-  const cloudPending = project.copies.some(copy => copy.shared && !sameSourceValue(copy.files, copy.shared.accepted.files));
-  const unfinished = project.copies.some(copy => copy.editor || copy.repositoryReview || !sameCopyFiles(copy.files, copy.shared?.accepted.files ?? copy.baseline));
+  const { folder, git, figma, cloud, cloudPending, unfinished } = project;
   return <span className="project-locations copy-small">
-    {!!project.copies.length && <span title="Working copies stored in this browser" data-status="pending"><Database aria-hidden="true" />Browser{unfinished ? ' · Unfinished work' : ''}</span>}
-    {folder && <span title="Folder access is checked when opened" data-status="pending"><FolderOpen aria-hidden="true" />{folder.name}</span>}
+    {!!project.copies.length && <span title="Working copy in this browser" data-status={unfinished ? 'pending' : 'good'}><Database aria-hidden="true" />Browser{unfinished ? ' · Unfinished work' : ''}</span>}
+    {folder && <span title="Saved folder" data-status="pending"><FolderOpen aria-hidden="true" />{folder.name}</span>}
     {cloud && <span data-status={!project.hosted ? 'bad' : cloudPending ? 'pending' : 'good'}><DesktopCloud aria-hidden="true" />Cloud{!project.hosted ? ' · Unavailable' : ''}</span>}
-    {figma > 0 && <span title="Linked files. Live connection status is checked when opened." data-status="pending"><FigmaIcon />Figma · {figma} {figma === 1 ? 'file' : 'files'}</span>}
-    {git && <span title="Repository status is checked when opened" data-status="pending"><GitBranch aria-hidden="true" />{git}</span>}
+    {figma > 0 && <span title="Linked Figma files" data-status="pending"><FigmaIcon />Figma · {figma} {figma === 1 ? 'file' : 'files'}</span>}
+    {git && <span title="Connected repository" data-status="pending"><GitBranch aria-hidden="true" />{git}</span>}
   </span>;
 }
 
@@ -76,11 +86,14 @@ export function ProjectsHome({ busy, initialAction, create, openRecord, openCopy
   const [expanded, setExpanded] = useState<string>();
   const [pendingDelete, setPendingDelete] = useState<{ project: string; name: string; copies: RecoveryRecord[]; cloud: boolean }>();
   const [working, setWorking] = useState(false);
-  const heading = useRef<HTMLHeadingElement>(null);
   const search = useRef<HTMLInputElement>(null);
-  useEffect(() => { heading.current?.focus(); }, []);
+  const lastRefresh = useRef(0);
   useEffect(() => {
-    const update = () => setRefresh(value => value + 1);
+    const update = (event: Event) => {
+      if (event.type === 'focus' && Date.now() - lastRefresh.current < 5000) return;
+      lastRefresh.current = Date.now();
+      setRefresh(value => value + 1);
+    };
     const channel = new BroadcastChannel('token-foundry-github');
     channel.addEventListener('message', update);
     window.addEventListener('focus', update);
@@ -88,6 +101,7 @@ export function ProjectsHome({ busy, initialAction, create, openRecord, openCopy
   }, []);
   useEffect(() => {
     let active = true;
+    lastRefresh.current = Date.now();
     void Promise.allSettled([listRecovery(), ...(Connector ? [workspaceRequest('?refresh=' + refresh)] : [])]).then(results => {
       let copies: RecoveryRecord[] = [], hosted: HostedProject[] = [], notice = '', issue = '';
       const local = results[0];
@@ -97,9 +111,9 @@ export function ProjectsHome({ busy, initialAction, create, openRecord, openCopy
       if (remote?.status === 'fulfilled' && isRecord(remote.value)) {
         const values = remote.value['workspaces'];
         if (isUnknownArray(values) && values.every(isHosted)) hosted = values;
-        else issue = 'Cloud projects could not be listed.';
-        if (remote.value['repositoryDiscovery'] === 'sign-in') notice = 'Sign in to include shared GitHub projects.';
-        if (remote.value['repositoryDiscovery'] === 'partial') notice = 'Some shared projects could not be checked.';
+        else issue = "Couldn't load cloud projects.";
+        if (remote.value['repositoryDiscovery'] === 'sign-in') notice = 'Sign in to see shared GitHub projects.';
+        if (remote.value['repositoryDiscovery'] === 'partial') notice = "Some GitHub projects aren't shown.";
       } else if (remote?.status === 'rejected') issue = errorMessage(remote.reason);
       if (active) { setEntries(projects(copies, hosted)); setProblem(issue); setDiscovery(notice); setLoading(false); }
       return undefined;
@@ -119,7 +133,7 @@ export function ProjectsHome({ busy, initialAction, create, openRecord, openCopy
   }
   function entryActions(entry: Project) {
     if (entry.copies.length > 1 || entry.hosted && entry.copies.length) return <CommandMenu label={`Actions for ${entry.name}`} icon={<MoreHorizontal aria-hidden="true" />} disabled={busy || working} sections={[[
-      ...(entry.copies.length > 1 ? [{ label: 'Reconcile browser copies', icon: <Database aria-hidden="true" />, run: () => open(entry) }] : []),
+      ...(entry.copies.length > 1 ? [{ label: 'Combine browser copies', icon: <Database aria-hidden="true" />, run: () => open(entry) }] : []),
       { label: entry.copies.length > 1 ? 'Remove all browser copies' : 'Remove browser copy', icon: <Database aria-hidden="true" />, run: () => setPendingDelete({ project: entry.id, name: entry.name, copies: entry.copies, cloud: false }) },
       ...(entry.hosted ? [{ label: 'Delete cloud copy', icon: <DesktopCloud aria-hidden="true" />, destructive: true, run: () => setPendingDelete({ project: entry.id, name: entry.name, copies: entry.copies, cloud: true }) }] : []),
     ]]} />;
@@ -127,18 +141,20 @@ export function ProjectsHome({ busy, initialAction, create, openRecord, openCopy
       label={`${entry.copies.length ? 'Remove browser copy of' : 'Delete cloud copy of'} ${entry.name}`} disabled={busy || working}
       onClick={() => setPendingDelete({ project: entry.id, name: entry.name, copies: entry.copies, cloud: !entry.copies.length })}><Trash2 aria-hidden="true" /></IconButton>;
   }
-  return <main data-component-assets className="projects-home" aria-label="Projects" aria-busy={loading}>
+  return <main data-component-assets className="projects-home" aria-label="Projects" aria-busy={loading || working}>
     <header className="projects-header">
-      <div><p className="copy-small tone-supporting">TokenFoundry</p><h1 ref={heading} tabIndex={-1}>Projects</h1></div>
+      <h1>Projects</h1>
       <div className="flex flex-wrap gap-space100">
         <Button ref={setOpenTrigger} variant="outlined" disabled={busy || working} onClick={() => setOpening(true)}><FileInput aria-hidden="true" />Open</Button>
         <Button disabled={busy || working} onClick={() => { setName(''); setExample(false); setCreating(true); }}><Plus aria-hidden="true" />Create</Button>
       </div>
     </header>
     {pairing && <p className="copy-body">Choose a project for {pairing.name} in Figma.</p>}
-    {loading && <Progress label="Loading projects" style={{ inlineSize: '100%' }} />}
-    {!!entries.length && <TextField ref={search} type="search" label="Find project" leading={<Search aria-hidden="true" />} value={query} onChange={event => { setQuery(event.target.value); setPage(0); setPendingDelete(undefined); }} />}
-    <List data-variant="segmented" data-control="expand" data-actions-layout="inline" aria-label="Projects">
+    {(loading || working) && <Progress label={working ? 'Opening project' : 'Loading projects'} style={{ inlineSize: '100%' }} />}
+    {!!entries.length && <SearchBar ref={search} label="Find project" leading={<Search aria-hidden="true" />} value={query}
+      onChange={event => { setQuery(event.target.value); setPage(0); setPendingDelete(undefined); }}
+      action={query ? <IconButton size="xsmall" label="Clear project search" onClick={() => { setQuery(''); setPage(0); setPendingDelete(undefined); }}><X aria-hidden="true" /></IconButton> : undefined} />}
+    {found.length > 0 && <List data-variant="segmented" data-control="expand" data-actions-layout="inline" aria-label="Projects">
       {found.slice(currentPage * 6, currentPage * 6 + 6).map(entry => <li key={entry.id} data-list-row="" data-list-expanded={expanded === entry.id}>
         {entry.copies.length > 1 ? <>
           <ListItemButton id={`project-${entry.id}`} aria-label={entry.name} data-list-label={entry.name} disabled={busy || working}
@@ -153,7 +169,7 @@ export function ProjectsHome({ busy, initialAction, create, openRecord, openCopy
                   disabled={busy || working} onClick={() => openCopy(copy)}
                   actions={<><IconButton size="xsmall" label={`Download browser copy from ${new Date(copy.updated).toLocaleString()}`} disabled={busy || working} onClick={() => download('foundry-recovery.json', recoveryExport(copy), 'application/json')}><Download aria-hidden="true" /></IconButton>
                     <IconButton size="xsmall" label={`Remove browser copy from ${new Date(copy.updated).toLocaleString()}`} disabled={busy || working} onClick={() => setPendingDelete({ project: entry.id, name: entry.name, copies: [copy], cloud: false })}><Trash2 aria-hidden="true" /></IconButton></>}
-                  supporting={<span className="project-copy-summary"><time dateTime={new Date(copy.updated).toISOString()}>{new Date(copy.updated).toLocaleString()}</time><span>{copy.editor ? 'Unfinished form' : copy.repositoryReview ? 'Repository review' : sameSourceValue(copy.files, copy.baseline) ? 'No source changes' : 'Source changes'}</span></span>}>
+                  supporting={<span className="project-copy-summary"><time dateTime={new Date(copy.updated).toISOString()}>{new Date(copy.updated).toLocaleString()}</time><span>{copy.editor ? 'Unfinished draft' : copy.repositoryReview ? 'Repository review' : sameCopyFiles(copy.files, copy.shared?.accepted.files ?? copy.baseline) ? 'No source changes' : 'Source changes'}</span></span>}>
                   {index === 0 ? 'Latest browser copy' : 'Browser copy'}
                 </ListItemButton>
               </li>)}
@@ -163,23 +179,17 @@ export function ProjectsHome({ busy, initialAction, create, openRecord, openCopy
           actions={entryActions(entry)}
           onClick={() => open(entry)}>{entry.name}</ListItemButton>}
       </li>)}
-    </List>
+    </List>}
     {!loading && !found.length && <p className="copy-body tone-supporting">{query ? 'No matching projects.' : 'Create a project or open existing sources.'}</p>}
-    {!loading && <footer className="workspace-list-footer copy-small"><span>{found.length ? `${currentPage * 6 + 1}–${Math.min((currentPage + 1) * 6, found.length)} of ${found.length} projects` : '0 projects'}</span>
+    {!loading && <footer className="workspace-list-footer copy-small"><span>{found.length ? `${currentPage * 6 + 1}–${Math.min((currentPage + 1) * 6, found.length)} of ${found.length} ${found.length === 1 ? 'project' : 'projects'}` : '0 projects'}</span>
       {found.length > 6 && <nav className="workspace-pagination" aria-label="Project pages"><IconButton size="xsmall" label="Previous projects" disabled={!currentPage} onClick={() => setPage(currentPage - 1)}><ChevronLeft aria-hidden="true" /></IconButton><span>Page {currentPage + 1} of {Math.ceil(found.length / 6)}</span><IconButton size="xsmall" label="Next projects" disabled={(currentPage + 1) * 6 >= found.length} onClick={() => setPage(currentPage + 1)}><ChevronRight aria-hidden="true" /></IconButton></nav>}
     </footer>}
     {discovery && <div className="flex items-center gap-space100"><p className="copy-small tone-supporting">{discovery}</p><ButtonLink variant="text" href="/git/sign-in" target="_blank" rel="noreferrer">Sign in</ButtonLink></div>}
     {!!problem && <Button variant="text" className="justify-self-start" onClick={() => { setLoading(true); setRefresh(value => value + 1); }}>Retry</Button>}
     <Snackbar open={!!problem} message={problem} onOpenChange={shown => { if (!shown) setProblem(''); }} />
     <ActionDialog open={!!pendingDelete} busy={working} title={pendingDelete?.cloud ? 'Delete cloud copy?' : (pendingDelete?.copies.length ?? 0) > 1 ? 'Remove all browser copies?' : 'Remove browser copy?'}
-      onOpenChange={shown => { if (!shown && !working) setPendingDelete(undefined); }}>
-      <p className="copy-body">{pendingDelete?.name}</p>
-      <p className="copy-body">{pendingDelete?.cloud
-        ? `The cloud project will be permanently deleted. ${pendingDelete.copies.length ? `${pendingDelete.copies.length} browser ${pendingDelete.copies.length === 1 ? 'copy' : 'copies'} will remain in this browser.` : 'No browser copy will remain.'}`
-        : `The selected browser ${pendingDelete?.copies.length === 1 ? 'copy and its' : 'copies and their'} unfinished work will be removed.`}</p>
-      {pendingDelete?.cloud && (entries.find(entry => entry.id === pendingDelete.project)?.hosted?.documents ?? 0) > 0 && <p className="copy-body">Linked Figma files will lose sync access.</p>}
-      {pendingDelete && !pendingDelete.cloud && <ul>{pendingDelete.copies.map(copy => <li key={copy.id}>{new Date(copy.updated).toLocaleString()}</li>)}</ul>}
-      <div className="flex justify-end gap-space100"><Button variant="text" data-initial-focus disabled={working} onClick={() => setPendingDelete(undefined)}>Cancel</Button>
+      onOpenChange={shown => { if (!shown && !working) setPendingDelete(undefined); }}
+      actions={<><Button variant="text" data-initial-focus disabled={working} onClick={() => setPendingDelete(undefined)}>Cancel</Button>
         <Button color="error" disabled={working} onClick={() => run(async () => {
           if (!pendingDelete) return;
           if (!pendingDelete.cloud) await replaceRecoveryCopies(pendingDelete.copies);
@@ -197,13 +207,24 @@ export function ProjectsHome({ busy, initialAction, create, openRecord, openCopy
             }));
           }
           setPendingDelete(undefined); setRefresh(value => value + 1); search.current?.focus();
-        })}>{pendingDelete?.cloud ? 'Delete' : 'Remove'}</Button></div>
+        })}>{pendingDelete?.cloud ? 'Delete' : 'Remove'}</Button></>}>
+      <div className="stack-sm">
+        <p className="copy-body copy-emphasis">{pendingDelete?.name}</p>
+        <p className="copy-body">{pendingDelete?.cloud
+          ? `The cloud project will be permanently deleted. ${pendingDelete.copies.length ? `${pendingDelete.copies.length} browser ${pendingDelete.copies.length === 1 ? 'copy' : 'copies'} will remain in this browser.` : 'No browser copy will remain.'}`
+          : `The selected browser ${pendingDelete?.copies.length === 1 ? 'copy and its' : 'copies and their'} unfinished work will be removed.`}</p>
+        {pendingDelete?.cloud && (entries.find(entry => entry.id === pendingDelete.project)?.hosted?.documents ?? 0) > 0 && <p className="copy-body">Linked Figma files will lose sync access.</p>}
+        {pendingDelete && !pendingDelete.cloud && <ul className="list-disc pad-inline-space200 copy-small">{pendingDelete.copies.map(copy => <li key={copy.id}>{new Date(copy.updated).toLocaleString()}</li>)}</ul>}
+      </div>
     </ActionDialog>
-    <ActionDialog open={creating} title="Create project" onOpenChange={setCreating}>
-      <form className="grid gap-space200" onSubmit={event => { event.preventDefault(); if (name.trim()) { create(name.trim(), example); setCreating(false); } }}>
+    <ActionDialog open={creating} title="Create project" onOpenChange={setCreating}
+      actions={<><Button variant="text" data-dialog-close="">Cancel</Button><Button type="submit" form="create-project-form" disabled={!name.trim()}>Create</Button></>}>
+      <form id="create-project-form" className="grid gap-space200" onSubmit={event => { event.preventDefault(); if (name.trim()) { create(name.trim(), example); setCreating(false); } }}>
         <TextField label="Project name" required maxLength={120} value={name} onChange={event => setName(event.target.value)} />
-        <label htmlFor="project-example" className="flex items-center gap-space100"><Checkbox id="project-example" checked={example} onChange={event => setExample(event.target.checked)} />Include example tokens</label>
-        <div className="flex justify-end gap-space100"><Button variant="text" data-dialog-close="">Cancel</Button><Button type="submit" disabled={!name.trim()}>Create</Button></div>
+        <div className="flex items-center gap-space100">
+          <Checkbox id="project-example" aria-labelledby="project-example-label" checked={example} onChange={event => setExample(event.target.checked)} />
+          <label id="project-example-label" htmlFor="project-example" className="copy-body">Include example tokens</label>
+        </div>
       </form>
     </ActionDialog>
     <ActionDialog open={opening} title="Open project" onOpenChange={setOpening}>

@@ -17,10 +17,11 @@ import { MappingSettings } from './components/mapping-settings.tsx';
 import { CompactTokenNavigation } from '../editor/reference-picker.tsx';
 import { sourceTokens } from './source-editing.ts';
 import { SourceTokensView } from './components/source-tokens-view.tsx';
+import type { SourceTokensHandle } from './components/source-tokens-view.tsx';
 import { sourceWorkspace } from './source-editing.ts';
 import { sourceChanges } from '../integrations/figma/source-changes.ts';
 import { isSourceForms } from './source-forms.ts';
-import type { SourceForm, SourceOpenRequest } from './source-forms.ts';
+import type { SourceForm } from './source-forms.ts';
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AppBar, IconButton, List, ListItemButton, NavigationBar, NavigationItem, Progress } from '@token-catalog/forge-react';
@@ -71,7 +72,7 @@ const uiClient = randomToken();
 const send = (message: Record<string, unknown>) => parent.postMessage({ pluginMessage: { ...message, client: uiClient } }, '*');
 const nextFrame = () => new Promise<void>(resolve => { requestAnimationFrame(() => resolve()); });
 const openPublicEditor = () => {
-  window.open('https://foundry.lindstruct.com', '_blank', 'noopener,noreferrer');
+  send({ type: 'open-public-editor' });
 };
 
   function pendingProposal(native: NativeSnapshot) {
@@ -84,8 +85,7 @@ const openPublicEditor = () => {
 function App() {
   const syncOrder = useRef(new SyncOrder());
   const [mappingOpen, setMappingOpen] = useState(false);
-  const [openSource, setOpenSource] = useState<SourceOpenRequest>();
-  const sourceOpenSerial = useRef(0);
+  const sourceTokensRef = useRef<SourceTokensHandle>(null);
   const [sourceBase, setSourceBase] = useState<FigmaBundle>();
   const [sourceForms, setSourceForms] = useState<SourceForm[]>([]);
   const pendingSourceForm = useRef<SourceForm | undefined>(undefined);
@@ -129,6 +129,7 @@ function App() {
   const [alertMessage, setAlertMessage] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusyState] = useState(false);
+  const [nativeBusy, setNativeBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [activeAction, setActiveAction] = useState<string>();
   const [progressDetail, setProgressDetail] = useState<{ message: string; value?: number }>();
@@ -181,6 +182,7 @@ function App() {
   function mutateNative(payload: Record<string, unknown> & { type: string }) {
     const serial = ++nativeSerial.current;
     nativeOperation.current = { serial, generation: syncOrder.current.current(), type: payload.type };
+    setNativeBusy(true);
     setBusy(true);
     send({ ...payload, serial });
   }
@@ -191,6 +193,7 @@ function App() {
     if (data['request'] !== undefined && data['request'] !== operation.type) return false;
     if (data['serial'] !== operation.serial) return false;
     nativeOperation.current = undefined;
+    setNativeBusy(false);
     queueMicrotask(releaseNativeWaiters);
     if (!syncOrder.current.active(operation.generation)) {
       if (!syncing.current) setBusy(false);
@@ -207,9 +210,11 @@ function App() {
     proposalIntent.current = undefined;
     retryConnection.current = undefined;
     resumeRequired.current = false;
+    pendingSourceForm.current = undefined;
     setSourceConnection(undefined);
     setPairing(undefined);
     syncing.current = false;
+    setNativeBusy(false);
     if (!nativeOperation.current) setBusy(false);
   }
 
@@ -227,13 +232,41 @@ function App() {
     return result;
   }
 
+  function maybeAutoSync(
+    activeConnection: ReturnType<typeof parseConnection> | undefined,
+    activeWorkspace: PluginWorkspace | undefined,
+    options?: { switched?: boolean },
+  ) {
+    const snap = nativeSnapshot.current;
+    if (
+      activeConnection &&
+      activeWorkspace?.role === 'library' &&
+      snap.changed > 0 &&
+      !snap.issue &&
+      !snap.recovery &&
+      !syncing.current &&
+      !nativeOperation.current &&
+      !proposalIntent.current &&
+      Date.now() >= retry.current.after &&
+      !document.hidden &&
+      !serverReview &&
+      !pullReview &&
+      !mappingReview &&
+      (options?.switched || !sourceConnection) &&
+      !sourceReviewNeeded
+    ) {
+      syncing.current = true;
+      requestProposal('send');
+    }
+  }
+
   function requestProposal(action: 'download' | 'send') {
     const serial = ++proposalSerial.current;
     proposalIntent.current = { serial, action, generation: syncOrder.current.current(), ...(connection ? { target: connection } : {}) };
     try {
       const native = nativeSnapshot.current;
       send({ type: 'proposal', serial, ...(workspace ? { id: workspace.id } : {}), ...(native.sourceBase ? { sourceProposal: pendingProposal(native), revision: native.bundle?.revision, nativeValues: [...native.local].map(([path, localValue]) => ({ path, value: localValue })) } : {}) });
-    } catch (error) { proposalIntent.current = undefined; setBusy(false); setAlertMessage(error instanceof Error ? error.message : String(error)); }
+    } catch (error) { proposalIntent.current = undefined; syncing.current = false; setBusy(false); setAlertMessage(error instanceof Error ? error.message : String(error)); }
   }
 
   function connectionFailure(error: unknown) {
@@ -275,9 +308,20 @@ function App() {
     return attempt;
   }
 
+  function cancelReview() {
+    if (sourceConnection || connectionAttempt.current) {
+      void cancelSourceConnection();
+      return;
+    }
+    pendingSourceForm.current = undefined;
+    setPullReview(undefined);
+    setConflicts([]);
+    mutateNative({ type: 'cancel-pull' });
+  }
+
   async function cancelSourceConnection() {
     const target = sourceConnection?.target ?? connectionAttempt.current?.target;
-    savingSwitch.current = undefined; completingSwitch.current = undefined; setSwitchConflicts([]); setSwitchDrafts([]);
+    savingSwitch.current = undefined; completingSwitch.current = undefined; pendingSourceForm.current = undefined; setSwitchConflicts([]); setSwitchDrafts([]);
     syncOrder.current.begin(); releaseNativeWaiters(); retryConnection.current = undefined;
     setBusy(true);
     try {
@@ -292,7 +336,7 @@ function App() {
       setMessage('Connection cancelled. Current source and Figma values kept.');
     } catch (error) {
       setSourceConnection(current => current ? { ...current, generation: syncOrder.current.current() } : current);
-      setMessage('Could not revoke the proposed device access. Try Cancel again. ' + (error instanceof Error ? error.message : ''));
+      setMessage('Could not cancel pairing access. Try Cancel again. ' + (error instanceof Error ? error.message : ''));
       setBusy(false);
     }
   }
@@ -502,15 +546,23 @@ function App() {
     const native = nativeSnapshot.current;
     if (!native.bundle) return;
     if (review.validationErrors?.length) { setAlertMessage(review.validationErrors.join('\n')); return; }
+    const generation = syncOrder.current.current();
     pendingSourceForm.current = form; setBusy(true);
     void figmaBundle(review.next, native.bundle.nativeOptions).then(next => {
-      mutateNative({ type: 'edit-source', bundle: next, revision: native.bundle?.revision, ...(native.sourceBase ? { sourceRevision: native.sourceBase.revision } : {}),
-        nativeValues: [...native.local].map(([path, value]) => ({ path, value })) });
+      syncOrder.current.assert(generation);
+      const current = nativeSnapshot.current;
+      mutateNative({ type: 'edit-source', bundle: next, revision: current.bundle?.revision, ...(current.sourceBase ? { sourceRevision: current.sourceBase.revision } : {}),
+        nativeValues: [...current.local].map(([path, value]) => ({ path, value })) });
       return undefined;
-    }).catch((error: unknown) => { setBusy(false); setAlertMessage(error instanceof Error ? error.message : String(error)); });
+    }).catch((error: unknown) => {
+      pendingSourceForm.current = undefined;
+      if (!syncing.current && !nativeOperation.current) setBusy(false);
+      if (error instanceof ObsoleteSync) return;
+      setAlertMessage(error instanceof Error ? error.message : String(error));
+    });
   }
   function editSourceChange(change: SourceChange | FileChange) {
-    setOpenSource({ id: ++sourceOpenSerial.current, ...('parts' in change && change.target ? { target: change.target } : { file: 'file' in change ? change.file : change.path }) });
+    sourceTokensRef.current?.open('parts' in change && change.target ? { target: change.target } : { file: 'file' in change ? change.file : change.path });
     setView('tokens');
   }
   function revertAuthored(change: SourceChange | FileChange) {
@@ -666,8 +718,10 @@ function App() {
         if (!syncing.current && !nativeOperation.current) setBusy(false);
         return;
       }
-      setBundle(isBundle(data['bundle']) ? data['bundle'] : undefined);
-      setSourceBase(isBundle(data['sourceBase']) ? data['sourceBase'] : undefined);
+      const nextBundle = isBundle(data['bundle']) ? data['bundle'] : undefined;
+      const nextSourceBase = isBundle(data['sourceBase']) ? data['sourceBase'] : undefined;
+      setBundle(previous => previous && nextBundle && previous.revision === nextBundle.revision && sameSourceValue(previous.nativeOptions, nextBundle.nativeOptions) && sameSourceValue(previous.files, nextBundle.files) ? previous : nextBundle);
+      setSourceBase(previous => previous && nextSourceBase && previous.revision === nextSourceBase.revision && sameSourceValue(previous.files, nextSourceBase.files) ? previous : nextSourceBase);
       setChanged(Number(data['changed']));
       setRecovery(data['recovery'] === true);
       const units = isUnknownArray(data['unitConflicts']) ? data['unitConflicts'].filter(isNativeUnitConflict) : [];
@@ -676,17 +730,17 @@ function App() {
       else if (data['recovery'] === true) {
         setView('changes');
         setMessage('Finish the interrupted snapshot update.');
-      } else if (isBundle(data['bundle'])) {
+      } else if (nextBundle) {
         const count = Number(data['changed']);
         setMessage(count ? `${count} local ${count === 1 ? 'change' : 'changes'} waiting to sync.` : 'Figma values up to date.');
       } else {
-        setMessage('Connect a workspace or open a snapshot to begin.');
+        setMessage('Connect a project or open a snapshot to begin.');
       }
       if (units.length) setView('changes');
       if (isUnknownArray(data['local'])) {
-        setLocal(new Map(data['local'].filter(isRecord).filter(row => typeof row['path'] === 'string').map(row => [typeof row['path'] === 'string' ? row['path'] : '', row['value']])));
+        const nextLocal = new Map<string, unknown>(data['local'].filter(isRecord).filter(row => typeof row['path'] === 'string').map(row => [typeof row['path'] === 'string' ? row['path'] : '', row['value']]));
+        setLocal(previous => previous.size === nextLocal.size && [...nextLocal].every(([key, value]) => previous.has(key) && sameSourceValue(previous.get(key), value)) ? previous : nextLocal);
       }
-      if (nativeOperation.current?.type === 'resolve-native-unit' && data['serial'] === nativeOperation.current.serial) settleNative(data);
       if (!syncing.current && !nativeOperation.current && !proposalIntent.current) setBusy(false);
       if (
         connection &&
@@ -704,42 +758,44 @@ function App() {
           return;
         }
       }
-      if (
-        connection &&
-        workspace?.role === 'library' &&
-        Number(data['changed']) > 0 &&
-        !data['issue'] &&
-        !data['recovery'] &&
-        !syncing.current &&
-        !nativeOperation.current &&
-        Date.now() >= retry.current.after &&
-        !document.hidden &&
-        !serverReview &&
-        !pullReview && !mappingReview &&
-        !recovery &&
-        !sourceConnection &&
-        !sourceReviewNeeded
-      ) {
-        syncing.current = true;
-        setBusy(true);
-        requestProposal('send');
-      }
+      maybeAutoSync(connection, workspace);
+    } else if (data['type'] === 'native-unit-resolved') {
+      if (!settleNative(data)) return;
+      setBusy(false);
     } else if (data['type'] === 'mapping-review' && isMappingReview(data['review'])) {
       if (!settleNative(data)) return;
+      sourceTokensRef.current?.closeReview();
       setMappingReview(data['review']); setView('changes'); setBusy(false); syncing.current = false;
     } else if (data['type'] === 'source-edited' || data['type'] === 'pulled' && data['request'] === 'edit-source') {
       if (!settleNative(data)) return;
       const appliedForm = pendingSourceForm.current; pendingSourceForm.current = undefined;
-      if (appliedForm) { const remaining = sourceForms.filter(form => !sameSourceValue(form, appliedForm)); setSourceForms(remaining); send({ type: 'save-source-forms', sourceForms: remaining }); }
+      if (appliedForm) { const remaining = sourceForms.filter(form => form !== appliedForm && !sameSourceValue(form, appliedForm)); setSourceForms(remaining); send({ type: 'save-source-forms', sourceForms: remaining }); }
+      sourceTokensRef.current?.clearReview();
+      const completed = completingSwitch.current;
+      if (completed && data['revision'] === completed.revision) {
+        completingSwitch.current = undefined; setSourceConnection(undefined);
+        const remaining = sourceForms.filter(form => !completed.originals.some(original => sameSourceValue(original, form)));
+        const nextForms = [...completed.carried, ...remaining]; setSourceForms(nextForms); send({ type: 'save-source-forms', sourceForms: nextForms });
+        if (completed.previous && (!connectionAttempt.current || completed.previous.url !== connectionAttempt.current.target.url || completed.previous.secret !== connectionAttempt.current.target.secret)) {
+          void remoteRequest(completed.previous, 'POST', { action: 'disconnect' }).catch((error: unknown) => {
+            if (!(error instanceof ConnectionError) || ![401, 403, 410].includes(error.status)) setAlertMessage('Previous device access could not be revoked. Revoke it in Foundry.');
+          });
+        }
+        if (completed.offline) {
+          send({ type: 'forget-connection' }); setConnection(undefined); setWorkspace(undefined); setSavedConnection(''); setConnectionText(''); setMappingReview(undefined); setPullDrafts([]); setConflicts([]); setPullReview(undefined); setSourceReviewNeeded(false); setBusy(false); syncing.current = false; return;
+        }
+      }
       setMappingReview(undefined);
-      setBusy(false); setMessage('Source edits retained in this Figma file.'); send({ type: 'inspect' });
+      setBusy(false); syncing.current = false; setMessage('Source edits saved in this Figma file.');
+      maybeAutoSync(connection, workspace, { switched: Boolean(completed) });
     } else if (data['type'] === 'preview-restored') {
       if (!settleNative(data)) return; setBusy(false); setNotice('Figma preview restored.');
     } else if (data['type'] === 'pulled') {
       if (!settleNative(data)) return;
+      sourceTokensRef.current?.clearReview();
       const completed = completingSwitch.current;
       if (completed && data['revision'] === completed.revision) {
-        completingSwitch.current = undefined; setSourceConnection(undefined); setOpenSource(undefined);
+        completingSwitch.current = undefined; setSourceConnection(undefined);
         const remaining = sourceForms.filter(form => !completed.originals.some(original => sameSourceValue(original, form)));
         const nextForms = [...completed.carried, ...remaining]; setSourceForms(nextForms); send({ type: 'save-source-forms', sourceForms: nextForms });
         if (completed.previous && (!connectionAttempt.current || completed.previous.url !== connectionAttempt.current.target.url || completed.previous.secret !== connectionAttempt.current.target.secret)) {
@@ -756,14 +812,19 @@ function App() {
       const activeWorkspace = committed?.workspace ?? workspace;
       setMappingReview(undefined);
       setPullDrafts([]);
-      setMessage(workspace ? 'Saved to cloud.' : 'Source snapshot applied.');
-      setNotice(workspace ? 'Workspace synced.' : 'Snapshot applied.');
+      setMessage(activeWorkspace ? 'Saved to cloud.' : 'Source snapshot applied.');
+      setNotice(activeWorkspace ? 'Project synced.' : 'Snapshot applied.');
       setConflicts([]);
       setPullReview(undefined);
       setBusy(false);
       syncing.current = false;
       setSourceReviewNeeded(false);
-      if (nativeSnapshot.current.sourceBase) { syncing.current = false; setBusy(false); return; }
+      if (nativeSnapshot.current.sourceBase) {
+        syncing.current = false;
+        setBusy(false);
+        maybeAutoSync(activeConnection, activeWorkspace, { switched: Boolean(completed) });
+        return;
+      }
       if (activeConnection && typeof data['revision'] === 'string') {
         const target = activeConnection;
         const generation = syncOrder.current.current();
@@ -789,6 +850,7 @@ function App() {
       }
     } else if (data['type'] === 'pull-cancelled') {
       if (!settleNative(data)) return;
+      pendingSourceForm.current = undefined;
       setConflicts([]);
       setPullReview(undefined);
       setMappingReview(undefined);
@@ -796,17 +858,19 @@ function App() {
       setBusy(false);
       syncing.current = false;
     } else if (data['type'] === 'error' && typeof data['message'] === 'string') {
+      if (data['request'] === 'open-foundry') setPairing(undefined);
       if (data['request'] === 'proposal') {
         const intent = proposalIntent.current;
         if (!intent || data['serial'] !== intent.serial || !syncOrder.current.active(intent.generation)) return;
         proposalIntent.current = undefined;
       } else if (!settleNative(data)) return;
+      pendingSourceForm.current = undefined;
       setNativeIssue(data['message']);
       setMessage(data['message']);
+      setAlertMessage(data['message']);
       setRefreshing(false);
       setBusy(false);
       syncing.current = false;
-      send({ type: 'inspect' });
     } else if (data['type'] === 'progress' && typeof data['message'] === 'string') {
       if (data['serial'] === undefined || data['serial'] === nativeOperation.current?.serial) {
         setMessage(data['message']);
@@ -830,6 +894,7 @@ function App() {
       if (!syncing.current) setBusy(false);
     } else if (data['type'] === 'conflicts' && isUnknownArray(data['conflicts']) && typeof data['id'] === 'string' && isBundle(data['incoming'])) {
       if (!settleNative(data)) return;
+      syncing.current = false;
       setConflicts(data['conflicts'].filter(isConflict));
       const effective = isUnknownArray(data['local'])
         ? new Map(data['local'].filter(isRecord).flatMap(row => typeof row['path'] === 'string' && isLocalValue(row['value']) ? [[row['path'], row['value']] as const] : []))
@@ -850,6 +915,7 @@ function App() {
       if (!isTokenProposal(proposal)) {
         setMessage('The Figma change message was invalid.');
         setBusy(false);
+        syncing.current = false;
         return;
       }
       if (!proposal.changes.length) {
@@ -860,7 +926,7 @@ function App() {
       }
       if (intent.action === 'send') {
         const target = intent.target;
-        if (!target) return;
+        if (!target) { setBusy(false); syncing.current = false; return; }
         if (resumeRequired.current) {
           void pullRemote(target.url + '#' + target.secret, true);
           return;
@@ -969,7 +1035,6 @@ function App() {
     } else if (connection && workspace && !busy && !recovery && !pullReview && !unitConflicts.length && !nativeSnapshot.current.issue && !sourceConnection && !sourceReviewNeeded) {
       if (changed && workspace.role === 'library' && !serverReview) {
         syncing.current = true;
-        setBusy(true);
         requestProposal('send');
       } else {
         syncing.current = true;
@@ -981,14 +1046,14 @@ function App() {
             if (!isRecord(result) || result['unchanged'] !== true) await acceptRemote(result, target, generation);
             else {
               const identity = workspaceIdentity(result['workspace'], documentIdentity.current);
-              if (identity && identity.id !== workspace.id) throw new Error('The workspace response belongs to another draft.');
+              if (identity && identity.id !== workspace.id) throw new Error('The project response belongs to another draft.');
               if (identity) setWorkspace(previous => sameSourceValue(previous, identity) ? previous : identity);
               connectionSucceeded();
-              send({ type: 'inspect' });
             }
             return undefined;
           })
           .catch((error: unknown) => {
+            if (error instanceof StaleWorkspace || error instanceof ObsoleteSync) return;
             if (syncOrder.current.active(generation)) connectionFailure(error);
           })
           .finally(() => {
@@ -1056,25 +1121,35 @@ function App() {
   const hasAttention = Boolean(unitConflicts.length || recovery || nativeIssue || sourceReviewNeeded || serverReview || conflicts.length || mappingReview);
   const nativeAttention = unitConflicts.length ? 'Unit review' : recovery ? 'Recovery needed' : nativeIssue ? 'Needs attention' : '';
 
-  const tokenCount = useMemo(() => bundle ? sourceTokens(openWorkspace(bundle.name, bundle.files)).length : 0, [bundle]);
+  const tokenCount = useMemo(() => sourceWork ? sourceTokens(sourceWork).length : 0, [sourceWork]);
   const subtitle = workspace
-    ? `${workspace.role === 'library' ? 'Library' : 'Concept'}${bundle ? ` · ${tokenCount} source tokens` : ''}`
+    ? `${workspace.role === 'library' ? 'Library' : 'Concept'}${bundle ? ` · ${tokenCount} source ${tokenCount === 1 ? 'token' : 'tokens'}` : ''}`
     : bundle
-      ? `Local snapshot · ${tokenCount} source tokens`
+      ? `Local snapshot · ${tokenCount} source ${tokenCount === 1 ? 'token' : 'tokens'}`
       : fileContext.name || 'No file selected';
 
   const changesBadgeVariant = hasAttention ? 'small' as const : changed > 0 || sourceForms.length > 0 ? 'labeled' as const : undefined;
   const changesBadgeText = changed > 0 ? changed : sourceForms.length > 0 ? sourceForms.length : undefined;
 
   function configureMapping(options: FigmaBundle['nativeOptions']) {
-
-          const native = nativeSnapshot.current; if (!native.bundle) return;
-          setBusy(true);
-          void figmaBundle(sourceWorkspace(native.bundle, reviewNative.values), options).then(next => {
-            mutateNative({ type: 'edit-source', bundle: next, revision: native.bundle?.revision, ...(native.sourceBase ? { sourceRevision: native.sourceBase.revision } : {}), nativeValues: [...native.local].map(([path, localValue]) => ({ path, value: localValue })) });
-            return undefined;
-          }).catch((error: unknown) => { setBusy(false); setAlertMessage(error instanceof Error ? error.message : String(error)); });
-
+    const native = nativeSnapshot.current;
+    const nativeBundle = native.bundle;
+    if (!nativeBundle) return;
+    const generation = syncOrder.current.current();
+    setBusy(true);
+    void Promise.resolve()
+      .then(() => figmaBundle(sourceWorkspace(nativeBundle, reviewNative.values), options))
+      .then(next => {
+        syncOrder.current.assert(generation);
+        const current = nativeSnapshot.current;
+        mutateNative({ type: 'edit-source', bundle: next, revision: current.bundle?.revision, ...(current.sourceBase ? { sourceRevision: current.sourceBase.revision } : {}), nativeValues: [...current.local].map(([path, localValue]) => ({ path, value: localValue })) });
+        return undefined;
+      })
+      .catch((error: unknown) => {
+        if (!syncing.current && !nativeOperation.current) setBusy(false);
+        if (error instanceof ObsoleteSync) return;
+        setAlertMessage(error instanceof Error ? error.message : String(error));
+      });
   }
 
   return <div className="plugin-shell" data-component-assets="">
@@ -1088,7 +1163,7 @@ function App() {
         <SyncStatus hasFigma={!!fileContext.id || !!bundle} hasSnapshot={!!bundle} connected={!!workspace && !!connection}
           offline={offline} busy={busy} changed={changed} forms={sourceForms.length}
           projectionAttention={unmappedNative.length ? 'Unmapped modes: ' + unmappedNative.flatMap(item => item.modes.map(mode => item.collection + '.' + mode)).join(', ') : ''} nativeAttention={nativeAttention} sourceAttention={!!(sourceReviewNeeded || sourceConnection || serverReview || conflicts.length || mappingReview)} />
-        <IconButton size="small" label="Refresh Figma" title="Refresh Figma" loading={refreshing} disabled={busy} onClick={() => { setRefreshing(true); send({ type: 'inspect' }); }}>
+        <IconButton size="small" label={view === 'changes' && mappingReview ? 'Refresh mapping review' : 'Refresh Figma'} title={view === 'changes' && mappingReview ? 'Refresh mapping review' : 'Refresh Figma'} loading={refreshing} disabled={busy} onClick={() => { if (view === 'changes' && mappingReview) { mutateNative({ type: 'refresh-mappings' }); } else { setRefreshing(true); send({ type: 'inspect' }); } }}>
           <RefreshCw aria-hidden="true" />
         </IconButton>
       </>}
@@ -1104,14 +1179,14 @@ function App() {
     <main className="plugin-main" data-view={view} data-has-source={!!bundle}>
       <output className="sr-only" aria-live="polite">{message}</output>
 
-      {view === 'tokens' && bundle && <SourceTokensView bundle={bundle} local={reviewNative.values} forms={sourceForms} openRequest={openSource} ready={sourceFormsReady} busy={busy || recovery} readOnly={workspace?.role === 'concept' || savedConcept}
+      {bundle && <SourceTokensView ref={sourceTokensRef} hidden={view !== 'tokens'} bundle={bundle} local={reviewNative.values} forms={sourceForms} ready={sourceFormsReady} busy={busy || recovery} readOnly={workspace?.role === 'concept' || savedConcept}
         saveForms={next => { setSourceForms(next); send({ type: 'save-source-forms', sourceForms: next }); }}
         apply={applySource} />}
       {view === 'tokens' && !bundle && <TokensView busy={busy} activeAction={activeAction} canOpenSnapshot={canOpenSnapshot}
         onGoToConnect={() => setView('workspace')} onLoadExample={loadExampleSnapshot} onOpenSnapshot={() => upload.current?.click()} />}
 
-      {view === 'changes' && mappingReview && <MappingReviewView key={mappingReview.id} review={mappingReview} busy={busy} apply={mappingChoices => mutateNative({ type: 'apply-mappings', id: mappingReview.id, mappingChoices })} cancel={() => { void cancelSourceConnection(); }} refresh={() => mutateNative({ type: 'refresh-mappings' })} />}
-      {view === 'changes' && !!switchConflicts.length && sourceConnection && <ConflictReview key={sourceConnection.name} conflicts={sourceConflicts(switchConflicts)} rows={sourceConnection.incoming.variables} busy={busy} drafts={switchDrafts} onDraftsChange={setSwitchDrafts} cancel={() => { setSwitchConflicts([]); setSwitchDrafts([]); }} apply={choices => { void switchSource('carry', choices); }} />}
+      {view === 'changes' && mappingReview && <MappingReviewView key={mappingReview.id} review={mappingReview} busy={busy} local={local} apply={mappingChoices => mutateNative({ type: 'apply-mappings', id: mappingReview.id, mappingChoices })} cancel={cancelReview} />}
+      {view === 'changes' && !!switchConflicts.length && sourceConnection && <ConflictReview key={sourceConnection.name} conflicts={sourceConflicts(switchConflicts)} rows={sourceConnection.incoming.variables} localLabel={bundle?.name ?? 'Current'} remoteLabel={sourceConnection.name} busy={busy} drafts={switchDrafts} onDraftsChange={setSwitchDrafts} cancel={() => { setSwitchConflicts([]); setSwitchDrafts([]); }} apply={choices => { void switchSource('carry', choices); }} />}
       {view === 'changes' && !mappingReview && !switchConflicts.length && (
         <ChangesView
           bundle={bundle}
@@ -1147,7 +1222,7 @@ function App() {
           switchDirty={!!sourceConnection && !!bundle && (!!authored.issue || sourceSwitchPending(bundle, sourceBase, reviewNative.values) || sourceForms.length > 0)}
           canSaveSwitch={!!connection && workspace?.role === 'library' && !sourceForms.length && !nativeIssue}
           onDownloadSource={downloadCurrentSource}
-          onReviewForms={() => { const form = sourceForms[0]; if (form) { setOpenSource({ id: ++sourceOpenSerial.current, form }); setView('tokens'); } }}
+          onReviewForms={() => { const form = sourceForms[0]; if (form) { sourceTokensRef.current?.open({ form }); setView('tokens'); } }}
           onCancelSourceConnection={() => { void cancelSourceConnection(); }}
           onReviewSourceUpdates={() => {
             if (!connection) return;
@@ -1188,13 +1263,13 @@ function App() {
             void reviewWrites.current
               .then(() => request(target, 'POST', { proposal: serverReview.proposal, choices, revision: serverReview.current.revision }, generation))
               .then(async result => {
-                if (isRecord(result) && result['accepted'] === false) throw new Error('The workspace changed. Refresh its current values before applying choices.');
+                if (isRecord(result) && result['accepted'] === false) throw new Error('The project changed. Refresh its current values before applying choices.');
                 await acceptRemote(result, target, generation);
                 return undefined;
               })
               .catch((error: unknown) => {
                 if (!syncOrder.current.active(generation) || error instanceof ObsoleteSync) return;
-                          setMessage(error instanceof Error ? error.message : String(error));
+                setMessage(error instanceof Error ? error.message : String(error));
                 setBusy(false);
                 syncing.current = false;
               });
@@ -1227,71 +1302,75 @@ function App() {
               setMessage(cause instanceof Error ? cause.message : String(cause));
             }
           }}
-          onCancelPullReview={() => { void cancelSourceConnection(); }}
+          onCancelPullReview={cancelReview}
           onOpenToken={path => {
             const row = bundle?.variables.find(candidate => candidate.path === path);
             if (!row) return;
             setView('tokens');
-            setOpenSource({ id: ++sourceOpenSerial.current, native: path });
+            sourceTokensRef.current?.open({ native: path });
           }}
           onRevertToken={revertTokenByPath}
         />
       )}
 
-      {view === 'workspace' && bundle && !mappingOpen && <List data-variant="segmented"><li><ListItemButton leading={<FigmaIcon />} trailing={<ChevronRight />} supporting={unmappedNative.length ? unmappedNative.flatMap(item => item.modes.map(mode => item.collection + '.' + mode)).join(', ') + ' · Not mapped' : 'Collections, modes and preview units'} onClick={() => setMappingOpen(true)}>Figma variables</ListItemButton></li></List>}
-      {view === 'workspace' && mappingOpen && bundle && <MappingSettings key={JSON.stringify(bundle.nativeOptions)} close={() => setMappingOpen(false)} initial={bundle.nativeOptions} work={sourceWorkspace(bundle, reviewNative.values)} collections={nativeCollections} busy={busy || recovery} review={options => { setMappingOpen(false); configureMapping(options); }} />}
+      {mappingOpen && bundle && sourceWork && <MappingSettings key={JSON.stringify(bundle.nativeOptions)} hidden={view !== 'workspace'} close={() => setMappingOpen(false)} initial={bundle.nativeOptions} work={sourceWork} collections={nativeCollections} busy={busy || recovery} review={options => { setMappingOpen(false); configureMapping(options); }} />}
       {view === 'workspace' && !mappingOpen && (
-        <ConnectionView
-          fileContext={fileContext}
-          workspace={workspace}
-          connected={!!connection}
-          savedConnection={savedConnection}
-          connectionText={connectionText}
-          pairing={!!pairing}
-          foundryOrigin={foundryOrigin}
-          onFoundryOriginChange={setFoundryOrigin}
-          busy={busy}
-          activeAction={activeAction}
-          nativeBusy={!!nativeOperation.current || !!sourceConnection}
-          recovery={recovery}
-          unitConflictCount={unitConflicts.length}
-          savedConcept={savedConcept}
-          hasBundle={!!bundle}
-          library={library}
-          libraryCompatible={libraryCompatible}
-          nativeIssue={nativeIssue || authored.issue || ''}
-          onStartPairing={() => {
-            invalidateSync();
-            const pair = { id: randomToken(), secret: randomToken(), started: Date.now() };
-            setPairing(pair);
-            const cleanOrigin = cleanFoundryOrigin();
-            send({
-              type: 'open-foundry',
-              connection: `${cleanOrigin}/#pair=${pair.id}&secret=${pair.secret}&document=${encodeURIComponent(fileContext.id)}&name=${encodeURIComponent(fileContext.name)}&role=${workspace?.role ?? (savedConcept ? 'concept' : 'library')}`,
-            });
-          }}
-          onCancelPairing={invalidateSync}
-          onConnectionCodeChange={nextCode => {
-            invalidateSync();
-            setConnectionText(nextCode);
-          }}
-          onPullRemote={() => { void pullRemote(); }}
-          onForgetConnection={() => {
-            invalidateSync();
-            setBusy(true);
-            send({ type: 'forget-connection' });
-          }}
-          onOpenSnapshot={() => upload.current?.click()}
-          onLoadExample={loadExampleSnapshot}
-          onOpenPublicEditor={openPublicEditor}
-          onOpenWorkspace={openFoundryWorkspace}
-          onBuildLibrary={() => {
-            setNotice('');
-            setBusy(true, 'build-library');
-            setMessage(`Syncing ${library} foundations…`);
-            mutateNative({ type: 'build-library' });
-          }}
-        />
+        <div className="plugin-section">
+          <ConnectionView
+            fileContext={fileContext}
+            workspace={workspace}
+            connected={!!connection}
+            savedConnection={savedConnection}
+            connectionText={connectionText}
+            pairing={!!pairing}
+            foundryOrigin={foundryOrigin}
+            onFoundryOriginChange={setFoundryOrigin}
+            busy={busy}
+            activeAction={activeAction}
+            nativeBusy={nativeBusy || !!sourceConnection}
+            sourceConnectionPending={!!sourceConnection}
+            recovery={recovery}
+            unitConflictCount={unitConflicts.length}
+            savedConcept={savedConcept}
+            hasBundle={!!bundle}
+            library={library}
+            libraryCompatible={libraryCompatible}
+            nativeIssue={nativeIssue || authored.issue || ''}
+            onStartPairing={() => {
+              invalidateSync();
+              const pair = { id: randomToken(), secret: randomToken(), started: Date.now() };
+              setPairing(pair);
+              const cleanOrigin = cleanFoundryOrigin();
+              send({
+                type: 'open-foundry',
+                connection: `${cleanOrigin}/#pair=${pair.id}&secret=${pair.secret}&document=${encodeURIComponent(fileContext.id)}&name=${encodeURIComponent(fileContext.name)}&role=${workspace?.role ?? (savedConcept ? 'concept' : 'library')}`,
+              });
+            }}
+            onCancelPairing={invalidateSync}
+            onConnectionCodeChange={nextCode => {
+              invalidateSync();
+              setConnectionText(nextCode);
+            }}
+            onPullRemote={() => { void pullRemote(); }}
+            onForgetConnection={() => {
+              invalidateSync();
+              setBusy(true);
+              send({ type: 'forget-connection' });
+            }}
+            onOpenSnapshot={() => upload.current?.click()}
+            onLoadExample={loadExampleSnapshot}
+            onOpenPublicEditor={openPublicEditor}
+            onOpenWorkspace={openFoundryWorkspace}
+            onGoToChanges={() => setView('changes')}
+            onBuildLibrary={() => {
+              setNotice('');
+              setBusy(true, 'build-library');
+              setMessage(`Syncing ${library} foundations…`);
+              mutateNative({ type: 'build-library' });
+            }}
+          />
+          {bundle && <List data-variant="segmented" aria-label="Variable settings"><li><ListItemButton leading={<FigmaIcon />} trailing={<ChevronRight />} supporting={unmappedNative.length ? unmappedNative.flatMap(item => item.modes.map(mode => item.collection + '.' + mode)).join(', ') + ' · Not mapped' : 'Collections, modes, and preview units'} onClick={() => setMappingOpen(true)}>Figma variables</ListItemButton></li></List>}
+        </div>
       )}
 
       <input
@@ -1342,7 +1421,7 @@ function App() {
         label="Tokens"
         icon={<Tokens />}
         aria-current={view === 'tokens' ? 'page' : undefined}
-        onClick={() => { setOpenSource(undefined); setView('tokens'); }}
+        onClick={() => { if (view === 'tokens') sourceTokensRef.current?.resetBrowser(); setView('tokens'); }}
       />
       <NavigationItem
         label="Changes"

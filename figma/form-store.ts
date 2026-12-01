@@ -29,21 +29,21 @@ export class FormStore<T> {
       return this.restore(figma, attempt + 1);
     }
     const generations: Generation<T>[] = values.map(({ key, value }) => {
-      if (!isGeneration(this.validate, value) || key !== prefix + value.id) throw new Error('A saved token edit generation could not be read. Current Figma values are retained.');
+      if (!isGeneration(this.validate, value) || key !== prefix + value.id) throw new Error('A saved draft version could not be read. Current Figma values stay unchanged.');
       return value;
     });
     const identities = await Promise.all(generations.map(value => matchesDeviceFile(figma, value)));
-    if (identities.some(match => match !== true)) { isolateDeviceFile(figma); this.#ready = false; throw new Error('Saved token forms belong to another file or its identity was removed. Current Figma values are retained.'); }
+    if (identities.some(match => match !== true)) { isolateDeviceFile(figma); this.#ready = false; throw new Error('Saved token drafts belong to another file or its identity was removed. Current Figma values stay unchanged.'); }
     const parents = new Set(generations.flatMap(generation => generation.parents));
     const heads = generations.filter(generation => !parents.has(generation.id)).toSorted((a, b) => b.updated - a.updated || a.id.localeCompare(b.id));
-    if (generations.length && !heads.length) throw new Error('Saved token edits have an invalid history. Current Figma values are retained.');
+    if (generations.length && !heads.length) throw new Error('Saved token drafts have an invalid history. Current Figma values stay unchanged.');
     this.#lookup = scope.lookup; this.#heads = heads.map(head => head.id); this.#ready = true;
     this.#obsolete = generations.filter(generation => parents.has(generation.id)).map(generation => generation.id);
     return this.merge(heads.flatMap(head => head.forms));
   }
   async save(figma: ConnectionStorage, forms: T[]) {
-    const scope = await deviceFileScope(figma, true); if (!scope) throw new Error('This file cannot retain token forms.');
-    if (!this.#ready || this.#lookup !== scope.lookup) throw new Error('Reopen the plugin to load saved token edits before saving this form.');
+    const scope = await deviceFileScope(figma, true); if (!scope) throw new Error('This file cannot save token drafts.');
+    if (!this.#ready || this.#lookup !== scope.lookup) throw new Error('Reopen the plugin to load saved token drafts before saving.');
     const base = scope.lookup + ':' + this.name;
     const generation: Generation<T> = { version: 2, id: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2),
       parents: this.#heads, updated: Date.now(), forms, ...(scope.fileKey ? { fileKey: scope.fileKey } : {}), ...(scope.collection ? { collection: scope.collection } : {}) };

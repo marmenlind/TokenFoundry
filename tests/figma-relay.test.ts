@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import relay from '../worker/figma-relay.ts';
 import { figmaCapability } from '../worker/figma-capability.ts';
 import { figmaRelayOrigin, parseConnection, parseInviteCode } from '../integrations/figma/transport.ts';
+import { maximumProjectPayloadBytes } from '../lib/project.ts';
 
 const workspaceId = 'a'.repeat(64);
 const grantId = 'b'.repeat(64);
@@ -50,7 +51,7 @@ await test('the isolated relay retains CORS and failure status for missing confi
   const authorization = 'Bearer ' + await figmaCapability('workspace/' + workspaceId + '/' + grantId, secret);
   const settings = { ...config, WORKSPACES: { idFromName: (name: string) => name,
     get: () => ({ fetch: () => Promise.reject(new Error('Injected remote object failure')) }) } };
-  const large = await relay.fetch(new Request(url, { method: 'POST', headers: { Origin: 'null', Authorization: authorization, 'Content-Length': String(2 * 1024 * 1024 + 1) }, body: '{}' }), settings);
+  const large = await relay.fetch(new Request(url, { method: 'POST', headers: { Origin: 'null', Authorization: authorization, 'Content-Length': String(maximumProjectPayloadBytes + 1) }, body: '{}' }), settings);
   assert.equal(large.status, 413); assert.equal(large.headers.get('Access-Control-Allow-Origin'), 'null');
   const failed = await relay.fetch(new Request(url, { headers: { Origin: 'null', Authorization: authorization } }), settings);
   assert.equal(failed.status, 503); assert.equal(failed.headers.get('Access-Control-Allow-Origin'), 'null');

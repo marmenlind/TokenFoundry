@@ -47,7 +47,10 @@
   --border: var(--md-sys-color-outline-variant);
   --input: var(--md-sys-color-outline);
   --ring: var(--primary);
-  --radius: 12px;
+  --radius: var(--md-sys-shape-corner-medium);
+  /* Match the existing service lights; MD3 has no dedicated success or warning color roles. */
+  --foundry-status-good: light-dark(#2e7d32, #81c784);
+  --foundry-status-pending: light-dark(#806000, #f9cf58);
 }
 
 @layer base {
@@ -201,10 +204,10 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--md-sys-measurement-space100);
   margin-block-end: var(--md-sys-measurement-space100);
-  padding: 8px 16px;
-  border-radius: 16px;
+  padding: var(--md-sys-measurement-space100) var(--md-sys-measurement-space200);
+  border-radius: var(--md-sys-shape-corner-large);
   background: var(--secondary);
   color: var(--secondary-foreground);
 }
@@ -343,15 +346,15 @@
   grid-template-areas: "toggle path" "search search";
   &:has(.workspace-variant-controls) { grid-template-areas: "toggle path" "search search" "variants variants"; }
   align-items: center;
-  gap: 4px;
-  min-block-size: 46px;
+  gap: var(--md-sys-measurement-space50);
+  min-block-size: var(--md-sys-measurement-space600);
   padding: var(--md-sys-measurement-space100) var(--md-sys-measurement-space100) var(--md-sys-measurement-space50);
   border-block-end: 1px solid var(--border);
 }
 .workspace-heading > .md-icon-button { grid-area: toggle; }
 .workspace-path { grid-area: path; min-inline-size: 0; flex-wrap: wrap; }
 .workspace-heading h2 > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.workspace-heading h2 { display: flex; min-inline-size: 0; max-inline-size: 100%; gap: 4px; font-size: 14px; line-height: 1.25; font-weight: 500; }
+.workspace-heading h2 { display: flex; min-inline-size: 0; max-inline-size: 100%; gap: var(--md-sys-measurement-space50); font: var(--md-sys-typescale-title-small); }
 .workspace-ancestors { min-inline-size: 0; color: var(--muted-foreground); }
 .workspace-group-name { flex: 0 1 auto; min-inline-size: 0; max-inline-size: 100%; }
 .workspace-tools { flex: none; border-block-end: 1px solid var(--border); background: var(--card); }
@@ -488,9 +491,12 @@
 .workspace-status-indicators {
   display: inline-flex;
   align-items: center;
-  gap: var(--md-sys-measurement-space50);
+  flex: none;
+  gap: var(--md-sys-measurement-space150);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-inline-size: 100%;
 }
-.workspace-status-indicators { flex: none; gap: var(--md-sys-measurement-space150); flex-wrap: wrap; justify-content: flex-end; max-inline-size: 100%; }
 .workspace-status-service {
   display: inline-flex;
   align-items: center;
@@ -510,15 +516,13 @@
   background: var(--md-sys-color-outline);
 }
 .workspace-status-light[data-status="good"] {
-  /* The requested green status light is local to this footer; MD3 has no success role. */
-  background: light-dark(#2e7d32, #81c784);
+  background: var(--foundry-status-good);
 }
 .workspace-status-light[data-status="bad"] {
   background: var(--md-sys-color-error);
 }
 .workspace-status-light[data-status="pending"] {
-  /* Connected but not synced, as requested; scoped with the green success light. */
-  background: light-dark(#806000, #f9cf58);
+  background: var(--foundry-status-pending);
 }
 .workspace-table-footer > output:empty { display: none; }
 .workspace-clear-selection { display: inline-flex; }
@@ -763,8 +767,36 @@
   cursor: pointer;
 }
 
-.source-dialog.md-dialog[data-dialog-surface] {
+.source-dialog.md-dialog[data-dialog-surface],
+.review-dialog.md-dialog[data-dialog-surface] {
   inline-size: min(48rem, 100%);
+}
+.typed-select-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--md-sys-measurement-space100);
+}
+.typed-array-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--md-sys-measurement-space100);
+}
+.typed-array-card {
+  display: grid;
+  gap: var(--md-sys-measurement-space150);
+  padding: var(--md-sys-measurement-space150);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-corner-medium);
+}
+.token-value-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--md-sys-measurement-space100);
+  flex-wrap: wrap;
+  margin-block-end: var(--md-sys-measurement-space100);
 }
 
 .source-dialog textarea {
@@ -881,10 +913,9 @@
   inline-size: var(--md-sys-measurement-space100);
   block-size: var(--md-sys-measurement-space100);
   border-radius: var(--md-sys-shape-corner-full);
-  /* Match the existing service lights. MD3 has no success or warning roles. */
-  background: light-dark(#806000, #f9cf58);
+  background: var(--foundry-status-pending);
 }
-.project-locations > [data-status="good"]::after { background: light-dark(#2e7d32, #81c784); }
+.project-locations > [data-status="good"]::after { background: var(--foundry-status-good); }
 
 .project-locations > [data-status="bad"]::after { background: var(--md-sys-color-error); }
 
@@ -896,9 +927,15 @@
 .project-connection { display: flex; flex-direction: column; min-inline-size: 0; }
 .project-connection-title { font: var(--md-sys-typescale-title-medium); display: inline-flex; align-items: center; gap: var(--md-sys-measurement-space100); }
 .project-connection-title > svg { flex: none; inline-size: 20px; block-size: 20px; color: var(--md-sys-color-primary); }
-.project-connection .md-card-supporting { font: var(--md-sys-typescale-body-medium); overflow-wrap: anywhere; }
+.project-connection .md-card-supporting-text { font: var(--md-sys-typescale-body-medium); overflow-wrap: anywhere; }
 .project-connection-detail { display: grid; gap: var(--md-sys-measurement-space75); }
 .project-connection .md-card-content { flex: 1; }
-.project-connection-actions { margin-block-start: var(--md-sys-measurement-space200); display: flex; align-items: center; justify-content: flex-end; flex-wrap: nowrap; gap: var(--md-sys-measurement-space50); inline-size: 100%; }
+.project-connection .md-card-actions { flex-wrap: wrap; justify-content: flex-end; gap: var(--md-sys-measurement-space75); }
 .source-browser-header { display: flex; align-items: center; justify-content: space-between; gap: var(--md-sys-measurement-space100); }
 .source-browser-header h3 { display: flex; align-items: center; gap: var(--md-sys-measurement-space100); }
+@media (max-width: 47.99rem) {
+  .projects-home { padding: var(--md-sys-measurement-space200); }
+}
+@media (max-width: 41.99rem) {
+  .project-destinations { grid-template-columns: minmax(0, 1fr); }
+}

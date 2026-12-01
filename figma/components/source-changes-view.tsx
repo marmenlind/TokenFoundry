@@ -19,10 +19,11 @@ export function SourceChangesView({ changes, busy, readOnly, edit, revert, selec
     <div className="plugin-source-scroll plugin-source-editor">{'parts' in selected ? <>
       {!sameSourceValue(definitionValue(selected.before), definitionValue(selected.after)) && <dl className="plugin-change-values"><div><dt>Before</dt><dd><TokenValue value={definitionValue(selected.before)} wrap /></dd></div><div><dt>After</dt><dd><TokenValue value={definitionValue(selected.after)} wrap /></dd></div></dl>}
       <div className="plugin-stack">{['$type', '$description', '$deprecated', '$extensions'].map(key => { const before = isJsonObject(selected.before) ? selected.before[key] : undefined, after = isJsonObject(selected.after) ? selected.after[key] : undefined;
-        return sameSourceValue(before, after) ? null : <section key={key} className="plugin-stack"><h3>{key.slice(1)}</h3><dl className="plugin-change-values plugin-change-pair"><div><dt>Before</dt><dd><TokenValue value={before} wrap /></dd></div><div><dt>After</dt><dd><TokenValue value={after} wrap /></dd></div></dl></section>; })}</div>
-      <Disclosure label="Definition"><pre>{JSON.stringify(selected.before, null, 2) ?? 'Not present'}</pre><pre>{JSON.stringify(selected.after, null, 2) ?? 'Removed'}</pre></Disclosure>
-    </> : <pre>{diffFile(selected)}</pre>}</div>
-    <footer className="plugin-source-footer"><Button variant="text" disabled={busy || readOnly} onClick={() => { revert(selected); select(undefined); }}><Undo2 />Revert</Button>
+        const heading = key.slice(1).replace(/^[a-z]/u, letter => letter.toUpperCase());
+        return sameSourceValue(before, after) ? null : <section key={key} className="plugin-stack"><h3 className="copy-small copy-emphasis">{heading}</h3><dl className="plugin-change-values"><div><dt>Before</dt><dd><TokenValue value={before} wrap /></dd></div><div><dt>After</dt><dd><TokenValue value={after} wrap /></dd></div></dl></section>; })}</div>
+      <Disclosure label="Definition"><div className="plugin-stack"><h4 className="copy-small tone-supporting">Before</h4><pre className="code-text copy-small">{JSON.stringify(selected.before, null, 2) ?? 'Not set'}</pre><h4 className="copy-small tone-supporting">After</h4><pre className="code-text copy-small">{JSON.stringify(selected.after, null, 2) ?? 'Removed'}</pre></div></Disclosure>
+    </> : <pre className="code-text copy-small">{diffFile(selected)}</pre>}</div>
+    <footer className="plugin-source-footer" data-snackbar-avoid=""><Button variant="text" disabled={busy || readOnly} onClick={() => { revert(selected); select(undefined); }}><Undo2 />Revert</Button>
       {selected.after !== undefined && selected.after !== null && <Button disabled={busy || readOnly} onClick={() => edit(selected)}>Edit</Button>}</footer>
   </section>;
   return <TokenBrowser label="Source changes" items={changes.tokens.map(change => ({ id: change.id, path: change.path,

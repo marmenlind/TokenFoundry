@@ -123,8 +123,17 @@ export async function prepareMapping(next: FigmaBundle): Promise<MappingReview> 
 }
 interface MappingJournal { next: FigmaBundle; choices: MappingChoice[]; before: Record<string, unknown>; sourceBase?: FigmaBundle; receipt?: FigmaAcknowledgement; sourceEdit?: boolean; workspace?: string }
 const isJournal = (value: unknown): value is MappingJournal => isRecord(value) && isBundle(value['next']) && isMappingChoices(value['choices']) && isRecord(value['before']) && (value['sourceBase'] === undefined || isBundle(value['sourceBase'])) && (value['receipt'] === undefined || isAcknowledgement(value['receipt'])) && (value['sourceEdit'] === undefined || typeof value['sourceEdit'] === 'boolean') && (value['workspace'] === undefined || typeof value['workspace'] === 'string');
+const yieldBatch = () => new Promise<void>(resolve => { setTimeout(resolve, 0); });
+async function runInBatches<T>(items: readonly T[], size: number, step: (batch: readonly T[], done: number) => void, start = 0): Promise<void> {
+  if (start >= items.length) return;
+  const batch = items.slice(start, start + size);
+  step(batch, Math.min(start + batch.length, items.length));
+  if (start + size >= items.length) return;
+  await yieldBatch();
+  return runInBatches(items, size, step, start + size);
+}
 export const mappingJournal = () => readStored(figma.root, operation, isJournal);
-export async function applyMapping(next: FigmaBundle, review: MappingReview, choices: MappingChoice[], sourceBase?: FigmaBundle, resume = false, receipt?: FigmaAcknowledgement, sourceEdit = false, workspace?: string) {
+export async function applyMapping(next: FigmaBundle, review: MappingReview, choices: MappingChoice[], sourceBase?: FigmaBundle, resume = false, receipt?: FigmaAcknowledgement, sourceEdit = false, workspace?: string, onProgress?: (progress: { message: string; done: number; total: number }) => void) {
   let collections = await figma.variables.getLocalVariableCollectionsAsync(), variables = await figma.variables.getLocalVariablesAsync();
   if (!resume && fingerprint(collections, variables) !== review.fingerprint) throw new Error('Figma changed during mapping review. Review its current variables before applying.');
   const plan = groups(next);
@@ -134,14 +143,14 @@ export async function applyMapping(next: FigmaBundle, review: MappingReview, cho
   for (const choice of choices) {
     const row = plan.get(choice.group)?.[0], variable = variables.find(item => item.id === choice.variable);
     if (!row) throw new Error('The reviewed source mapping changed.');
-    if (choice.keep?.length && (!choice.variable || new Set(choice.keep).size !== choice.keep.length || choice.keep.some(path => !plan.get(choice.group)?.some(cell => cell.path === path)))) throw new Error('Review the chosen native values before retaining them.');
+    if (choice.keep?.length && (!choice.variable || new Set(choice.keep).size !== choice.keep.length || choice.keep.some(path => !plan.get(choice.group)?.some(cell => cell.path === path)))) throw new Error('Review the chosen native values before applying them.');
     for (const path of choice.keep ?? []) {
       const reviewed = review.groups.find(group => group.key === choice.group)?.candidates.find(candidate => candidate.id === choice.variable)?.values.find(value => value.path === path);
-      if (!reviewed || reviewed.value === null || reviewed.aliasId && !selected.includes(reviewed.aliasId)) throw new Error('The retained Figma reference needs a mapped source variable. Choose its destination or use the source value.');
+      if (!reviewed || reviewed.value === null || reviewed.aliasId && !selected.includes(reviewed.aliasId)) throw new Error('This Figma reference needs a mapped source variable. Choose its destination or use the source value.');
     }
     const collection = collectionFor(nativeTarget(row, next), collections);
     if (choice.variable && (!variable || variable.resolvedType !== row.type || variable.variableCollectionId !== collection?.id)) throw new Error('The chosen variable no longer matches this mapping.');
-    if (!resume && !review.groups.some(group => group.key === choice.group && (!choice.variable || group.candidates.some(candidate => candidate.id === choice.variable)))) throw new Error('Review the native variable before adopting it.');
+    if (!resume && !review.groups.some(group => group.key === choice.group && (!choice.variable || group.candidates.some(candidate => candidate.id === choice.variable)))) throw new Error('Review the Figma variable before adopting it.');
   }
   const saved = resume ? mappingJournal() : undefined;
   const before: Record<string, unknown> = saved?.before ?? Object.fromEntries(variables.flatMap(variable => Object.entries(variable.valuesByMode).map(([mode, value]) => [JSON.stringify([variable.id, mode]), value])));
@@ -149,54 +158,62 @@ export async function applyMapping(next: FigmaBundle, review: MappingReview, cho
   writeStored(figma.root, operation, journal);
   figma.commitUndo();
   const cells = new Map<string, { variable: Variable; mode: string; scale: number }>();
-  for (const [key, rows] of plan) {
-    const row = rows[0]; if (!row) continue;
-    const target = nativeTarget(row, next);
-    let collection = collectionFor(target, collections), created = false;
-    if (!collection) { collection = figma.variables.createVariableCollection(target.collection.name); collections = collections.includes(collection) ? collections : [...collections, collection]; created = true; }
-    collection.setPluginData('foundry-collection', '1');
-    if (!figma.root.getPluginData('foundry-native-primary')) figma.root.setPluginData('foundry-native-primary', collection.id);
-    const choice = choices.find(item => item.group === key);
-    let variable = variables.find(item => item.id === choice?.variable);
-    for (const retired of variables.filter(item => item.variableCollectionId === collection.id && item.name === row.name && item.resolvedType !== row.type)) { retired.setPluginData('foundry-retired-name', row.name); retired.name = row.name + '/Previous ' + retired.resolvedType + ' ' + retired.id; retired.hiddenFromPublishing = true; }
-    if (!variable) { variable = figma.variables.createVariable(row.name, collection, row.type); variable.setPluginData('foundry-native-initial', JSON.stringify({ revision: next.revision, values: variable.valuesByMode })); variables = variables.includes(variable) ? variables : [...variables, variable]; }
-    variable.setPluginData(groupOwner, key);
-    const mapped: Record<string, string> = {};
-    for (const cell of rows) {
-      const destination = nativeTarget(cell, next); let mode = modeFor(destination, collection);
-      if (!mode && created) { mode = collection.defaultModeId; collection.renameMode(mode, destination.mode.name); created = false; }
-      if (!mode) mode = collection.addMode(destination.mode.name);
-      mapped[cell.path] = mode;
-      const rawKey = JSON.stringify([variable.id, mode]);
-      if (!Object.hasOwn(before, rawKey)) {
-        const initial: unknown = JSON.parse(variable.getPluginData('foundry-native-initial') || 'null');
-        before[rawKey] = resume ? isRecord(initial) && initial['revision'] === next.revision && isRecord(initial['values']) ? initial['values'][mode] ?? null : null : variable.valuesByMode[mode] ?? null;
+  const planEntries = [...plan];
+  const totalSteps = planEntries.length + next.variables.length;
+  await runInBatches(planEntries, 100, (batch, prepared) => {
+    for (const [key, rows] of batch) {
+      const row = rows[0]; if (!row) continue;
+      const target = nativeTarget(row, next);
+      let collection = collectionFor(target, collections), created = false;
+      if (!collection) { collection = figma.variables.createVariableCollection(target.collection.name); collections = collections.includes(collection) ? collections : [...collections, collection]; created = true; }
+      collection.setPluginData('foundry-collection', '1');
+      if (!figma.root.getPluginData('foundry-native-primary')) figma.root.setPluginData('foundry-native-primary', collection.id);
+      const choice = choices.find(item => item.group === key);
+      let variable = variables.find(item => item.id === choice?.variable);
+      for (const retired of variables.filter(item => item.variableCollectionId === collection.id && item.name === row.name && item.resolvedType !== row.type)) { retired.setPluginData('foundry-retired-name', row.name); retired.name = row.name + '/Previous ' + retired.resolvedType + ' ' + retired.id; retired.hiddenFromPublishing = true; }
+      if (!variable) { variable = figma.variables.createVariable(row.name, collection, row.type); variable.setPluginData('foundry-native-initial', JSON.stringify({ revision: next.revision, values: variable.valuesByMode })); variables = variables.includes(variable) ? variables : [...variables, variable]; }
+      variable.setPluginData(groupOwner, key);
+      const mapped: Record<string, string> = {};
+      for (const cell of rows) {
+        const destination = nativeTarget(cell, next); let mode = modeFor(destination, collection);
+        if (!mode && created) { mode = collection.defaultModeId; collection.renameMode(mode, destination.mode.name); created = false; }
+        if (!mode) mode = collection.addMode(destination.mode.name);
+        mapped[cell.path] = mode;
+        const rawKey = JSON.stringify([variable.id, mode]);
+        if (!Object.hasOwn(before, rawKey)) {
+          const initial: unknown = JSON.parse(variable.getPluginData('foundry-native-initial') || 'null');
+          before[rawKey] = resume ? isRecord(initial) && initial['revision'] === next.revision && isRecord(initial['values']) ? initial['values'][mode] ?? null : null : variable.valuesByMode[mode] ?? null;
+        }
+        cells.set(cell.path, { variable, mode, scale: cell.scale ?? (cell.type === 'TIMING' ? cell.unit === 'ms' ? 0.001 : 1 : cell.type === 'EASING' ? 1 : libraryAdapter?.numberScale?.(nativeTarget(cell, next).token) ?? 1) });
       }
-      cells.set(cell.path, { variable, mode, scale: cell.scale ?? (cell.type === 'TIMING' ? cell.unit === 'ms' ? 0.001 : 1 : cell.type === 'EASING' ? 1 : libraryAdapter?.numberScale?.(nativeTarget(cell, next).token) ?? 1) });
+      variable.hiddenFromPublishing = !isCuratedFigmaVariable(target.token);
+      if (row.type !== 'TIMING' && row.type !== 'EASING') variable.scopes = variableScopes({ ...row, path: target.token });
+      variable.name = row.name; variable.description = row.description + '\nSource: ' + row.file + ' · ' + target.token;
+      variable.setPluginData(cellOwner, JSON.stringify(mapped));
+      variable.setPluginData('foundry-token-path', '');
     }
-    variable.hiddenFromPublishing = !isCuratedFigmaVariable(target.token);
-    if (row.type !== 'TIMING' && row.type !== 'EASING') variable.scopes = variableScopes({ ...row, path: target.token });
-    variable.name = row.name; variable.description = row.description + '\nSource: ' + row.file + ' · ' + target.token;
-    variable.setPluginData(cellOwner, JSON.stringify(mapped));
-    variable.setPluginData('foundry-token-path', '');
-  }
+    onProgress?.({ message: `Preparing variables: ${prepared} / ${planEntries.length}`, done: prepared, total: totalSteps });
+  });
   writeStored(figma.root, operation, journal);
-  for (const row of next.variables) {
-    const cell = cells.get(row.path); if (!cell) throw new Error('The native destination is unavailable.');
-    const alias = row.alias ? cells.get(row.alias)?.variable : undefined;
-    if (row.alias && !alias) throw new Error('The alias destination is unavailable: ' + row.name);
-    const value = alias ? figma.variables.createVariableAlias(alias) : row.value;
-    const rawDesired = typeof value === 'number' ? Math.fround(value * cell.scale) : value;
-    const rawBefore = before[JSON.stringify([cell.variable.id, cell.mode])], current = cell.variable.valuesByMode[cell.mode];
-    if (current !== undefined && rawBefore !== undefined && !sameValue(current, rawBefore) && !sameValue(current, rawDesired)) throw new Error('A native value changed during mapping. Review it before resuming: ' + row.name);
-    const keep = choices.find(choice => choice.group === nativeGroup(nativeTarget(row, next)))?.keep?.includes(row.path);
-    if (keep) {
-      if (typeof current === 'number') writeNative(cell.variable, cell.mode, sourceNumeric(current, cell.scale), cell.scale);
-    } else writeNative(cell.variable, cell.mode, value, cell.scale);
-  }
+  await runInBatches(next.variables, 100, (batch, applied) => {
+    for (const row of batch) {
+      const cell = cells.get(row.path); if (!cell) throw new Error('The destination variable is unavailable.');
+      const alias = row.alias ? cells.get(row.alias)?.variable : undefined;
+      if (row.alias && !alias) throw new Error('The alias destination is unavailable: ' + row.name);
+      const value = alias ? figma.variables.createVariableAlias(alias) : row.value;
+      const rawDesired = typeof value === 'number' ? Math.fround(value * cell.scale) : value;
+      const rawBefore = before[JSON.stringify([cell.variable.id, cell.mode])], current = cell.variable.valuesByMode[cell.mode];
+      if (current !== undefined && rawBefore !== undefined && !sameValue(current, rawBefore) && !sameValue(current, rawDesired)) throw new Error('A Figma variable value changed during mapping. Review it before resuming: ' + row.name);
+      const keep = choices.find(choice => choice.group === nativeGroup(nativeTarget(row, next)))?.keep?.includes(row.path);
+      if (keep) {
+        if (typeof current === 'number') writeNative(cell.variable, cell.mode, sourceNumeric(current, cell.scale), cell.scale);
+      } else writeNative(cell.variable, cell.mode, value, cell.scale);
+    }
+    onProgress?.({ message: `Applying values: ${applied} / ${next.variables.length}`, done: planEntries.length + applied, total: totalSteps });
+  });
   for (const variable of variables) if (variable.getPluginData(groupOwner) && ![...cells.values()].some(cell => cell.variable.id === variable.id)) {
     variable.hiddenFromPublishing = true;
-    variable.description = 'Retained for existing bindings.\n' + variable.description;
+    variable.description = 'Kept for existing bindings.\n' + variable.description;
     variable.setPluginData(cellOwner, ''); variable.setPluginData(groupOwner, '');
   }
   const resolved = (target: NativeTarget): NativeTarget => {

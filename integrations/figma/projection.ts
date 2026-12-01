@@ -30,12 +30,12 @@ function project(type: string, value: JsonValue, rootFontSize?: number): { type:
     const [r, g, b] = components ?? [];
     const a = value['alpha'] ?? 1;
     if (typeof r === 'number' && typeof g === 'number' && typeof b === 'number' && typeof a === 'number') return { type: 'COLOR', value: { r, g, b, a }, projection: 'approximate',
-      projectionReason: converted?.clipped ? 'sRGB preview with clipped colors. Source color space retained.' : 'sRGB preview. Source color space retained.' };
+      projectionReason: converted?.clipped ? 'sRGB preview with clipped colors. Original color space stays unchanged.' : 'sRGB preview. Original color space stays unchanged.' };
   }
   if (type === 'dimension' && isJsonObject(value) && value['unit'] === 'rem' && typeof value['value'] === 'number' && rootFontSize !== undefined) {
     return { type: 'FLOAT', value: value['value'], unit: 'rem', scale: rootFontSize, projection: 'approximate', projectionReason: 'Native pixels use the configured root font size. Source stays in rem.' };
   }
-  if (type === 'fontFamily' && Array.isArray(value) && typeof value[0] === 'string') return { type: 'STRING', value: value[0], projection: 'approximate', projectionReason: 'Figma uses the first font. The source font stack is retained.' };
+  if (type === 'fontFamily' && Array.isArray(value) && typeof value[0] === 'string') return { type: 'STRING', value: value[0], projection: 'approximate', projectionReason: 'Figma uses the first font. Full font stack stays unchanged.' };
   if (['number', 'fontWeight'].includes(type) && typeof value === 'number' && Number.isFinite(value)) return { type: 'FLOAT', value };
   if (type === 'dimension' && isJsonObject(value) && typeof value['value'] === 'number' && Number.isFinite(value['value']) &&
     typeof value['unit'] === 'string' && ['px', 'dp', 'sp'].includes(value['unit'])) return { type: 'FLOAT', value: value['value'], unit: value['unit'] };

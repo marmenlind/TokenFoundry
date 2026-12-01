@@ -25,7 +25,7 @@ export function githubStatus({ enabled, online, session, error, repository, dirt
         stale ? light('pending', 'Review the latest repository changes') :
           interrupted ? light('pending', 'Resume the unfinished save') :
             dirty ? light('pending', 'Changes waiting to be saved') :
-              light('good', repository.pullRequest ? 'All changes saved to the merge request' : 'No changes since opening the repository');
+              light('good', repository.pullRequest ? 'All changes saved to the pull request' : 'No changes since opening the repository');
   return { connection, sync };
 }
 
@@ -35,7 +35,7 @@ export function figmaStatus(view: WorkspaceView | undefined, phase: WorkspaceCli
     .filter(connection => connection.expires > now);
   const count = connections.length;
   const paired = `${count} paired ${count === 1 ? 'device' : 'devices'}`;
-  if (!online || phase === 'offline') return { connection: light('pending', "Can't check while offline"), sync: light('pending', "Can't check while offline") };
+  if (!online || phase === 'offline') return { connection: light('pending', 'Unavailable while offline'), sync: light('pending', 'Unavailable while offline') };
   const connection = light(count ? 'good' : 'bad', count ? paired : 'Not connected');
   const current = connections.filter(device => device.acknowledged && device.baseline === view.draft.revision).length;
   const sync = view.incoming.length ? light('pending', 'Changes need review') :

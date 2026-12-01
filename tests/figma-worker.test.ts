@@ -8,6 +8,7 @@ import { anonymousWorkspaceTtlMs, SharedWorkspaceStore, WorkspaceRegistry } from
 import { figmaRelayOrigin, parseConnection, parseInviteCode } from '../integrations/figma/transport.ts';
 import { workspaceGrantCapability, workspaceInviteCapability } from '../worker/workspace-routes.ts';
 import { isRecord } from '../lib/json.ts';
+import { maximumProjectPayloadBytes } from '../lib/project.ts';
 
 const origin = 'https://foundry.lindstruct.com';
 const workspaceId = 'a'.repeat(64);
@@ -44,7 +45,7 @@ await test('plugin relay retains CORS and useful status codes for oversized requ
   const config = { ...settings, WORKSPACES: { idFromName: (name: string) => name,
     get: () => ({ fetch: () => Promise.reject(new Error('Injected service failure')) }) } };
   const handler = worker();
-  const large = await handler.fetch(new Request(url, { method: 'POST', headers: { Origin: 'null', 'Content-Length': String(2 * 1024 * 1024 + 1) }, body: '{}' }), config);
+  const large = await handler.fetch(new Request(url, { method: 'POST', headers: { Origin: 'null', 'Content-Length': String(maximumProjectPayloadBytes + 1) }, body: '{}' }), config);
   assert.equal(large.status, 413); assert.equal(large.headers.get('Access-Control-Allow-Origin'), 'null');
   assert.match(await large.text(), /size limit/u);
   const unavailable = await handler.fetch(new Request(url, { headers: { Origin: 'null' } }), config);
