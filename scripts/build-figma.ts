@@ -18,7 +18,7 @@ await build({ entryPoints: ['figma/code.ts'], bundle: true, minify: true, format
   loader: { '.svg': 'text' },
   plugins,
   outfile: new URL('code.next.js', output).pathname.replace(/^\/(?=[A-Z]:)/u, '') });
-const result = await build({ entryPoints: ['figma/ui.tsx'], bundle: true, minify: true, format: 'iife', target: 'es2022', write: false,
+const result = await build({ entryPoints: ['figma/ui.ts'], bundle: true, minify: true, format: 'iife', target: 'es2022', write: false,
   outdir: 'dist/figma-ui', loader: { '.woff2': 'dataurl' }, define: { 'process.env.NODE_ENV': '"production"' } });
 const script = result.outputFiles.find(file => file.path.endsWith('.js'))?.text;
 const css = result.outputFiles.find(file => file.path.endsWith('.css'))?.text;

@@ -1,5 +1,4 @@
-import { build } from 'vite';
-import { mkdir, mkdtemp, readdir, rename, rm } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, rename, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
 async function files(directory: string, prefix = ''): Promise<string[]> {
@@ -10,15 +9,22 @@ async function files(directory: string, prefix = ''): Promise<string[]> {
   }))).flat();
 }
 
+const source = resolve('kmp/app/build/dist/wasmJs/productionExecutable');
+const built = await files(source).catch((): string[] => []);
+if (!built.includes('index.html')) {
+  throw new Error('Missing KMP Wasm production build in kmp/app/build/dist/wasmJs/productionExecutable. Run :app:wasmJsBrowserDistribution in kmp/ first.');
+}
+
 const output = resolve('dist');
 const temporary = resolve('.wrangler');
 await mkdir(temporary, { recursive: true });
 const staging = await mkdtemp(join(temporary, 'web-build-'));
 if (dirname(staging) !== temporary) throw new Error('The build staging directory is outside its temporary parent.');
 try {
-  await build({ build: { outDir: staging } });
-  const built = await files(staging);
-  if (!built.includes('index.html')) throw new Error('The frontend build has no index.html.');
+  await Promise.all(built.map(async path => {
+    await mkdir(dirname(join(staging, path)), { recursive: true });
+    await copyFile(join(source, path), join(staging, path));
+  }));
   await mkdir(output, { recursive: true });
   // Keep the served directory and its watchers intact. Publish the entry point
   // only after its assets are ready; each rename replaces a complete file.

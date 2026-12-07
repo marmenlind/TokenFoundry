@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { restoreWorkspace, reviewDelta } from '../editor/lib/workspace-delta.ts';
+import { restoreWorkspace, reviewDelta } from '../lib/workspace-delta.ts';
 import { openWorkspace, reviewEdit } from '../lib/workspace.ts';
 
 await test('worker reviews send changed sources and preserve the identity of untouched files', () => {

@@ -9,7 +9,7 @@ import type { RepositoryChoice } from '../lib/repository-merge.ts';
 import { isProjectFile, projectRoot, projectSources } from '../lib/project.ts';
 import type { JsonValue } from '../lib/json.ts';
 import { isJsonObject, isJsonValue, requireValue } from '../lib/json.ts';
-import { displayInput } from '../editor/lib/token-input.ts';
+import { displayInput } from '../lib/token-input.ts';
 import type { Workspace } from '../lib/workspace.ts';
 import { openWorkspace } from '../lib/workspace.ts';
 import { sourceIdentities } from '../lib/source-renames.ts';

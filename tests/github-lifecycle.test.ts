@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { GitHub } from '../worker/github.ts';
-import { githubFixture } from './browser/git-worker-harness.ts';
+import { githubFixture } from '../kmp/tests/git-worker-harness.ts';
 import { requireValue } from '../lib/json.ts';
 
 await Promise.all([false, true].map(merged => test(`a lost save can prove its ${merged ? 'merged' : 'closed'} request after the branch is deleted`, async () => {

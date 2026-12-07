@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { convertColor, displayColor } from '../editor/lib/color-preview.ts';
+import { convertColor, displayColor } from '../lib/color-preview.ts';
 import { colorSpaces } from '../lib/color.ts';
 import { validateTokenValue } from '../lib/validate-token.ts';
 

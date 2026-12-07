@@ -14,15 +14,8 @@
     "verbatimModuleSyntax": true,
     "erasableSyntaxOnly": true,
     "noEmit": true,
-    "jsx": "react-jsx",
-    "paths": {
-      "@/*": [
-        "./editor/*"
-      ]
-    },
     "types": [
-      "node",
-      "vite/client"
+      "node"
     ],
     "strict": true,
     "noUncheckedIndexedAccess": true,
@@ -45,15 +38,14 @@
   },
   "include": [
     "**/*.ts",
-    "**/*.tsx",
     "**/*.cts",
     "**/*.mts",
     "**/*.js",
-    "**/*.jsx",
     "**/*.mjs",
     "**/*.cjs"
   ],
   "exclude": [
+    "kmp",
     "tmp",
     "figma/code.ts",
     "figma/mapped-variables.ts",

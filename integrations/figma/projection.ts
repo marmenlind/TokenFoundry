@@ -11,7 +11,7 @@ import { maximumBytes, sameSourceValue, sourceSnapshot } from './contract.ts';
 import type { FigmaBundle, FigmaValue, TokenProposal, VariableRow } from './contract.ts';
 import { cubicFromPoints } from './easing.ts';
 import { hasSourceChanges, reviewSourceChanges } from './source-changes.ts';
-import { convertColor } from '../../editor/lib/color-preview.ts';
+import { convertColor } from '../../lib/color-preview.ts';
 import { sourceIdentities } from '../../lib/source-renames.ts';
 import { utf8Bytes } from '../../lib/utf8.ts';
 

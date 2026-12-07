@@ -1,7 +1,7 @@
 import { isJsonValue, isRecord, isUnknownArray } from '../lib/json.ts';
 import type { JsonValue } from '../lib/json.ts';
-import { isDraft } from '../editor/lib/draft.ts';
-import type { Draft } from '../editor/lib/draft.ts';
+import { isDraft } from '../lib/draft.ts';
+import type { Draft } from '../lib/draft.ts';
 import { FormStore } from './form-store.ts';
 import type { ConnectionStorage } from './connection.ts';
 export interface SourceTarget { file: string; path: string; id?: string; type?: string; before: JsonValue; parts?: string[]; definition?: boolean; tokenParts?: string[] }

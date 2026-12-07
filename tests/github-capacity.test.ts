@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { githubFixture } from './browser/git-worker-harness.ts';
+import { githubFixture } from '../kmp/tests/git-worker-harness.ts';
 import { GitHub } from '../worker/github.ts';
 import { maximumProjectFiles, projectSources, readProject } from '../lib/project.ts';
 import { relocateProjectSources } from '../lib/source-renames.ts';

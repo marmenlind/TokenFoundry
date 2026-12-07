@@ -23,6 +23,10 @@ export interface PullRequestProposal {
   branch?: string;
 }
 
+export type GitHubSession = { state: 'signed-out' } |
+  { state: 'connected'; login: string; repositories: string[]; appInstallUrl?: string } |
+  { state: 'forbidden' };
+
 export const repositoryName = /^[a-z\d][a-z\d-]*\/(?!\.{1,2}$)[a-z\d_.-]+$/iu;
 export const commitOid = /^[a-f\d]{40}$/u;
 export const baseChanged = 'base_changed';

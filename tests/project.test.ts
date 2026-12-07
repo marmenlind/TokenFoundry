@@ -4,10 +4,10 @@ import { zipSync, unzipSync, strToU8 } from 'fflate';
 import { openProjectArchive, parseProject, projectArchive, projectFile, projectSources, readProject } from '../lib/project.ts';
 import { discardWorkspaceChanges, openWorkspace, portableWorkspace, reviewAddSources, reviewCreateSource, reviewDelete, reviewEdit, reviewSourcePath, revertFileChange } from '../lib/workspace.ts';
 import { mergeRepositorySources } from '../lib/repository-merge.ts';
-import { restoreWorkspace, reviewDelta } from '../editor/lib/workspace-delta.ts';
+import { restoreWorkspace, reviewDelta } from '../lib/workspace-delta.ts';
 import { figmaBundle, readBundle } from '../integrations/figma/projection.ts';
 import { createWorkspace, workspaceView } from '../integrations/workspace/model.ts';
-import { isRecoveryRecord, readRecoveryExport, recoveryExport } from '../editor/lib/recovery.ts';
+import { isRecoveryRecord, readRecoveryExport, recoveryExport } from '../lib/recovery.ts';
 
 const source = { path: 'tokens/core.tokens.json', text: '\uFEFF{\r\n "gap":{"$type":"number","$value":8,"$extensions":{"unknown":{"kept":true}}},\r\n "extra":{"$type":"number","$value":12}\r\n}\r\n' };
 

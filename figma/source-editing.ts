@@ -1,7 +1,7 @@
 import { isJsonObject, requireValue } from '../lib/json.ts';
 import type { JsonObject, JsonValue } from '../lib/json.ts';
-import type { Draft } from '../editor/lib/draft.ts';
-import { displayInput, readInput } from '../editor/lib/token-input.ts';
+import type { Draft } from '../lib/draft.ts';
+import { displayInput, readInput } from '../lib/token-input.ts';
 import { sourceIdentities } from '../lib/source-renames.ts';
 import { inspectDocuments, referenceLabel } from '../lib/document.ts';
 import type { TokenEntry } from '../lib/document.ts';
@@ -15,7 +15,7 @@ import { proposalReview } from '../integrations/figma/projection.ts';
 import { serializeTokenPointer, tokenPointer } from '../lib/token-path.ts';
 import { mergeRepositorySources } from '../lib/repository-merge.ts';
 import { compileResolver, isResolverFile, resolverValueAt } from '../lib/resolver.ts';
-import { convertColor } from '../editor/lib/color-preview.ts';
+import { convertColor } from '../lib/color-preview.ts';
 import { isFigmaColor } from '../integrations/figma/contract.ts';
 import { tokenFieldType } from '../lib/validate-token.ts';
 

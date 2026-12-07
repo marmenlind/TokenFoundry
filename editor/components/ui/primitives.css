@@ -1,9 +1,0 @@
-.action-dialog > .md-basic-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.action-dialog > .md-basic-header h2 { overflow-wrap: anywhere; }
-.action-dialog .md-dialog-content { scrollbar-width: thin; }
-.action-dialog .md-dialog-content :focus-visible { outline-offset: 0; }

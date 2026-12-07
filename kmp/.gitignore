@@ -1,0 +1,9 @@
+.gradle/
+.kotlin/
+**/build/
+local.properties
+node_modules/
+test-results/
+.wrangler/
+app/src/desktopMain/resources/engine.js
+app/src/wasmJsMain/resources/engine.js

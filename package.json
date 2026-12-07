@@ -4,48 +4,35 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "node kmp/scripts/serve.mjs",
     "dev:worker": "node scripts/dev-worker.ts",
     "build": "node scripts/build-web.ts",
     "build:worker": "wrangler deploy --dry-run --config wrangler.public.jsonc",
     "deploy:public": "npm run build && wrangler deploy --config wrangler.public.jsonc",
-    "preview": "vite preview",
-    "test:browser": "playwright test",
+    "test": "node --test tests/*.test.ts",
+    "test:browser": "playwright test --config kmp/playwright.config.mjs",
     "typecheck": "tsc --noEmit && tsc --noEmit -p figma/tsconfig.json",
     "build:figma": "node scripts/build-figma.ts",
     "lint": "node scripts/check-source.ts && oxlint --type-aware --deny-warnings --report-unused-disable-directives-severity=error",
-    "check": "npm run typecheck && npm run lint && node --test tests/*.test.ts"
+    "check": "npm run typecheck && npm run lint && npm test"
   },
   "dependencies": {
     "@noble/hashes": "^2.4.0",
-    "@tanstack/react-query": "^5.107.1",
-    "@token-catalog/forge-react": "file:vendor/token-catalog-forge-react-0.3.36.tgz",
-    "clsx": "^2.1.1",
     "colorjs.io": "0.7.1",
     "diff": "^9.0.0",
     "fflate": "0.8.3",
     "jose": "6.2.17",
-    "jsonc-parser": "3.3.1",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1",
-    "tailwind-merge": "^3.7.0"
+    "jsonc-parser": "3.3.1"
   },
   "devDependencies": {
     "@figma/plugin-typings": "^1.142.0",
     "@playwright/test": "1.65.0",
-    "@tailwindcss/oxide": "^4.3.5",
-    "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^24.19.2",
-    "@types/react": "^19.3.0",
-    "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.0",
     "esbuild": "^0.28.2",
     "miniflare": "5.20261110.1-beta",
     "oxlint": "^1.93.0",
     "oxlint-tsgolint": "^7.0.2006",
-    "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
-    "vite": "8.3.5",
     "wrangler": "4.160.1"
   }
 }

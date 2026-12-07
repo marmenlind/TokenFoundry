@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { linkedCopies, reconcileProjectCopies } from '../editor/lib/project-copies.ts';
-import type { RecoveryRecord } from '../editor/lib/recovery.ts';
+import { linkedCopies, reconcileProjectCopies } from '../lib/project-copies.ts';
+import type { RecoveryRecord } from '../lib/recovery.ts';
 
 const source = '{"gap":{"$type":"number","$value":8},"radius":{"$type":"number","$value":4},"alias":{"$type":"number","$value":"{gap}"},"$extensions":{"vendor":"keep"}}\n';
 const files = (text = source) => [{ path: 'base.tokens.json', text }];

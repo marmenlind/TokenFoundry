@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { figmaStatus, githubStatus } from '../editor/lib/footer-status.ts';
+import { figmaStatus, githubStatus } from '../lib/footer-status.ts';
 import { createWorkspace, workspaceView } from '../integrations/workspace/model.ts';
 import type { WorkspaceView } from '../integrations/workspace/model.ts';
 
