@@ -62,12 +62,17 @@ jobs:
           cp dist/tokenfoundry-figma-plugin.zip release-assets/
           (cd dist && zip -r ../release-assets/tokenfoundry-web.zip . -x tokenfoundry-figma-plugin.zip)
       - name: Deploy Cloudflare Worker
-        if: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
-        run: npx wrangler deploy --config wrangler.public.jsonc
+        shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_SEND_METRICS: 'false'
+        run: |
+          if [ -n "${CLOUDFLARE_API_TOKEN}" ]; then
+            npx wrangler deploy --config wrangler.public.jsonc
+          else
+            echo "CLOUDFLARE_API_TOKEN secret not configured; skipping Worker deploy."
+          fi
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
