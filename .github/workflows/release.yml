@@ -50,7 +50,7 @@ jobs:
         with:
           gradle-root-directory: kmp
       - run: npm ci
-      - run: ./gradlew :app:wasmJsBrowserDistribution
+      - run: chmod +x gradlew && ./gradlew :app:wasmJsBrowserDistribution
         working-directory: kmp
       - run: npm run build
       - run: npm run build:figma
@@ -108,7 +108,7 @@ jobs:
           gradle-root-directory: kmp
       - name: Package desktop installer
         shell: bash
-        run: ./gradlew "${{ matrix.task }}" "-Pfoundry.version=${{ needs.web-and-plugin.outputs.version }}"
+        run: chmod +x gradlew && ./gradlew "${{ matrix.task }}" "-Pfoundry.version=${{ needs.web-and-plugin.outputs.version }}"
         working-directory: kmp
       - name: Upload desktop installer to release
         env:

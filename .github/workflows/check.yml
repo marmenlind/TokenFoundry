@@ -32,7 +32,7 @@ jobs:
       - run: node kmp/scripts/check-kotlin-style.mjs
       - run: npm run typecheck
       - run: npm run lint
-      - run: ./gradlew :app:wasmJsBrowserDistribution
+      - run: chmod +x gradlew && ./gradlew :app:wasmJsBrowserDistribution
         working-directory: kmp
       - run: npm run build
       - run: npm run build:figma

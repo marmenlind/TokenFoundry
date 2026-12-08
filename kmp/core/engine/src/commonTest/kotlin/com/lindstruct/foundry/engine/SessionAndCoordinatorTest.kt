@@ -881,4 +881,37 @@ class SessionAndCoordinatorTest {
         assertNull(reloaded.repo.project)
         assertEquals("/", reloadedPlatform.currentLocation())
     }
+
+    @Test
+    fun attachFolderAutoMergesIdenticalJsonWithDifferentLineEndingsAndMergesPerToken() = runTest {
+        val lfContent = "{\n  \"color\": {\n    \"ink\": { \"\$type\": \"color\", \"\$value\": \"#111111\" },\n" +
+            "    \"bg\": { \"\$type\": \"color\", \"\$value\": \"#FFFFFF\" }\n  }\n}\n"
+        val crlfContent = lfContent.replace("\n", "\r\n")
+        var folderFiles = listOf(Source("tokens.tokens.json", crlfContent))
+        val platform = object : MemoryPlatform() {
+            override suspend fun chooseDestination(): String = "dest-folder"
+            override suspend fun readDestination(destination: String): List<Source> = folderFiles
+        }
+        val session = FoundrySession(engine, platform, this)
+        session.start()
+        session.repo.openSnapshot(Snapshot("Attach", listOf(Source("tokens.tokens.json", lfContent))))
+
+        session.reviews.save()
+        advanceUntilIdle()
+        assertNull(session.reviews.conflict)
+        assertNotNull(session.reviews.pending)
+        session.reviews.cancelReview()
+
+        folderFiles = listOf(Source("tokens.tokens.json", crlfContent.replace("#111111", "#222222")))
+        val updatedDraft = lfContent.replace("#111111", "#333333")
+        session.repo.openSnapshot(Snapshot("AttachConflict", listOf(Source("tokens.tokens.json", updatedDraft))))
+        session.reviews.save()
+        advanceUntilIdle()
+        val conflict = assertNotNull(session.reviews.conflict)
+        assertEquals("attachReview", conflict.operation)
+        assertEquals(1, conflict.conflicts.size)
+        assertEquals("value", conflict.conflicts.single().kind)
+        assertEquals(listOf("color", "ink", "\$value"), conflict.conflicts.single().parts)
+        assertNull(conflict.conflicts.single().before)
+    }
 }

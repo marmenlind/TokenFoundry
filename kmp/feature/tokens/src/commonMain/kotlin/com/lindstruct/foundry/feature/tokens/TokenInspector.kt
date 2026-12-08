@@ -2,10 +2,10 @@ package com.lindstruct.foundry.feature.tokens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
@@ -354,30 +354,29 @@ fun ValueEditor(
         }
     }
 
-    FlowRow(
+    Row(
         Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-        itemVerticalAlignment = Alignment.CenterVertically,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
             "Value",
             style = MaterialTheme.typography.titleMedium,
             maxLines = 1,
             softWrap = false,
+            modifier = Modifier.weight(1f),
         )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            ActionButton("Link token", "link", modifier = Modifier.focusRequester(linkFocus)) {
-                openValueReference(session, owner, type)
-            }
-            ActionButton(
-                label = if (json) "Use fields" else "Edit as JSON",
-                modifier = Modifier.testTag("value-format-toggle"),
-            ) {
-                if (!json) {
+        ActionIcon("link", "Link token", modifier = Modifier.focusRequester(linkFocus)) {
+            openValueReference(session, owner, type)
+        }
+        ConnectedChoices(
+            label = "Value format",
+            selected = if (json) "json" else "fields",
+            options = listOf("fields" to "Fields", "json" to "JSON"),
+            change = { next ->
+                val wantJson = next == "json"
+                if (wantJson == json) return@ConnectedChoices
+                if (wantJson) {
                     session.repo.setField(owner, "valueMode", "json", edited = false)
                     invalid.remove("json")
                     if (currentParsed != null) {
@@ -406,8 +405,9 @@ fun ValueEditor(
                         }
                     }
                 }
-            }
-        }
+            },
+            modifier = Modifier.width(124.dp),
+        )
     }
 
     val enumChoices = when (type) {

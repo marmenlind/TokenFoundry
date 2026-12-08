@@ -783,7 +783,8 @@ fun mergeRepositorySources(
     val remoteIds = sourceIdentities(aligned.external)
     val chosenIds = LinkedHashMap<String, String>()
     val identityConflicts = localIds.keys.filter { path ->
-        remoteIds.containsKey(path) &&
+        base.containsKey(path) &&
+            remoteIds.containsKey(path) &&
             localIds[path] != remoteIds[path] &&
             (localIds[path] != baseIds[path] || local[path] != base[path]) &&
             (remoteIds[path] != baseIds[path] || remote[path] != base[path])
@@ -918,6 +919,30 @@ fun mergeRepositorySources(
             text = theirs
         } else if (theirs == before || ours == theirs) {
             text = ours
+        } else if (before == null && ours != null && theirs != null) {
+            val pOurs = parseTokenFile(path, ours)
+            val pTheirs = parseTokenFile(path, theirs)
+            if (pOurs.parseIssue == null && pTheirs.parseIssue == null) {
+                if (sameJson(pOurs.tree, pTheirs.tree)) {
+                    text = theirs
+                    remoteIds[path]?.let { chosenIds[path] = it }
+                } else {
+                    val merged = merge(path, emptyList(), null, pOurs.tree, pTheirs.tree)
+                    text = applyMergePatches(theirs, diffJsonPatches(pTheirs.tree, merged, listOf(ours, theirs)))
+                    remoteIds[path]?.let { chosenIds[path] = it }
+                }
+            }
+            if (text == null) {
+                val value = choose(
+                    path,
+                    emptyList(),
+                    "file",
+                    null,
+                    JsonPrimitive(ours),
+                    JsonPrimitive(theirs),
+                )
+                text = value.asJsonString() ?: throw IllegalArgumentException("Enter source text for $path.")
+            }
         } else if (before != null && ours != null && theirs != null) {
             val pBefore = parseTokenFile(path, before)
             val pOurs = parseTokenFile(path, ours)

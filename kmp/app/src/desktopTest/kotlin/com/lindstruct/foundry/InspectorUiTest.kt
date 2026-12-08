@@ -81,7 +81,7 @@ class InspectorUiTest {
         ui.onNodeWithText("Blue", substring = false).assertExists()
         inspectorReviewButton().assertIsNotEnabled()
         val before = session.repo.project!!.history.current
-        ui.onNodeWithTag("value-format-toggle").performClick()
+        ui.onNodeWithTag("value-format-json").performClick()
         ui.onNodeWithTag("token-value").assertExists()
         inspectorReviewButton().assertIsNotEnabled()
         ui.runOnIdle {
@@ -89,8 +89,8 @@ class InspectorUiTest {
             val details = session.inspectTokenDetails("color.primary")!!
             assertEquals(JsonPrimitive(.255), details.value.jsonObject.getValue("components").jsonArray[0])
         }
-        ui.onNodeWithTag("value-format-toggle").performClick()
-        ui.onNodeWithText("Link token", substring = false).performClick()
+        ui.onNodeWithTag("value-format-fields").performClick()
+        ui.onNodeWithContentDescription("Link token").performClick()
         ui.onNodeWithTag("dialog-cancel").performClick()
         ui.onNodeWithContentDescription("Close inspector").performClick()
         ui.onNodeWithText("Edit token", substring = false).assertIsFocused()
@@ -103,11 +103,11 @@ class InspectorUiTest {
             session.select("color.accent")
             session.showInspector()
         }
-        ui.onNodeWithTag("value-format-toggle").performClick()
+        ui.onNodeWithTag("value-format-json").performClick()
         ui.runOnIdle {
             assertEquals(""""{color.primary}"""", session.repo.form("inspector:color.accent")["value"])
         }
-        ui.onNodeWithTag("value-format-toggle").performClick()
+        ui.onNodeWithTag("value-format-fields").performClick()
         ui.runOnIdle {
             assertEquals("{color.primary}", session.repo.form("inspector:color.accent")["value"])
         }
@@ -240,7 +240,7 @@ class InspectorUiTest {
             assertEquals(before, session.repo.project!!.history.current)
             assertNotNull(session.repo.form("inspector:color.accent")["value"])
         }
-        ui.onNodeWithText("Link token", substring = false).assertIsFocused()
+        ui.onNodeWithContentDescription("Link token").assertIsFocused()
         inspectorReviewButton().assertIsEnabled()
     }
 
