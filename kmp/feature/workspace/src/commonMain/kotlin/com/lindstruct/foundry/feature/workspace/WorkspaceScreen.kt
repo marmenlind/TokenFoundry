@@ -311,16 +311,24 @@ private fun GitHubConnectionCard(session: FoundrySession, project: ProjectSessio
             )
         } else {
             val prUrl = repoPin.string("pullRequest")
+            val appInstallUrl = sessionInfo?.string("appInstallUrl").orEmpty()
             ActionButton("Check updates", "sync", outlined = true, action = session.sync::checkRepository)
             ActionButton("Save", "merge", filled = true, action = session.reviews::save)
             ReferenceMenu(
                 label = "GitHub actions",
                 sections = listOf(
-                    listOf(
+                    listOfNotNull(
                         PortCommand("View pull request", "north_east", prUrl.isNotBlank()) {
                             session.platform.openUrl(prUrl)
                         },
-                        PortCommand("Manage repository access", "settings") { session.sync.signIn() },
+                        PortCommand("Change repository…", "folder_open") {
+                            session.showDialog(DialogState.GitHubOpen, mapOf("destination" to "true"))
+                        },
+                        appInstallUrl.takeIf { it.isNotBlank() }?.let { url ->
+                            PortCommand("Manage repository access", "open_in_new") {
+                                session.platform.openUrl(url)
+                            }
+                        },
                         PortCommand("Disconnect GitHub", "close") {
                             session.repo.updateProject { it.copy(repository = null) }
                         },

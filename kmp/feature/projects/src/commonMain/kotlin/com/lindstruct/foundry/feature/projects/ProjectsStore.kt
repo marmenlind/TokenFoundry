@@ -44,6 +44,7 @@ data class ProjectStatusBadge(
 data class GitHubAccountState(
     val state: String,
     val login: String,
+    val repositories: List<String> = emptyList(),
     val appInstallUrl: String?,
     val signingIn: Boolean,
     val loading: Boolean,
@@ -220,6 +221,7 @@ class ProjectsStore(val session: FoundrySession) {
         return GitHubAccountState(
             state = info?.string("state").orEmpty().ifEmpty { "signed-out" },
             login = info?.string("login").orEmpty(),
+            repositories = (info?.get("repositories") as? JsonArray)?.map { it.text() }.orEmpty(),
             appInstallUrl = info?.get("appInstallUrl")?.takeUnless { it == JsonNull }?.text(),
             signingIn = session.sync.signingIn,
             loading = session.sync.sessionLoading,

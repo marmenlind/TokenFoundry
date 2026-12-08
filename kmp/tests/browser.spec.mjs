@@ -179,7 +179,8 @@ test('GitHub Worker integration opens a repository and saves changes to a pull r
   await page.goto('/?test');
   await click(page.getByRole('button', { name: 'Open', exact: true }));
   await click(page.getByRole('button', { name: /^GitHub repository/ }));
-  await field(page, 'form-repository', 'example/tokens');
+  await expect(tag(page, 'form-repository')).toBeVisible();
+  await expect(tag(page, 'dialog-confirm')).toBeVisible();
   await click(tag(page, 'dialog-confirm'));
   await expect(tag(page, 'cell-a-Name')).toBeVisible();
   await editValue(page, 'a', '3');

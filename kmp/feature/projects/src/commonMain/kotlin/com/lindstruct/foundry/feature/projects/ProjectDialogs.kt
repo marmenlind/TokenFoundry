@@ -4,11 +4,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -17,6 +21,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.lindstruct.foundry.designsystem.ActionButton
+import com.lindstruct.foundry.designsystem.ActionIcon
 import com.lindstruct.foundry.designsystem.ConnectedListRow
 import com.lindstruct.foundry.designsystem.Field
 import com.lindstruct.foundry.designsystem.MaterialActionList
@@ -316,40 +322,195 @@ fun GitHubOpenDialog(session: FoundrySession, onDismiss: () -> Unit) {
     val root = fields["root"].orEmpty()
     val destination = fields["destination"] == "true"
     val account = store.gitHubAccount()
+    val canChooseRepository = account.connected && account.repositories.isNotEmpty()
+    val selectedRepository = if (repository in account.repositories) {
+        repository
+    } else {
+        account.repositories.firstOrNull().orEmpty()
+    }
+
+    LaunchedEffect(Unit) {
+        if (session.sync.sessionInfo == null && !account.loading && !account.signingIn) {
+            store.refreshSession()
+        }
+    }
+    LaunchedEffect(account.connected, selectedRepository, repository) {
+        if (account.connected && selectedRepository.isNotEmpty() && repository != selectedRepository) {
+            store.setField("github", "repository", selectedRepository)
+        }
+    }
+
     Modal(
-        title = "Open GitHub repository",
+        title = if (destination) "Connect repository" else "Open GitHub repository",
         close = onDismiss,
-        confirmLabel = "Open repository",
-        enabled = !store.busy,
-        onConfirm = { store.openRepository(repository, root, destination) },
-    ) {
-        Field(
-            label = "Repository (owner/name)",
-            value = repository,
-            change = { store.setField("github", "repository", it) },
-            modifier = Modifier.fillMaxWidth().testTag("form-repository"),
-        )
-        Field(
-            label = "Project folder in repository",
-            value = root,
-            change = { store.setField("github", "root", it) },
-            modifier = Modifier.fillMaxWidth().testTag("form-root"),
-        )
-        if (store.hasActiveProject) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(
-                    checked = destination,
-                    onCheckedChange = { store.setField("github", "destination", it.toString()) },
-                )
-                Text("Connect this project to the repository")
+        confirmLabel = if (canChooseRepository) {
+            if (destination) "Connect repository" else "Open repository"
+        } else {
+            null
+        },
+        enabled = !store.busy && selectedRepository.isNotBlank(),
+        onConfirm = { store.openRepository(selectedRepository, root, destination) },
+        leading = {
+            if (canChooseRepository) {
+                account.appInstallUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                    ActionButton(
+                        label = "Manage access",
+                        icon = "open_in_new",
+                        compact = false,
+                        action = { store.openUrl(url) },
+                    )
+                }
             }
-        }
-        TextButton(onClick = store::signIn) {
-            Text("Sign in to GitHub")
-        }
-        account.appInstallUrl?.takeIf { it.isNotBlank() }?.let { url ->
-            TextButton(onClick = { store.openUrl(url) }) {
-                Text("Manage repository access")
+        },
+    ) {
+        when {
+            account.loading && !account.connected -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    Text("Checking GitHub session…", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            account.state == "forbidden" -> {
+                Text(
+                    text = "Your account does not have access to GitHub integration.",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onDismiss, modifier = Modifier.testTag("dialog-cancel")) {
+                        Text("Close")
+                    }
+                }
+            }
+            !account.connected -> {
+                if (account.problem.isNotBlank()) {
+                    Text(
+                        text = account.problem,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Text(
+                    text = if (account.signingIn) {
+                        "Complete GitHub sign-in in the popup window."
+                    } else {
+                        "Sign in to GitHub to see the repositories you can access."
+                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onDismiss, modifier = Modifier.testTag("dialog-cancel")) {
+                        Text("Cancel")
+                    }
+                    if (account.problem.isNotBlank() && !account.signingIn) {
+                        ActionButton(
+                            label = "Retry",
+                            outlined = true,
+                            compact = false,
+                            action = store::refreshSession,
+                        )
+                    }
+                    ActionButton(
+                        label = if (account.signingIn) "Cancel sign-in" else "Sign in to GitHub",
+                        icon = "account_tree",
+                        filled = !account.signingIn,
+                        outlined = account.signingIn,
+                        compact = false,
+                        enabled = !store.busy,
+                        action = { if (account.signingIn) store.cancelSignIn() else store.signIn() },
+                    )
+                }
+            }
+            account.repositories.isEmpty() -> {
+                Text(
+                    text = "Signed in as @${account.login}",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    text = "Install the TokenFoundry GitHub App on the repositories you want to edit, " +
+                        "then refresh this list.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onDismiss, modifier = Modifier.testTag("dialog-cancel")) {
+                        Text("Cancel")
+                    }
+                    ActionButton(
+                        label = "Refresh",
+                        icon = "sync",
+                        outlined = true,
+                        compact = false,
+                        enabled = !account.loading,
+                        action = store::refreshSession,
+                    )
+                    account.appInstallUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                        ActionButton(
+                            label = "Manage repository access",
+                            icon = "open_in_new",
+                            filled = true,
+                            compact = false,
+                            action = { store.openUrl(url) },
+                        )
+                    }
+                }
+            }
+            else -> {
+                Text(
+                    text = "Signed in as @${account.login}",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SelectField(
+                        label = "Repository",
+                        value = selectedRepository,
+                        options = account.repositories.map { it to it },
+                        change = { store.setField("github", "repository", it) },
+                        modifier = Modifier.weight(1f).testTag("form-repository"),
+                    )
+                    ActionIcon(
+                        name = "sync",
+                        label = "Refresh repositories",
+                        enabled = !account.loading && !store.busy,
+                        action = store::refreshSession,
+                    )
+                }
+                Field(
+                    label = "Token folder (optional)",
+                    value = root,
+                    change = { store.setField("github", "root", it) },
+                    modifier = Modifier.fillMaxWidth().testTag("form-root"),
+                )
+                Text(
+                    text = if (destination) {
+                        "Leave empty to use the repository root."
+                    } else {
+                        "Leave empty to scan the repository root."
+                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
         }
     }
