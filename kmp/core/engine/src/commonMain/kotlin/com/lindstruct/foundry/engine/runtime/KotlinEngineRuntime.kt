@@ -205,7 +205,7 @@ class KotlinEngineRuntime : EngineRuntime {
             val origin = origins.lastOrNull()
             val input = displayInput(token.type, token.value)
             val resolvedVal = graph.resolved[path] ?: JsonNull
-            val resolvedInput = displayInput(token.type, if (resolvedVal is JsonNull) null else resolvedVal)
+            val resolvedInput = formatCompactValue(token.type, if (resolvedVal is JsonNull) null else resolvedVal)
             val valStr = str(token.value)
             val isAlias = valStr != null && valStr.startsWith('{')
             val isStructuredRef = token.value is JsonObject && token.value.containsKey("\$ref")
@@ -406,7 +406,7 @@ class KotlinEngineRuntime : EngineRuntime {
                 "value" to token.value,
                 "resolved" to (resolvedVal ?: JsonNull),
                 "input" to JsonPrimitive(displayInput(token.type, token.value)),
-                "resolvedInput" to JsonPrimitive(displayInput(token.type, resolvedVal)),
+                "resolvedInput" to JsonPrimitive(formatCompactValue(token.type, resolvedVal)),
                 "description" to JsonPrimitive(str(token.node["\$description"]).orEmpty()),
                 "inherited" to JsonPrimitive(token.inheritedFrom != null),
                 "deprecated" to depVal,
@@ -1280,11 +1280,11 @@ class KotlinEngineRuntime : EngineRuntime {
             val fields = obj["fields"]?.jsonArray?.map { f ->
                 val fObj = f.jsonObject
                 val updatedF = LinkedHashMap(fObj)
-                updatedF["display"] = JsonPrimitive(displayInput(str(fObj["type"]), fObj["value"]))
+                updatedF["display"] = JsonPrimitive(formatCompactValue(str(fObj["type"]), fObj["value"]))
                 JsonObject(updatedF)
             } ?: emptyList()
             val updated = LinkedHashMap(obj)
-            updated["display"] = JsonPrimitive(displayInput(type, valEl))
+            updated["display"] = JsonPrimitive(formatCompactValue(type, valEl))
             updated["swatch"] = JsonArray(swatchList)
             updated["fields"] = JsonArray(fields)
             JsonObject(updated)

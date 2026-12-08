@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
@@ -34,7 +35,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -42,6 +45,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
@@ -52,6 +56,7 @@ import com.lindstruct.foundry.designsystem.GridCheckbox
 import com.lindstruct.foundry.designsystem.SelectField
 import com.lindstruct.foundry.engine.FoundrySession
 import com.lindstruct.foundry.engine.dialogFormKey
+import com.lindstruct.foundry.engine.runtime.ColorMath
 import com.lindstruct.foundry.model.ColorInfo
 import com.lindstruct.foundry.model.DialogState
 import com.lindstruct.foundry.model.j
@@ -63,9 +68,11 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.round
 import kotlin.math.roundToInt
 
 /** Opens the reference/value picker dialog for a whole token or structured sub-field. */
@@ -407,26 +414,43 @@ fun ColorPickerButton(
                 properties = PopupProperties(focusable = true),
             ) {
                 Surface(
-                    modifier = Modifier.width(280.dp).testTag("color-picker-popup"),
+                    modifier = Modifier.width(300.dp).testTag("color-picker-popup"),
                     shape = MaterialTheme.shapes.medium,
                     shadowElevation = 8.dp,
                     tonalElevation = 3.dp,
                 ) {
+                    val spaceKey = value.string("colorSpace").ifEmpty { "srgb" }
+                    val spaceTitle = ColorMath.colorSpace(spaceKey)?.name ?: spaceKey
                     Column(
                         Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("Choose color", style = MaterialTheme.typography.titleSmall)
-                        ColorPicker(color) { selected ->
-                            val hex = "#" + listOf(selected.red, selected.green, selected.blue)
-                                .joinToString("") { channel ->
-                                    (channel * 255).roundToInt().coerceIn(0, 255)
-                                        .toString(16)
-                                        .padStart(2, '0')
-                                }
-                            change(colorFromHex(session, hex, value))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(16.dp)
+                                    .background(color, CircleShape)
+                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                            )
+                            Text(
+                                "Choose color",
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                spaceTitle,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
-                        ActionButton("Done") { expanded = false }
+                        ColorPicker(value = value, preview = color, onValueChange = change)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            ActionButton("Done") { expanded = false }
+                        }
                     }
                 }
             }
@@ -452,81 +476,418 @@ fun rgbHsv(color: Color): List<Float> {
     return listOf((hue + 360f) % 360f, saturation, high)
 }
 
-@Composable
-private fun ColorPicker(color: Color, change: (Color) -> Unit) {
-    val initial = remember { rgbHsv(color) }
-    var hue by remember { mutableFloatStateOf(initial[0]) }
-    var saturation by remember { mutableFloatStateOf(initial[1]) }
-    var brightness by remember { mutableFloatStateOf(initial[2]) }
-    val currentChange by rememberUpdatedState(change)
-    val onPoint by rememberUpdatedState<(Offset, Float, Float) -> Unit>({ point, width, height ->
-        saturation = (point.x / width).coerceIn(0f, 1f)
-        brightness = 1f - (point.y / height).coerceIn(0f, 1f)
-        currentChange(Color.hsv(hue, saturation, brightness))
-    })
-
-    Canvas(
-        Modifier
-            .fillMaxWidth()
-            .height(160.dp)
-            .testTag("color-saturation-brightness")
-            .pointerInput(Unit) {
-                detectTapGestures { onPoint(it, size.width.toFloat(), size.height.toFloat()) }
-            }
-            .pointerInput(Unit) {
-                detectDragGestures { event, _ ->
-                    event.consume()
-                    onPoint(event.position, size.width.toFloat(), size.height.toFloat())
-                }
-            },
-    ) {
-        drawRect(Color.hsv(hue, 1f, 1f))
-        drawRect(Brush.horizontalGradient(listOf(Color.White, Color.Transparent)))
-        drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black)))
-        drawCircle(
-            color = Color.White,
-            radius = 6.dp.toPx(),
-            center = Offset(saturation * size.width, (1f - brightness) * size.height),
-            style = Stroke(2.dp.toPx()),
-        )
+private fun formatPickerNumber(value: Double, decimals: Int = 2): String {
+    if (!value.isFinite()) return "0"
+    val factor = when (decimals) {
+        0 -> 1.0
+        1 -> 10.0
+        2 -> 100.0
+        else -> 1000.0
     }
+    val rounded = round(value * factor) / factor
+    if (rounded == 0.0) return "0"
+    val asLong = rounded.toLong()
+    if (asLong.toDouble() == rounded) return asLong.toString()
+    val raw = rounded.toString()
+    return if ('.' in raw) raw.trimEnd('0').trimEnd('.') else raw
+}
 
-    Text("Hue", style = MaterialTheme.typography.labelMedium)
-    Slider(
-        value = hue,
-        onValueChange = {
-            hue = it
-            currentChange(Color.hsv(hue, saturation, brightness))
-        },
-        valueRange = 0f..360f,
-        modifier = Modifier
-            .testTag("color-hue")
-            .semantics { contentDescription = "Hue" },
+private fun swatchColorForCoords(spaceKey: String, c0: Double, c1: Double, c2: Double): Color {
+    val obj = JsonObject(
+        mapOf(
+            "colorSpace" to JsonPrimitive(spaceKey),
+            "components" to JsonArray(listOf(JsonPrimitive(c0), JsonPrimitive(c1), JsonPrimitive(c2))),
+        ),
     )
+    val swatch = ColorMath.swatch(obj)
+    return if (swatch.size == 3) {
+        Color(
+            red = swatch[0].toFloat().coerceIn(0f, 1f),
+            green = swatch[1].toFloat().coerceIn(0f, 1f),
+            blue = swatch[2].toFloat().coerceIn(0f, 1f),
+        )
+    } else {
+        Color.Transparent
+    }
+}
 
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf("Red" to color.red, "Green" to color.green, "Blue" to color.blue)
-            .forEachIndexed { index, (label, channel) ->
-                var text by remember(channel) { mutableStateOf((channel * 255).roundToInt().toString()) }
+private fun buildColorWithComponents(
+    original: JsonObject,
+    spaceKey: String,
+    c0: Double,
+    c1: Double,
+    c2: Double,
+): JsonObject {
+    val components = JsonArray(listOf(JsonPrimitive(c0), JsonPrimitive(c1), JsonPrimitive(c2)))
+    val nextMap = LinkedHashMap(original)
+    nextMap["colorSpace"] = JsonPrimitive(spaceKey)
+    nextMap["components"] = components
+    val nextObj = JsonObject(nextMap)
+    if (spaceKey == "srgb") {
+        val hex = ColorMath.colorHex(nextObj)
+        if (hex != null) nextMap["hex"] = JsonPrimitive(hex) else nextMap.remove("hex")
+    } else {
+        nextMap.remove("hex")
+    }
+    return JsonObject(nextMap)
+}
+
+private fun convertSrgbIntoOriginalSpace(original: JsonObject, selected: Color): JsonObject {
+    val spaceKey = original.string("colorSpace").ifEmpty { "srgb" }
+    val srgbObj = buildColorWithComponents(
+        original = original,
+        spaceKey = "srgb",
+        c0 = selected.red.toDouble(),
+        c1 = selected.green.toDouble(),
+        c2 = selected.blue.toDouble(),
+    )
+    if (spaceKey == "srgb") return srgbObj
+    val converted = ColorMath.convertColor(srgbObj, spaceKey) ?: return original
+    val nextMap = LinkedHashMap(original)
+    nextMap["colorSpace"] = JsonPrimitive(spaceKey)
+    nextMap["components"] = converted.components
+    nextMap.remove("hex")
+    return JsonObject(nextMap)
+}
+
+@Composable
+private fun ColorPicker(
+    value: JsonObject,
+    preview: Color,
+    onValueChange: (JsonObject) -> Unit,
+) {
+    val spaceKey = value.string("colorSpace").ifEmpty { "srgb" }
+    val rawComponents = value["components"] as? JsonArray
+    val c0 = (rawComponents?.getOrNull(0) as? JsonPrimitive)?.doubleOrNull ?: 0.0
+    val c1 = (rawComponents?.getOrNull(1) as? JsonPrimitive)?.doubleOrNull ?: 0.0
+    val c2 = (rawComponents?.getOrNull(2) as? JsonPrimitive)?.doubleOrNull ?: 0.0
+
+    val currentValue by rememberUpdatedState(value)
+    val currentChange by rememberUpdatedState(onValueChange)
+
+    val spaceDef = ColorMath.colorSpace(spaceKey)
+    val labels = spaceDef?.components ?: listOf("Red", "Green", "Blue")
+
+    if (spaceKey in setOf("lch", "oklch", "hsl", "hwb", "lab", "oklab")) {
+        val isOklch = spaceKey == "oklch"
+        val isOklab = spaceKey == "oklab"
+        val isLabFamily = spaceKey == "lab" || isOklab
+
+        val sliderLabel = if (isLabFamily) "Lightness" else "Hue"
+        val sliderMax = when {
+            isOklab -> 1f
+            isLabFamily -> 100f
+            else -> 360f
+        }
+        val initialSlider = when (spaceKey) {
+            "hsl", "hwb" -> c0.toFloat()
+            "lab", "oklab" -> c0.toFloat()
+            else -> c2.toFloat()
+        }.coerceIn(0f, sliderMax)
+
+        var sliderVal by remember(spaceKey) { mutableFloatStateOf(initialSlider) }
+        LaunchedEffect(spaceKey, c0, c2) {
+            val external = when (spaceKey) {
+                "hsl", "hwb", "lab", "oklab" -> c0.toFloat()
+                else -> c2.toFloat()
+            }.coerceIn(0f, sliderMax)
+            sliderVal = external
+        }
+
+        val xMax = when (spaceKey) {
+            "oklch" -> 0.4f
+            "lch" -> 150f
+            "hsl", "hwb" -> 100f
+            "lab" -> 125f
+            "oklab" -> 0.4f
+            else -> 1f
+        }
+        val xMin = if (isLabFamily) -xMax else 0f
+        val yMax = when (spaceKey) {
+            "oklch" -> 1f
+            "lch", "hsl", "hwb" -> 100f
+            "lab" -> 125f
+            "oklab" -> 0.4f
+            else -> 1f
+        }
+        val yMin = if (isLabFamily) -yMax else 0f
+
+        val currentX = when (spaceKey) {
+            "hsl", "hwb", "lab", "oklab" -> c1.toFloat()
+            else -> c1.toFloat()
+        }.coerceIn(xMin, xMax)
+        val currentY = when (spaceKey) {
+            "lch", "oklch" -> c0.toFloat()
+            "hsl" -> c2.toFloat()
+            "hwb" -> c2.toFloat()
+            else -> c2.toFloat()
+        }.coerceIn(yMin, yMax)
+
+        fun emitSpaceCoords(x: Float, y: Float, slider: Float) {
+            val nextObj = when (spaceKey) {
+                "lch", "oklch" -> buildColorWithComponents(
+                    currentValue,
+                    spaceKey,
+                    y.toDouble(),
+                    x.toDouble(),
+                    slider.toDouble(),
+                )
+                "hsl", "hwb" -> buildColorWithComponents(
+                    currentValue,
+                    spaceKey,
+                    slider.toDouble(),
+                    x.toDouble(),
+                    y.toDouble(),
+                )
+                else -> buildColorWithComponents(
+                    currentValue,
+                    spaceKey,
+                    slider.toDouble(),
+                    x.toDouble(),
+                    y.toDouble(),
+                )
+            }
+            currentChange(nextObj)
+        }
+
+        val onPlanePoint by rememberUpdatedState<(Offset, Float, Float) -> Unit>({ point, width, height ->
+            val fx = (point.x / width).coerceIn(0f, 1f)
+            val fy = (point.y / height).coerceIn(0f, 1f)
+            val nextX = xMin + fx * (xMax - xMin)
+            val nextY = if (spaceKey == "hwb") {
+                yMin + fy * (yMax - yMin)
+            } else {
+                yMax - fy * (yMax - yMin)
+            }
+            emitSpaceCoords(nextX, nextY, sliderVal)
+        })
+
+        Canvas(
+            Modifier
+                .fillMaxWidth()
+                .height(160.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+                .testTag("color-saturation-brightness")
+                .pointerInput(Unit) {
+                    detectTapGestures { onPlanePoint(it, size.width.toFloat(), size.height.toFloat()) }
+                }
+                .pointerInput(Unit) {
+                    detectDragGestures { event, _ ->
+                        event.consume()
+                        onPlanePoint(event.position, size.width.toFloat(), size.height.toFloat())
+                    }
+                },
+        ) {
+            val cols = 24
+            val rows = 16
+            val cellW = size.width / cols
+            val cellH = size.height / rows
+            for (gx in 0 until cols) {
+                val fx = (gx + 0.5f) / cols
+                val sx = xMin + fx * (xMax - xMin)
+                for (gy in 0 until rows) {
+                    val fy = (gy + 0.5f) / rows
+                    val sy = if (spaceKey == "hwb") {
+                        yMin + fy * (yMax - yMin)
+                    } else {
+                        yMax - fy * (yMax - yMin)
+                    }
+                    val cellColor = when (spaceKey) {
+                        "lch", "oklch" -> swatchColorForCoords(
+                            spaceKey,
+                            sy.toDouble(),
+                            sx.toDouble(),
+                            sliderVal.toDouble(),
+                        )
+                        "hsl", "hwb" -> swatchColorForCoords(
+                            spaceKey,
+                            sliderVal.toDouble(),
+                            sx.toDouble(),
+                            sy.toDouble(),
+                        )
+                        else -> swatchColorForCoords(
+                            spaceKey,
+                            sliderVal.toDouble(),
+                            sx.toDouble(),
+                            sy.toDouble(),
+                        )
+                    }
+                    drawRect(
+                        color = cellColor,
+                        topLeft = Offset(gx * cellW, gy * cellH),
+                        size = Size(cellW + 0.8f, cellH + 0.8f),
+                    )
+                }
+            }
+            val dotFx = ((currentX - xMin) / (xMax - xMin)).coerceIn(0f, 1f)
+            val dotFy = if (spaceKey == "hwb") {
+                ((currentY - yMin) / (yMax - yMin)).coerceIn(0f, 1f)
+            } else {
+                ((yMax - currentY) / (yMax - yMin)).coerceIn(0f, 1f)
+            }
+            drawCircle(
+                color = Color.White,
+                radius = 6.dp.toPx(),
+                center = Offset(dotFx * size.width, dotFy * size.height),
+                style = Stroke(2.dp.toPx()),
+            )
+        }
+
+        Text(sliderLabel, style = MaterialTheme.typography.labelMedium)
+        Slider(
+            value = sliderVal,
+            onValueChange = {
+                sliderVal = it
+                emitSpaceCoords(currentX, currentY, it)
+            },
+            valueRange = 0f..sliderMax,
+            modifier = Modifier
+                .testTag("color-hue")
+                .semantics { contentDescription = sliderLabel },
+        )
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val coords = listOf(c0, c1, c2)
+            labels.forEachIndexed { index, label ->
+                val channel = coords[index]
+                val decimals = if (isOklch || isOklab) 3 else 2
+                var text by remember(spaceKey, index, channel) {
+                    mutableStateOf(formatPickerNumber(channel, decimals))
+                }
                 OutlinedTextField(
                     value = text,
                     onValueChange = { next ->
                         text = next
-                        next.toIntOrNull()?.takeIf { it in 0..255 }?.let { number ->
-                            val rgb = mutableListOf(color.red, color.green, color.blue)
-                            rgb[index] = number / 255f
-                            val nextColor = Color(rgb[0], rgb[1], rgb[2])
-                            val hsv = rgbHsv(nextColor)
-                            hue = hsv[0]
-                            saturation = hsv[1]
-                            brightness = hsv[2]
-                            currentChange(nextColor)
+                        next.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { number ->
+                            val updated = coords.toMutableList()
+                            updated[index] = number
+                            currentChange(
+                                buildColorWithComponents(
+                                    currentValue,
+                                    spaceKey,
+                                    updated[0],
+                                    updated[1],
+                                    updated[2],
+                                ),
+                            )
                         }
                     },
-                    label = { Text(label) },
+                    label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
             }
+        }
+    } else {
+        val initial = remember(spaceKey) { rgbHsv(preview) }
+        var hue by remember { mutableFloatStateOf(initial[0]) }
+        var saturation by remember { mutableFloatStateOf(initial[1]) }
+        var brightness by remember { mutableFloatStateOf(initial[2]) }
+        val onPoint by rememberUpdatedState<(Offset, Float, Float) -> Unit>({ point, width, height ->
+            saturation = (point.x / width).coerceIn(0f, 1f)
+            brightness = 1f - (point.y / height).coerceIn(0f, 1f)
+            currentChange(convertSrgbIntoOriginalSpace(currentValue, Color.hsv(hue, saturation, brightness)))
+        })
+
+        Canvas(
+            Modifier
+                .fillMaxWidth()
+                .height(160.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .testTag("color-saturation-brightness")
+                .pointerInput(Unit) {
+                    detectTapGestures { onPoint(it, size.width.toFloat(), size.height.toFloat()) }
+                }
+                .pointerInput(Unit) {
+                    detectDragGestures { event, _ ->
+                        event.consume()
+                        onPoint(event.position, size.width.toFloat(), size.height.toFloat())
+                    }
+                },
+        ) {
+            drawRect(Color.hsv(hue, 1f, 1f))
+            drawRect(Brush.horizontalGradient(listOf(Color.White, Color.Transparent)))
+            drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black)))
+            drawCircle(
+                color = Color.White,
+                radius = 6.dp.toPx(),
+                center = Offset(saturation * size.width, (1f - brightness) * size.height),
+                style = Stroke(2.dp.toPx()),
+            )
+        }
+
+        Text("Hue", style = MaterialTheme.typography.labelMedium)
+        Slider(
+            value = hue,
+            onValueChange = {
+                hue = it
+                currentChange(convertSrgbIntoOriginalSpace(currentValue, Color.hsv(hue, saturation, brightness)))
+            },
+            valueRange = 0f..360f,
+            modifier = Modifier
+                .testTag("color-hue")
+                .semantics { contentDescription = "Hue" },
+        )
+
+        if (spaceKey == "srgb") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("Red" to preview.red, "Green" to preview.green, "Blue" to preview.blue)
+                    .forEachIndexed { index, (label, channel) ->
+                        var text by remember(channel) { mutableStateOf((channel * 255).roundToInt().toString()) }
+                        OutlinedTextField(
+                            value = text,
+                            onValueChange = { next ->
+                                text = next
+                                next.toIntOrNull()?.takeIf { it in 0..255 }?.let { number ->
+                                    val rgb = mutableListOf(preview.red, preview.green, preview.blue)
+                                    rgb[index] = number / 255f
+                                    val nextColor = Color(rgb[0], rgb[1], rgb[2])
+                                    val hsv = rgbHsv(nextColor)
+                                    hue = hsv[0]
+                                    saturation = hsv[1]
+                                    brightness = hsv[2]
+                                    currentChange(convertSrgbIntoOriginalSpace(currentValue, nextColor))
+                                }
+                            },
+                            label = { Text(label) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+            }
+        } else {
+            val coords = listOf(c0, c1, c2)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                labels.forEachIndexed { index, label ->
+                    val channel = coords[index]
+                    var text by remember(spaceKey, index, channel) {
+                        mutableStateOf(formatPickerNumber(channel, 3))
+                    }
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { next ->
+                            text = next
+                            next.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { number ->
+                                val updated = coords.toMutableList()
+                                updated[index] = number
+                                currentChange(
+                                    buildColorWithComponents(
+                                        currentValue,
+                                        spaceKey,
+                                        updated[0],
+                                        updated[1],
+                                        updated[2],
+                                    ),
+                                )
+                            }
+                        },
+                        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
     }
 }

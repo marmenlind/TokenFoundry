@@ -349,10 +349,8 @@ private fun tokenDisplayValue(node: JsonObject?): JsonElement? {
     return if (ref != null) JsonObject(mapOf("\$ref" to JsonPrimitive(ref))) else null
 }
 
-private fun compactDisplay(type: String?, value: JsonElement?): String {
-    if (value == null || value is JsonNull) return ""
-    return displayInput(type, value).replace('\n', ' ').trim()
-}
+private fun compactDisplay(type: String?, value: JsonElement?): String =
+    formatCompactValue(type, value)
 
 private fun colorSwatch(type: String?, value: JsonElement?): List<Double> {
     if (type != "color" || value == null || value is JsonNull) return emptyList()

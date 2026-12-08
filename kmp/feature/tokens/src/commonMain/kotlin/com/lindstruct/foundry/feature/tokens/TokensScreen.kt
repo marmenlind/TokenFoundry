@@ -124,6 +124,7 @@ import com.lindstruct.foundry.designsystem.ToolbarHint
 import com.lindstruct.foundry.designsystem.GridCheckbox
 import com.lindstruct.foundry.designsystem.horizontalResizePointer
 import com.lindstruct.foundry.engine.FoundrySession
+import com.lindstruct.foundry.engine.runtime.formatCompactValue
 import com.lindstruct.foundry.model.Column
 import com.lindstruct.foundry.model.DialogState
 import com.lindstruct.foundry.model.GridState
@@ -132,6 +133,7 @@ import com.lindstruct.foundry.model.WorkspaceRoute
 import com.lindstruct.foundry.model.j
 import com.lindstruct.foundry.model.obj
 import com.lindstruct.foundry.model.tokenTypes
+import com.lindstruct.foundry.model.wireJson
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -1078,12 +1080,21 @@ private fun TokenGrid(
                                             )
                                             Spacer(Modifier.width(6.dp))
                                         }
+                                        val rawValueText = if (row.type == "color" &&
+                                            row.input.trimStart().startsWith("{")
+                                        ) {
+                                            runCatching {
+                                                formatCompactValue("color", wireJson.parseToJsonElement(row.input))
+                                            }.getOrNull().orEmpty()
+                                        } else {
+                                            ""
+                                        }.ifEmpty { row.displayValue.ifEmpty { row.input.replace('\n', ' ') } }
                                         val cellText = when (column) {
                                             Column.Name -> row.path
-                                            Column.Value -> row.displayValue.ifEmpty { row.input.replace('\n', ' ') }
+                                            Column.Value -> rawValueText
                                             Column.Resolved -> row.displayResolved
                                                 .ifEmpty { row.resolvedInput.replace('\n', ' ') }
-                                                .ifEmpty { row.displayValue.ifEmpty { row.input.replace('\n', ' ') } }
+                                                .ifEmpty { rawValueText }
                                             Column.Type -> row.type
                                             Column.Description -> row.description
                                             Column.Check -> ""

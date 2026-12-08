@@ -1,22 +1,34 @@
 package com.lindstruct.foundry.feature.changes
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.lindstruct.foundry.designsystem.ActionButton
@@ -25,9 +37,12 @@ import com.lindstruct.foundry.designsystem.LocalCodeFont
 import com.lindstruct.foundry.designsystem.MaterialActionList
 import com.lindstruct.foundry.designsystem.Modal
 import com.lindstruct.foundry.engine.FoundrySession
+import com.lindstruct.foundry.engine.runtime.ColorMath
+import com.lindstruct.foundry.engine.runtime.formatCompactValue
 import com.lindstruct.foundry.model.PendingReview
 import com.lindstruct.foundry.model.ReviewImpactItem
 import com.lindstruct.foundry.model.string
+import kotlinx.serialization.json.JsonElement
 
 @Composable
 fun ReviewDialog(session: FoundrySession, pending: PendingReview) {
@@ -130,40 +145,53 @@ fun ReviewDialog(session: FoundrySession, pending: PendingReview) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                BoxWithConstraints(Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
-                    val minLineWidth = maxWidth
-                    val horizontalScroll = rememberScrollState()
-                    LazyColumn(
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 400.dp)
-                            .horizontalScroll(horizontalScroll)
-                            .testTag("review-diff"),
-                    ) {
-                        itemsIndexed(diffLines) { _, line ->
-                            val added = line.startsWith("+") && !line.startsWith("+++")
-                            val removed = line.startsWith("-") && !line.startsWith("---")
-                            val bg = when {
-                                added -> MaterialTheme.colorScheme.tertiaryContainer
-                                removed -> MaterialTheme.colorScheme.errorContainer
-                                else -> MaterialTheme.colorScheme.surface
+                val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    BoxWithConstraints(Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
+                        val minLineWidth = maxWidth
+                        val horizontalScroll = rememberScrollState()
+                        LazyColumn(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 400.dp)
+                                .horizontalScroll(horizontalScroll)
+                                .testTag("review-diff"),
+                        ) {
+                            itemsIndexed(diffLines) { _, line ->
+                                val added = line.startsWith("+") && !line.startsWith("+++")
+                                val removed = line.startsWith("-") && !line.startsWith("---")
+                                val hunk = line.startsWith("@@")
+                                val fileHeader = line.startsWith("---") || line.startsWith("+++")
+                                val bg = when {
+                                    added -> if (dark) Color(0xFF1A3323) else Color(0xFFE6F4EA)
+                                    removed -> if (dark) Color(0xFF3C1F22) else Color(0xFFFCE8E6)
+                                    hunk -> MaterialTheme.colorScheme.surfaceContainer
+                                    else -> Color.Transparent
+                                }
+                                val fg = when {
+                                    added -> if (dark) Color(0xFF81C995) else Color(0xFF137333)
+                                    removed -> if (dark) Color(0xFFF28B82) else Color(0xFFA50E0E)
+                                    hunk -> MaterialTheme.colorScheme.primary
+                                    fileHeader -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    else -> MaterialTheme.colorScheme.onSurface
+                                }
+                                Text(
+                                    text = line.ifEmpty { " " },
+                                    modifier = Modifier
+                                        .widthIn(min = minLineWidth)
+                                        .background(bg)
+                                        .padding(horizontal = 12.dp, vertical = 1.dp),
+                                    color = fg,
+                                    fontFamily = LocalCodeFont.current,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    softWrap = false,
+                                )
                             }
-                            val fg = when {
-                                added -> MaterialTheme.colorScheme.onTertiaryContainer
-                                removed -> MaterialTheme.colorScheme.onErrorContainer
-                                else -> MaterialTheme.colorScheme.onSurface
-                            }
-                            Text(
-                                text = line.ifEmpty { " " },
-                                modifier = Modifier
-                                    .widthIn(min = minLineWidth)
-                                    .background(bg)
-                                    .padding(horizontal = 12.dp),
-                                color = fg,
-                                fontFamily = LocalCodeFont.current,
-                                style = MaterialTheme.typography.bodySmall,
-                                softWrap = false,
-                            )
                         }
                     }
                 }
@@ -175,37 +203,112 @@ fun ReviewDialog(session: FoundrySession, pending: PendingReview) {
 @Composable
 private fun ReviewValues(records: List<ReviewImpactItem>) {
     if (records.isEmpty()) return
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .padding(8.dp),
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Text("Token", Modifier.weight(2f))
-        Text("Before", Modifier.weight(1f))
-        Text("After", Modifier.weight(1f))
-    }
-    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
-        itemsIndexed(records, key = { index, item -> "$index:${item.path}" }) { _, row ->
-            Row(Modifier.fillMaxWidth().padding(8.dp)) {
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 Text(
-                    row.path,
-                    Modifier.weight(2f),
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = LocalCodeFont.current,
+                    "Token",
+                    Modifier.weight(1.4f),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    row.beforeProblem ?: row.before.toString(),
+                    "Before",
                     Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    row.afterProblem ?: row.after.toString(),
+                    "After",
                     Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             HorizontalDivider()
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
+                itemsIndexed(records, key = { index, item -> "$index:${item.path}" }) { index, row ->
+                    if (index > 0) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            row.path,
+                            Modifier.weight(1.4f),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = LocalCodeFont.current,
+                        )
+                        ReviewValueCell(
+                            value = row.before,
+                            problem = row.beforeProblem,
+                            modifier = Modifier.weight(1f),
+                        )
+                        ReviewValueCell(
+                            value = row.after,
+                            problem = row.afterProblem,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun ReviewValueCell(
+    value: JsonElement,
+    problem: String?,
+    modifier: Modifier = Modifier,
+) {
+    if (problem != null) {
+        Text(
+            problem,
+            modifier = modifier,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+        return
+    }
+    val formatted = remember(value) { formatCompactValue(null, value).ifEmpty { "—" } }
+    val swatch = remember(value) { ColorMath.swatch(value) }
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (swatch.size == 3) {
+            val swatchColor = Color(
+                red = swatch[0].toFloat().coerceIn(0f, 1f),
+                green = swatch[1].toFloat().coerceIn(0f, 1f),
+                blue = swatch[2].toFloat().coerceIn(0f, 1f),
+            )
+            Box(
+                Modifier
+                    .size(12.dp)
+                    .background(swatchColor, CircleShape)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+            )
+        }
+        Text(
+            formatted,
+            style = MaterialTheme.typography.bodySmall,
+            fontFamily = LocalCodeFont.current,
+        )
     }
 }

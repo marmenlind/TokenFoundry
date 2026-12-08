@@ -311,7 +311,7 @@ private fun GitHubConnectionCard(session: FoundrySession, project: ProjectSessio
             )
         } else {
             val prUrl = repoPin.string("pullRequest")
-            val appInstallUrl = sessionInfo?.string("appInstallUrl").orEmpty()
+            val appInstallUrl = sessionInfo.string("appInstallUrl")
             ActionButton("Check updates", "sync", outlined = true, action = session.sync::checkRepository)
             ActionButton("Save", "merge", filled = true, action = session.reviews::save)
             ReferenceMenu(

@@ -1878,14 +1878,14 @@ fun referenceChoices(
                 type = tokenType,
                 value = resolvedValue ?: JsonNull,
                 whole = whole,
-                display = displayInput(token.type, resolvedValue),
+                display = formatCompactValue(token.type, resolvedValue),
                 swatch = if (token.type == "color") ColorMath.swatch(resolvedValue) else emptyList(),
                 fields = fields.map { field ->
                     ReferenceFieldChoice(
                         field = field.field,
                         value = field.value,
                         type = field.type,
-                        display = displayInput(field.type, field.value),
+                        display = formatCompactValue(field.type, field.value),
                     )
                 },
             ),

@@ -4,6 +4,7 @@ package com.lindstruct.foundry.feature.tokens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,7 +18,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
@@ -47,6 +50,7 @@ import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lindstruct.foundry.designsystem.ActionButton
 import com.lindstruct.foundry.designsystem.ActionIcon
@@ -58,16 +62,23 @@ import com.lindstruct.foundry.designsystem.MaterialLazyActionList
 import com.lindstruct.foundry.designsystem.MaterialListRowScope
 import com.lindstruct.foundry.designsystem.MaterialListState
 import com.lindstruct.foundry.designsystem.Modal
+import com.lindstruct.foundry.designsystem.SelectField
 import com.lindstruct.foundry.designsystem.Symbol
 import com.lindstruct.foundry.designsystem.materialListAction
 import com.lindstruct.foundry.engine.FoundrySession
 import com.lindstruct.foundry.engine.dialogFromFormKey
+import com.lindstruct.foundry.engine.runtime.ColorMath
 import com.lindstruct.foundry.model.ReferenceChoicesResult
 import com.lindstruct.foundry.model.TokenDetails
 import com.lindstruct.foundry.model.j
 import com.lindstruct.foundry.model.obj
+import com.lindstruct.foundry.model.prettyJson
+import com.lindstruct.foundry.model.string
 import com.lindstruct.foundry.model.text
+import com.lindstruct.foundry.model.tokenTypes
 import com.lindstruct.foundry.model.wireJson
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -91,8 +102,19 @@ fun ReferencePickerDialog(session: FoundrySession, onDismiss: () -> Unit) {
     var selected by remember { mutableStateOf("") }
     var parts by remember { mutableStateOf(emptyList<String>()) }
     var fieldToken by remember { mutableStateOf("") }
-    var literal by remember { mutableStateOf(fields["literal"] == "true") }
-    var literalText by remember { mutableStateOf("") }
+    var literal by remember(fields["literal"], fields["owner"], fields["sourceField"]) {
+        mutableStateOf(fields["literal"] == "true")
+    }
+    var literalType by remember(fields["type"]) { mutableStateOf(fields["type"].orEmpty()) }
+    var literalText by remember(fields["owner"], fields["sourceField"]) { mutableStateOf("") }
+    var literalColor by remember(fields["source"], fields["type"]) {
+        mutableStateOf(
+            obj(
+                "colorSpace" to "srgb".j(),
+                "components" to JsonArray(listOf(JsonPrimitive(0), JsonPrimitive(0), JsonPrimitive(0))),
+            ),
+        )
+    }
     var problem by remember { mutableStateOf("") }
 
     val searchFocus = remember { FocusRequester() }
@@ -186,7 +208,11 @@ fun ReferencePickerDialog(session: FoundrySession, onDismiss: () -> Unit) {
             } else {
                 ownerFields["value"] ?: details?.input ?: session.selected?.input.orEmpty()
             }
-            val rootType = ownerFields["type"] ?: details?.type ?: session.selected?.type.orEmpty()
+            val rootType = if (literal && sourceParts.isEmpty() && literalType.isNotEmpty()) {
+                literalType
+            } else {
+                ownerFields["type"] ?: details?.type ?: session.selected?.type.orEmpty()
+            }
             val args = obj(
                 "file" to fields["file"].orEmpty().j(),
                 "path" to selected.j(),
@@ -212,7 +238,7 @@ fun ReferencePickerDialog(session: FoundrySession, onDismiss: () -> Unit) {
                     args = JsonObject(
                         args + mapOf(
                             "input" to literalText.j(),
-                            "inputType" to fields["type"].orEmpty().j(),
+                            "inputType" to literalType.ifEmpty { fields["type"].orEmpty() }.j(),
                         ),
                     ),
                 )
@@ -221,6 +247,13 @@ fun ReferencePickerDialog(session: FoundrySession, onDismiss: () -> Unit) {
                 val isAlias = value is JsonPrimitive && value.isString && value.content.startsWith("{") ||
                     value is JsonObject && value.containsKey("\$ref")
                 check(!isAlias) { "Enter a literal value or choose Link token." }
+                if (sourceParts.isEmpty() &&
+                    owner.isNotEmpty() &&
+                    owner != "inline" &&
+                    literalType != fields["type"].orEmpty()
+                ) {
+                    session.repo.setField(owner, "type", literalType)
+                }
             }
             writeOwnerValue(session, owner, value.text())
             if (owner.isNotEmpty() && owner != "inline") {
@@ -259,11 +292,96 @@ fun ReferencePickerDialog(session: FoundrySession, onDismiss: () -> Unit) {
         },
     ) {
         if (literal) {
+            fun applyColorChoice(nextColor: JsonObject) {
+                literalColor = nextColor
+                val hex = if (nextColor.string("colorSpace") == "srgb" && nextColor["alpha"] == null) {
+                    ColorMath.colorHex(nextColor)
+                } else {
+                    null
+                }
+                literalText = hex ?: prettyJson.encodeToString(JsonElement.serializer(), nextColor)
+                problem = ""
+            }
+            if (sourceParts.isEmpty()) {
+                SelectField(
+                    label = "Token type",
+                    value = literalType,
+                    options = listOf("" to "From group or linked token") + tokenTypes.map { it to it },
+                    change = { next ->
+                        literalType = next
+                        problem = ""
+                    },
+                    outlined = true,
+                )
+            }
+            if (literalType == "color") {
+                val resolvedColorObj = (sourceDetails?.resolved as? JsonObject)?.takeIf {
+                    it.containsKey("colorSpace") && it["components"] is JsonArray
+                }
+                val currentSpace = literalColor.string("colorSpace").ifEmpty { "srgb" }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SelectField(
+                        label = "Color space",
+                        value = currentSpace,
+                        options = ColorMath.colorSpaces.entries.map { (key, def) -> key to def.name },
+                        change = { space ->
+                            val converted = ColorMath.convertColor(literalColor, space)
+                            if (converted != null) {
+                                val nextMap = LinkedHashMap(literalColor)
+                                nextMap["colorSpace"] = space.j()
+                                nextMap["components"] = converted.components
+                                if (space != "srgb") nextMap.remove("hex")
+                                applyColorChoice(JsonObject(nextMap))
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    ColorPickerButton(session, literalColor) { next -> applyColorChoice(next) }
+                }
+                if (currentSpace != "srgb") {
+                    val spaceDef = ColorMath.colorSpace(currentSpace)
+                    val labels = spaceDef?.components ?: listOf("Component 1", "Component 2", "Component 3")
+                    val comps = (literalColor["components"] as? JsonArray).orEmpty()
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        labels.forEachIndexed { idx, label ->
+                            val raw = (comps.getOrNull(idx) as? JsonPrimitive)?.content.orEmpty()
+                            DenseField(
+                                label = label,
+                                value = raw,
+                                change = { text ->
+                                    text.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { num ->
+                                        val nextComps = MutableList(3) { i -> comps.getOrNull(i) ?: JsonPrimitive(0) }
+                                        nextComps[idx] = JsonPrimitive(num)
+                                        val nextMap = LinkedHashMap(literalColor)
+                                        nextMap["components"] = JsonArray(nextComps)
+                                        nextMap.remove("hex")
+                                        applyColorChoice(JsonObject(nextMap))
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+                if (resolvedColorObj != null && literalText.isEmpty()) {
+                    ActionButton("Use resolved value") { applyColorChoice(resolvedColorObj) }
+                }
+            }
             Field(
                 label = "Value",
                 value = literalText,
-                change = {
-                    literalText = it
+                change = { next ->
+                    literalText = next
+                    if (literalType == "color") {
+                        runCatching {
+                            val parsed = wireJson.parseToJsonElement(next)
+                            if (parsed is JsonObject && parsed.containsKey("colorSpace")) literalColor = parsed
+                        }
+                    }
                     problem = ""
                 },
                 modifier = Modifier
@@ -273,7 +391,7 @@ fun ReferencePickerDialog(session: FoundrySession, onDismiss: () -> Unit) {
                 singleLine = false,
             )
             Text(
-                "Enter a ${fields["type"].orEmpty().ifBlank { "token" }} value.",
+                "Enter a ${literalType.ifBlank { "token" }} value.",
                 style = MaterialTheme.typography.bodySmall,
             )
         } else {
@@ -308,6 +426,7 @@ fun ReferencePickerDialog(session: FoundrySession, onDismiss: () -> Unit) {
                     .fillMaxWidth()
                     .height(400.dp)
                     .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
                     .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
             ) {
                 GroupList(
@@ -328,17 +447,29 @@ fun ReferencePickerDialog(session: FoundrySession, onDismiss: () -> Unit) {
                     tagPrefix = "reference-group",
                 )
                 VerticalDivider()
-                Column(Modifier.weight(1f).fillMaxHeight().testTag("reference-results")) {
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                        .testTag("reference-results"),
+                ) {
                     Text(
                         text = chosen?.path ?: current.ifBlank { "All tokens" },
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.bodySmall,
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    HorizontalDivider()
                     if (chosen != null) {
-                        ActionButton("Back to tokens", "arrow_back") { fieldToken = "" }
+                        ActionButton(
+                            "Back to tokens",
+                            "arrow_back",
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) { fieldToken = "" }
                     }
 
                     if (chosen != null) {
@@ -368,6 +499,13 @@ fun ReferencePickerDialog(session: FoundrySession, onDismiss: () -> Unit) {
                                     ListItem(
                                         selected = checked,
                                         onClick = choose,
+                                        colors = ListItemDefaults.colors(
+                                            containerColor = if (checked) {
+                                                MaterialTheme.colorScheme.secondaryContainer
+                                            } else {
+                                                Color.Transparent
+                                            },
+                                        ),
                                         modifier = Modifier
                                             .materialListAction(selected = checked, onActivate = choose)
                                             .testTag("reference-field-" + path.joinToString("/")),
@@ -378,6 +516,9 @@ fun ReferencePickerDialog(session: FoundrySession, onDismiss: () -> Unit) {
                                     ) {
                                         Text(path.joinToString(" · "))
                                     }
+                                    HorizontalDivider(
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                                    )
                                 }
                             }
                         }
@@ -434,6 +575,8 @@ fun ReferencePickerDialog(session: FoundrySession, onDismiss: () -> Unit) {
                                                 text = token.display,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis,
                                                 fontFamily = LocalCodeFont.current,
                                             )
                                         }
@@ -455,6 +598,13 @@ fun ReferencePickerDialog(session: FoundrySession, onDismiss: () -> Unit) {
                                             ListItem(
                                                 selected = checked,
                                                 onClick = choose,
+                                                colors = ListItemDefaults.colors(
+                                                    containerColor = if (checked) {
+                                                        MaterialTheme.colorScheme.secondaryContainer
+                                                    } else {
+                                                        Color.Transparent
+                                                    },
+                                                ),
                                                 modifier = primary,
                                                 leadingContent = { RadioButton(checked, onClick = null) },
                                                 trailingContent = preview,
@@ -463,6 +613,13 @@ fun ReferencePickerDialog(session: FoundrySession, onDismiss: () -> Unit) {
                                         } else {
                                             ListItem(
                                                 onClick = choose,
+                                                colors = ListItemDefaults.colors(
+                                                    containerColor = if (selected == path) {
+                                                        MaterialTheme.colorScheme.secondaryContainer
+                                                    } else {
+                                                        Color.Transparent
+                                                    },
+                                                ),
                                                 modifier = primary.semantics {
                                                     if (selected == path) {
                                                         stateDescription = "Contains selected field"

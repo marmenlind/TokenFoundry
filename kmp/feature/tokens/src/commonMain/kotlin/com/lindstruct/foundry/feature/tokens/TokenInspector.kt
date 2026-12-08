@@ -1,12 +1,17 @@
 package com.lindstruct.foundry.feature.tokens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
@@ -25,9 +30,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lindstruct.foundry.designsystem.ActionButton
 import com.lindstruct.foundry.designsystem.ActionIcon
@@ -176,6 +183,7 @@ fun TokenInspector(session: FoundrySession, modifier: Modifier = Modifier) {
                 write = { session.repo.setField(kind, "value", it) },
                 invalid = invalid,
                 resolvedHint = summary.resolvedInput,
+                resolvedSwatch = summary.swatch,
             )
             DenseField(
                 label = "Token description",
@@ -321,6 +329,7 @@ fun ValueEditor(
     write: (String) -> Unit,
     invalid: MutableMap<String, Boolean>,
     resolvedHint: String = "",
+    resolvedSwatch: List<Double> = emptyList(),
 ) {
     val fields = session.repo.form(owner)
     val json = fields["valueMode"] == "json"
@@ -468,7 +477,37 @@ fun ValueEditor(
                 },
             )
             if (resolvedHint.isNotBlank()) {
-                Text("Resolved  $resolvedHint", style = MaterialTheme.typography.bodySmall)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        "Resolved",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (resolvedSwatch.size == 3) {
+                        val swatchColor = Color(
+                            red = resolvedSwatch[0].toFloat().coerceIn(0f, 1f),
+                            green = resolvedSwatch[1].toFloat().coerceIn(0f, 1f),
+                            blue = resolvedSwatch[2].toFloat().coerceIn(0f, 1f),
+                        )
+                        Box(
+                            Modifier
+                                .size(12.dp)
+                                .background(swatchColor, CircleShape)
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                        )
+                    }
+                    Text(
+                        resolvedHint,
+                        fontFamily = LocalCodeFont.current,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             ActionButton("Enter a value", modifier = Modifier.focusRequester(literalFocus)) {
                 returnFromLiteral = true

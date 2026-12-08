@@ -814,6 +814,58 @@ fun displayInput(type: String?, value: JsonElement?): String {
     return jsPrettyJson.encodeToString(JsonElement.serializer(), value)
 }
 
+private fun formatCompactNumber(value: Double, decimals: Int): String {
+    if (!value.isFinite()) return value.toString()
+    val factor = when (decimals) {
+        0 -> 1.0
+        1 -> 10.0
+        2 -> 100.0
+        else -> 1000.0
+    }
+    val rounded = kotlin.math.round(value * factor) / factor
+    if (rounded == 0.0) return "0"
+    val asLong = rounded.toLong()
+    if (asLong.toDouble() == rounded) return asLong.toString()
+    val str = rounded.toString()
+    return if ('.' in str) str.trimEnd('0').trimEnd('.') else str
+}
+
+/** Formats any resolved or authored token value into a compact single-line display string. */
+fun formatCompactValue(type: String?, value: JsonElement?): String {
+    if (value == null || value is JsonNull) return ""
+    if (value is JsonObject && value.containsKey("colorSpace")) {
+        val space = value["colorSpace"]?.asJsonString().orEmpty()
+        val components = value["components"] as? JsonArray
+        if (space.isNotEmpty() && components != null && components.size == 3 &&
+            components.all { it is JsonPrimitive && (it.content == "none" || it.doubleOrNull != null) }
+        ) {
+            val alpha = value["alpha"]?.asFiniteDouble()?.takeIf { it < 1.0 }
+            val alphaSuffix = alpha?.let { " / ${formatCompactNumber(it * 100.0, 2)}%" }.orEmpty()
+            val hex = if (space == "srgb") colorHex(value) else null
+            if (hex != null) return "$hex$alphaSuffix"
+            val unitLike = space in setOf("lch", "lab", "hsl", "hwb")
+            val formattedParts = components.map { part ->
+                val prim = part as JsonPrimitive
+                val num = prim.doubleOrNull
+                when {
+                    prim.isString -> prim.content
+                    num != null -> formatCompactNumber(num, if (unitLike || kotlin.math.abs(num) > 2.0) 2 else 3)
+                    else -> prim.content
+                }
+            }
+            return "$space(${formattedParts.joinToString(" ")}$alphaSuffix)"
+        }
+    }
+    if (isDimension(value)) {
+        val obj = value as JsonObject
+        val num = obj["value"] as JsonPrimitive
+        val unit = obj["unit"].asJsonString() ?: ""
+        return "${formatJsPrimitive(num)} $unit"
+    }
+    if (value is JsonPrimitive) return formatJsPrimitive(value)
+    return jsPrettyJson.encodeToString(JsonElement.serializer(), value).replace(Regex("\\s+"), " ").trim()
+}
+
 fun readInput(text: String, type: String?, original: JsonElement? = null): JsonElement {
     val value = text.trim()
     if (value.isEmpty()) throw IllegalArgumentException("Enter a token value.")

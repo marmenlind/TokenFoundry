@@ -511,6 +511,7 @@ class ProjectRepository(
             val identity = listOf(
                 "file", "path", "from", "original", "kind", "index", "owner",
                 "operation", "source", "sourceField", "sources", "id", "ids", "key", "document",
+                "literal",
             )
             fun key(values: Map<String, String>) =
                 kind + ":target:" + identity.map { values[it].orEmpty() }.j().toString()

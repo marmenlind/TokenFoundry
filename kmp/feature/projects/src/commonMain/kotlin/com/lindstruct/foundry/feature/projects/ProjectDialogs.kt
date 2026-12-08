@@ -493,6 +493,7 @@ fun GitHubOpenDialog(session: FoundrySession, onDismiss: () -> Unit) {
                         name = "sync",
                         label = "Refresh repositories",
                         enabled = !account.loading && !store.busy,
+                        modifier = Modifier.padding(top = 6.dp),
                         action = store::refreshSession,
                     )
                 }
