@@ -10,7 +10,6 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -379,15 +378,6 @@ fun GitHubOpenDialog(session: FoundrySession, onDismiss: () -> Unit) {
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodyMedium,
                 )
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TextButton(onClick = onDismiss, modifier = Modifier.testTag("dialog-cancel")) {
-                        Text("Close")
-                    }
-                }
             }
             !account.connected -> {
                 if (account.problem.isNotBlank()) {
@@ -411,9 +401,6 @@ fun GitHubOpenDialog(session: FoundrySession, onDismiss: () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(onClick = onDismiss, modifier = Modifier.testTag("dialog-cancel")) {
-                        Text("Cancel")
-                    }
                     if (account.problem.isNotBlank() && !account.signingIn) {
                         ActionButton(
                             label = "Retry",
@@ -449,9 +436,6 @@ fun GitHubOpenDialog(session: FoundrySession, onDismiss: () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(onClick = onDismiss, modifier = Modifier.testTag("dialog-cancel")) {
-                        Text("Cancel")
-                    }
                     ActionButton(
                         label = "Refresh",
                         icon = "sync",
