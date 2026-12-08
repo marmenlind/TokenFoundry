@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   web-and-plugin:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, foundry]
     timeout-minutes: 20
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
@@ -41,7 +41,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: npm
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
@@ -49,6 +48,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-root-directory: kmp
+          cache-disabled: true
       - run: npm ci
       - run: chmod +x gradlew && ./gradlew :app:wasmJsBrowserDistribution
         working-directory: kmp
@@ -58,6 +58,7 @@ jobs:
       - name: Package web distribution
         shell: bash
         run: |
+          rm -rf release-assets
           mkdir -p release-assets
           cp dist/tokenfoundry-figma-plugin.zip release-assets/
           (cd dist && zip -r ../release-assets/tokenfoundry-web.zip . -x tokenfoundry-figma-plugin.zip)
@@ -97,9 +98,10 @@ jobs:
           - os: macos-15
             task: :app:packageDmg
             ext: dmg
-          - os: ubuntu-latest
+          - os: [self-hosted, Linux, X64, foundry]
             task: :app:packageDeb
             ext: deb
+            self_hosted: true
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -111,6 +113,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-root-directory: kmp
+          cache-disabled: ${{ matrix.self_hosted || false }}
       - name: Package desktop installer
         shell: bash
         run: chmod +x gradlew && ./gradlew "${{ matrix.task }}" "-Pfoundry.version=${{ needs.web-and-plugin.outputs.version }}"
