@@ -459,7 +459,7 @@ class EngineParityTest {
         val modified = changes.first { it.path == "palette.primary" }
         assertEquals("modified", modified.kind)
         assertTrue(modified.beforeDisplay.startsWith("#"))
-        assertTrue(modified.afterDisplay.contains("\"oklch\""))
+        assertTrue(modified.afterDisplay.startsWith("oklch("))
         assertTrue(modified.afterSwatch.size >= 3)
         val displayRoundTrip = engine.call(
             "displayValue",

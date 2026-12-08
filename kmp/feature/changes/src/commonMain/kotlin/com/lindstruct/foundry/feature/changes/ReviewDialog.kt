@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -30,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lindstruct.foundry.designsystem.ActionButton
 import com.lindstruct.foundry.designsystem.Disclosure
@@ -42,7 +44,11 @@ import com.lindstruct.foundry.engine.runtime.formatCompactValue
 import com.lindstruct.foundry.model.PendingReview
 import com.lindstruct.foundry.model.ReviewImpactItem
 import com.lindstruct.foundry.model.string
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 @Composable
 fun ReviewDialog(session: FoundrySession, pending: PendingReview) {
@@ -200,69 +206,168 @@ fun ReviewDialog(session: FoundrySession, pending: PendingReview) {
     }
 }
 
+private data class ValueFieldDiff(
+    val fieldPath: String,
+    val before: JsonElement,
+    val after: JsonElement,
+)
+
+private fun isColorObject(value: JsonElement): Boolean =
+    value is JsonObject && value.containsKey("colorSpace") && value["components"] is JsonArray
+
+private fun isDimensionObject(value: JsonElement): Boolean =
+    value is JsonObject && value.size == 2 && value.containsKey("value") && value.containsKey("unit")
+
+private fun isLeafReviewValue(value: JsonElement): Boolean =
+    value is JsonNull || value is JsonPrimitive || isColorObject(value) || isDimensionObject(value)
+
+private fun diffCompositeFields(
+    before: JsonElement,
+    after: JsonElement,
+    prefix: String = "",
+): List<ValueFieldDiff> {
+    if (before == after) return emptyList()
+    if (before is JsonObject && after is JsonObject && !isLeafReviewValue(before) && !isLeafReviewValue(after)) {
+        val keys = (before.keys + after.keys).distinct()
+        return keys.flatMap { key ->
+            val nextPath = if (prefix.isEmpty()) key else "$prefix.$key"
+            diffCompositeFields(before[key] ?: JsonNull, after[key] ?: JsonNull, nextPath)
+        }
+    }
+    if (before is JsonArray && after is JsonArray) {
+        val count = maxOf(before.size, after.size)
+        return (0 until count).flatMap { index ->
+            val nextPath = "$prefix[$index]"
+            diffCompositeFields(
+                before.getOrElse(index) { JsonNull },
+                after.getOrElse(index) { JsonNull },
+                nextPath,
+            )
+        }
+    }
+    return listOf(ValueFieldDiff(prefix, before, after))
+}
+
+private fun formatReadableReviewValue(value: JsonElement): String {
+    if (isLeafReviewValue(value)) return formatCompactValue(null, value).ifEmpty { "—" }
+    return when (value) {
+        is JsonObject -> value.entries.joinToString(" · ") { (k, v) -> "$k: ${formatReadableReviewValue(v)}" }
+        is JsonArray -> value.joinToString(", ") { formatReadableReviewValue(it) }
+        else -> formatCompactValue(null, value).ifEmpty { "—" }
+    }
+}
+
 @Composable
 private fun ReviewValues(records: List<ReviewImpactItem>) {
     if (records.isEmpty()) return
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.fillMaxWidth()) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainer)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    "Token",
-                    Modifier.weight(1.4f),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    "Before",
-                    Modifier.weight(1f),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    "After",
-                    Modifier.weight(1f),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            HorizontalDivider()
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
-                itemsIndexed(records, key = { index, item -> "$index:${item.path}" }) { index, row ->
-                    if (index > 0) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                    }
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            row.path,
-                            Modifier.weight(1.4f),
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = LocalCodeFont.current,
-                        )
-                        ReviewValueCell(
-                            value = row.before,
-                            problem = row.beforeProblem,
-                            modifier = Modifier.weight(1f),
-                        )
-                        ReviewValueCell(
-                            value = row.after,
-                            problem = row.afterProblem,
-                            modifier = Modifier.weight(1f),
-                        )
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+            itemsIndexed(records, key = { index, item -> "$index:${item.path}" }) { index, row ->
+                if (index > 0) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                }
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        row.path,
+                        fontFamily = LocalCodeFont.current,
+                        fontWeight = FontWeight.Medium,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    val hasProblem = row.beforeProblem != null || row.afterProblem != null
+                    if (hasProblem) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val beforeProblem = row.beforeProblem
+                            if (beforeProblem != null) {
+                                Text(
+                                    beforeProblem,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            } else if (row.before !is JsonNull) {
+                                ReviewValueChip(row.before, removed = true, dark = dark)
+                            }
+                            Text(
+                                "→",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            val afterProblem = row.afterProblem
+                            if (afterProblem != null) {
+                                Text(
+                                    afterProblem,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            } else if (row.after !is JsonNull) {
+                                ReviewValueChip(row.after, removed = false, dark = dark)
+                            }
+                        }
+                    } else if (!isLeafReviewValue(row.before) && !isLeafReviewValue(row.after)) {
+                        val fieldDiffs = remember(row.before, row.after) {
+                            diffCompositeFields(row.before, row.after)
+                        }
+                        fieldDiffs.forEach { diff ->
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (diff.fieldPath.isNotBlank()) {
+                                    Text(
+                                        diff.fieldPath,
+                                        fontFamily = LocalCodeFont.current,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (diff.before !is JsonNull) {
+                                    ReviewValueChip(diff.before, removed = true, dark = dark)
+                                }
+                                if (diff.before !is JsonNull && diff.after !is JsonNull) {
+                                    Text(
+                                        "→",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (diff.after !is JsonNull) {
+                                    ReviewValueChip(diff.after, removed = false, dark = dark)
+                                }
+                            }
+                        }
+                    } else {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (row.before !is JsonNull) {
+                                ReviewValueChip(row.before, removed = true, dark = dark)
+                            }
+                            if (row.before !is JsonNull && row.after !is JsonNull) {
+                                Text(
+                                    "→",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (row.after !is JsonNull) {
+                                ReviewValueChip(row.after, removed = false, dark = dark)
+                            }
+                        }
                     }
                 }
             }
@@ -271,24 +376,29 @@ private fun ReviewValues(records: List<ReviewImpactItem>) {
 }
 
 @Composable
-private fun ReviewValueCell(
+private fun ReviewValueChip(
     value: JsonElement,
-    problem: String?,
-    modifier: Modifier = Modifier,
+    removed: Boolean,
+    dark: Boolean,
 ) {
-    if (problem != null) {
-        Text(
-            problem,
-            modifier = modifier,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.error,
-        )
-        return
+    val bg = when {
+        removed && dark -> Color(0xFF3C1F22)
+        removed -> Color(0xFFFCE8E6)
+        dark -> Color(0xFF1A3323)
+        else -> Color(0xFFE6F4EA)
     }
-    val formatted = remember(value) { formatCompactValue(null, value).ifEmpty { "—" } }
+    val fg = when {
+        removed && dark -> Color(0xFFF28B82)
+        removed -> Color(0xFFA50E0E)
+        dark -> Color(0xFF81C995)
+        else -> Color(0xFF137333)
+    }
+    val formatted = remember(value) { formatReadableReviewValue(value) }
     val swatch = remember(value) { ColorMath.swatch(value) }
     Row(
-        modifier = modifier,
+        modifier = Modifier
+            .background(bg, RoundedCornerShape(6.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -307,6 +417,7 @@ private fun ReviewValueCell(
         }
         Text(
             formatted,
+            color = fg,
             style = MaterialTheme.typography.bodySmall,
             fontFamily = LocalCodeFont.current,
         )

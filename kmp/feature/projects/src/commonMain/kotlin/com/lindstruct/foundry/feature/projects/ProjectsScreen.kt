@@ -16,6 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -123,7 +124,7 @@ fun ProjectsScreen(session: FoundrySession, modifier: Modifier = Modifier) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             }
 
-            if (store.hasAnyEntries()) {
+            if (store.hasAnyEntries() || store.gitHubAccount().repositories.isNotEmpty()) {
                 SearchField(
                     value = query,
                     label = "Find project",
@@ -197,7 +198,7 @@ fun ProjectsScreen(session: FoundrySession, modifier: Modifier = Modifier) {
                 }
             }
 
-            GitHubAccountCard(store)
+            GitHubAccountCard(store, query)
         }
     }
 }
@@ -494,60 +495,183 @@ internal fun RecentFoldersList(store: ProjectsStore, onOpened: (() -> Unit)? = n
 }
 
 @Composable
-internal fun GitHubAccountCard(store: ProjectsStore) {
+internal fun GitHubAccountCard(store: ProjectsStore, query: String = "") {
     val account = store.gitHubAccount()
-    val title = when {
-        account.signingIn -> "GitHub · Signing in…"
-        account.connected && account.login.isNotBlank() -> "GitHub · @${account.login}"
-        else -> "GitHub"
-    }
-    val supporting = when {
-        account.signingIn -> "Complete sign-in in your browser."
-        account.problem.isNotBlank() -> account.problem
-        account.connected -> "Connected to GitHub repositories and pull requests."
-        account.loading -> "Checking GitHub connection…"
-        else -> "Sign in to open repositories and save pull requests."
-    }
-    SectionCard(
-        title = title,
-        supporting = supporting,
-        modifier = Modifier.testTag("github-account-card"),
-        actions = {
-            when {
-                account.signingIn -> {
-                    ActionButton("Cancel sign-in", outlined = true, action = store::cancelSignIn)
-                }
-                account.connected -> {
-                    account.appInstallUrl?.takeIf { it.isNotBlank() }?.let { url ->
-                        ActionButton(
-                            label = "Manage repository access",
-                            icon = "open_in_new",
-                            outlined = true,
-                            action = { store.openUrl(url) },
-                        )
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    ActionButton(
-                        label = "Sign out",
-                        outlined = true,
-                        enabled = !store.busy,
-                        action = store::signOut,
+    if (!account.connected) {
+        val summary = when {
+            account.signingIn -> "Complete sign-in in your browser."
+            account.problem.isNotBlank() -> account.problem
+            account.loading -> "Checking GitHub connection…"
+            else -> "Sign in to open repositories and save pull requests."
+        }
+        OutlinedCard(Modifier.fillMaxWidth().testTag("github-account-card")) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Symbol("account_tree")
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        if (account.signingIn) "GitHub · Signing in…" else "GitHub",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (account.problem.isNotBlank()) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                else -> {
-                    if (account.problem.isNotBlank()) {
-                        ActionButton("Retry", action = store::refreshSession)
-                        Spacer(Modifier.width(8.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    when {
+                        account.signingIn -> {
+                            ActionButton("Cancel sign-in", outlined = true, action = store::cancelSignIn)
+                        }
+                        else -> {
+                            if (account.problem.isNotBlank()) {
+                                ActionButton("Retry", action = store::refreshSession)
+                            }
+                            ActionButton(
+                                label = "Sign in",
+                                icon = "account_tree",
+                                outlined = true,
+                                enabled = !store.busy,
+                                action = store::signIn,
+                            )
+                        }
                     }
-                    ActionButton(
-                        label = "Sign in",
-                        icon = "account_tree",
-                        outlined = true,
-                        enabled = !store.busy,
-                        action = store::signIn,
-                    )
                 }
             }
-        },
-    )
+        }
+        return
+    }
+
+    var showAllRepos by remember { mutableStateOf(false) }
+    val filteredRepos = remember(account.repositories, query) {
+        if (query.isBlank()) {
+            account.repositories
+        } else {
+            account.repositories.filter { it.contains(query, ignoreCase = true) }
+        }
+    }
+    Column(
+        Modifier.fillMaxWidth().testTag("github-account-card"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("GitHub repositories", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = "Signed in as @${account.login}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            ActionIcon(
+                name = "sync",
+                label = "Refresh repositories",
+                enabled = !account.loading && !store.busy,
+                action = store::refreshSession,
+            )
+            account.appInstallUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                ActionButton(
+                    label = "Manage access",
+                    icon = "open_in_new",
+                    outlined = true,
+                    action = { store.openUrl(url) },
+                )
+            }
+            ActionButton(
+                label = "Sign out",
+                outlined = true,
+                enabled = !store.busy,
+                action = store::signOut,
+            )
+        }
+        when {
+            account.repositories.isEmpty() -> {
+                OutlinedCard(Modifier.fillMaxWidth()) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = "No repositories connected yet. Install the TokenFoundry GitHub App " +
+                                "on the repositories you want to edit.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        account.appInstallUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                            ActionButton(
+                                label = "Manage repository access",
+                                icon = "open_in_new",
+                                outlined = true,
+                                action = { store.openUrl(url) },
+                            )
+                        }
+                    }
+                }
+            }
+            filteredRepos.isEmpty() -> {
+                Text(
+                    text = "No repositories match \"$query\".",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            else -> {
+                val visibleRepos = if (showAllRepos) filteredRepos else filteredRepos.take(6)
+                MaterialActionList(
+                    label = "GitHub repositories",
+                    rowCount = visibleRepos.size,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    visibleRepos.forEachIndexed { index, repo ->
+                        ConnectedListRow(
+                            index = index,
+                            count = visibleRepos.size,
+                            title = repo,
+                            enabled = !store.busy,
+                            action = { store.openRepository(repo, "", false) },
+                            leading = { Symbol("account_tree") },
+                            supporting = {
+                                Text("Open repository", style = MaterialTheme.typography.bodySmall)
+                            },
+                            trailing = {
+                                ActionIcon(
+                                    name = "folder_open",
+                                    label = "Choose folder in $repo",
+                                    enabled = !store.busy,
+                                ) {
+                                    store.openGitHubDialog(repo)
+                                }
+                            },
+                        )
+                    }
+                }
+                if (filteredRepos.size > 6) {
+                    ActionButton(
+                        if (showAllRepos) "Show fewer" else "Show all ${filteredRepos.size} repositories",
+                    ) {
+                        showAllRepos = !showAllRepos
+                    }
+                }
+            }
+        }
+    }
 }

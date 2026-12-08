@@ -266,7 +266,13 @@ class ProjectsStore(val session: FoundrySession) {
 
     fun openCombineCopiesDialog() = session.showDialog(DialogState.CombineCopies)
 
-    fun openGitHubDialog() = session.showDialog(DialogState.GitHubOpen)
+    fun openGitHubDialog(repository: String = "") {
+        if (repository.isNotBlank()) {
+            session.showDialog(DialogState.GitHubOpen, mapOf("repository" to repository))
+        } else {
+            session.showDialog(DialogState.GitHubOpen)
+        }
+    }
 
     fun openFiles(folder: Boolean = false) = session.openFiles(folder = folder)
 
