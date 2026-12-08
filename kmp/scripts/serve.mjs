@@ -33,5 +33,10 @@ createServer(async (request, response) => {
     if (!path.startsWith(directory + sep)) continue;
     try { const data = await readFile(path); response.writeHead(200, { 'Content-Type': mime[extname(path)] || 'application/octet-stream', 'Cache-Control': 'no-store' }); response.end(data); return; } catch { /* Try the resource directory. */ }
   }
+  if (!extname(url.pathname) && !url.pathname.startsWith('/composeResources/')) {
+    for (const directory of outputs) {
+      try { const data = await readFile(resolve(directory, 'index.html')); response.writeHead(200, { 'Content-Type': mime['.html'], 'Cache-Control': 'no-store' }); response.end(data); return; } catch { /* Try the next directory. */ }
+    }
+  }
   response.writeHead(404); response.end('Not found');
 }).listen(port, '127.0.0.1', () => process.stdout.write(`TokenFoundry KMP: http://127.0.0.1:${port}\n`));

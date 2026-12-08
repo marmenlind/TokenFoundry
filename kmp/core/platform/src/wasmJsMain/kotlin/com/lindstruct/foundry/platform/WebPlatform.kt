@@ -31,6 +31,9 @@ private external fun platformInvoke(request: String, done: (String) -> Unit, fai
 @JsFun("() => navigator.onLine")
 private external fun isOnline(): Boolean
 
+@JsFun("() => typeof document === 'undefined' || !document.hidden")
+private external fun isDocumentVisible(): Boolean
+
 @JsFun("() => crypto.randomUUID()")
 private external fun randomId(): String
 
@@ -42,6 +45,15 @@ private external fun hasTestQuery(): Boolean
 
 @JsFun("state => { globalThis.FoundryPlatform.state = JSON.parse(state); }")
 private external fun publishState(state: String)
+
+@JsFun("() => globalThis.FoundryPlatform.currentLocation()")
+private external fun currentWebLocation(): String
+
+@JsFun("(path, replace) => globalThis.FoundryPlatform.navigateLocation(path, replace)")
+private external fun navigateWebLocation(path: String, replace: Boolean)
+
+@JsFun("handler => globalThis.FoundryPlatform.bindLocationChanges(handler)")
+private external fun bindWebLocationChanges(handler: (String) -> Unit)
 
 @JsFun("(handler, key) => globalThis.FoundryPlatform.bindKeyTips(handler, key)")
 private external fun bindWebKeyTips(handler: () -> Unit, key: (String, Boolean, Boolean) -> Boolean)
@@ -68,6 +80,7 @@ actual fun createPlatform(): Platform = WebPlatform()
 
 class WebPlatform : Platform {
     override val online: Boolean get() = isOnline()
+    override val isForeground: Boolean get() = isDocumentVisible()
     override val isWeb: Boolean = true
     override val testStateEnabled: Boolean = hasTestQuery()
 
@@ -186,6 +199,12 @@ class WebPlatform : Platform {
     }
 
     override suspend fun takeLaunchInput(): JsonObject = call("launchInput").jsonObject
+
+    override fun currentLocation(): String = currentWebLocation()
+
+    override fun navigateLocation(path: String, replace: Boolean) = navigateWebLocation(path, replace)
+
+    override fun bindLocationChanges(handler: (String) -> Unit) = bindWebLocationChanges(handler)
 
     override fun bindKeyTips(handler: () -> Unit, key: (String, Boolean, Boolean) -> Boolean) =
         bindWebKeyTips(handler, key)

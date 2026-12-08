@@ -12,6 +12,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -32,25 +37,24 @@ import com.lindstruct.foundry.model.text
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 
 @Composable
 fun IncomingFigmaDialog(session: FoundrySession) {
     val incoming = session.sync.incomingReview ?: return
     val kind = incomingFormKey(incoming)
     val fields = session.repo.form(kind)
-    val conflicts = incoming["conflicts"]?.jsonArray ?: JsonArray(emptyList())
+    val conflicts = (incoming["conflicts"] as? JsonArray) ?: JsonArray(emptyList())
     val docId = incoming.string("document")
-    val docName = session.repo.project?.cloud?.get("documents")?.jsonArray
-        ?.firstOrNull { it.jsonObject.string("id") == docId }
-        ?.jsonObject?.string("name")
+    val docName = (session.repo.project?.cloud?.get("documents") as? JsonArray)
+        ?.mapNotNull { it as? JsonObject }
+        ?.firstOrNull { it.string("id") == docId }
+        ?.string("name")
         ?.ifEmpty { docId }
         ?: docId
-    val changeCount = incoming["proposal"]?.jsonObject?.get("changes")?.jsonArray?.size
+    val changeCount = ((incoming["proposal"] as? JsonObject)?.get("changes") as? JsonArray)?.size
 
     val allResolved = conflicts.all { item ->
-        val conflict = item.jsonObject
+        val conflict = item as? JsonObject ?: return@all false
         val path = conflict.string("path")
         val selected = fields["keep:$path"]
         selected != null && (
@@ -82,7 +86,7 @@ fun IncomingFigmaDialog(session: FoundrySession) {
             CodeText(incoming["proposal"]?.toString().orEmpty())
         }
         conflicts.forEach { item ->
-            val conflict = item.jsonObject
+            val conflict = item as? JsonObject ?: return@forEach
             val path = conflict.string("path")
             val selected = fields["keep:$path"].orEmpty()
             val resolutionOptions = listOf(
@@ -94,7 +98,7 @@ fun IncomingFigmaDialog(session: FoundrySession) {
 
             OutlinedCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val heading = conflict["source"]?.jsonObject?.let {
+                    val heading = (conflict["source"] as? JsonObject)?.let {
                         "${it.string("file")} · ${it["parts"]}"
                     } ?: path
                     Text(heading, fontWeight = FontWeight.Medium)
@@ -173,8 +177,8 @@ private fun buildIncomingChoices(
     conflicts: JsonArray,
     fields: Map<String, String>,
 ): JsonArray = JsonArray(
-    conflicts.map { item ->
-        val conflict = item.jsonObject
+    conflicts.mapNotNull { item ->
+        val conflict = item as? JsonObject ?: return@mapNotNull null
         val path = conflict.string("path")
         val selected = fields["keep:$path"]
         val resolved = when (selected) {
@@ -183,9 +187,9 @@ private fun buildIncomingChoices(
             else -> {
                 val customText = fields["custom:$path"] ?: conflict["remote"]?.text().orEmpty()
                 require(customText.isNotBlank()) { "Enter a custom value for $path." }
-                val row = incoming["current"]?.jsonObject
-                    ?.get("variables")?.jsonArray
-                    ?.firstOrNull { it.jsonObject.string("path") == path }
+                val row = ((incoming["current"] as? JsonObject)?.get("variables") as? JsonArray)
+                    ?.mapNotNull { it as? JsonObject }
+                    ?.firstOrNull { it.string("path") == path }
                 session.engine.call(
                     "figmaConflictInput",
                     args = obj(
@@ -205,21 +209,66 @@ private fun buildIncomingChoices(
 fun PairFigmaDialog(session: FoundrySession, onDismiss: () -> Unit) {
     val fields = session.repo.form("pair")
     val pairing = fields["pairing"].orEmpty()
+    val parsed = remember(pairing) { runCatching { parsePairingUrl(pairing) }.getOrNull() }
+    var seedPayload by remember(parsed?.pair, parsed?.secret) { mutableStateOf<JsonObject?>(null) }
+    var seedChecked by remember(parsed?.pair, parsed?.secret) { mutableStateOf(false) }
+
+    LaunchedEffect(parsed?.pair, parsed?.secret, parsed?.seed) {
+        if (parsed != null && parsed.seed) {
+            seedChecked = false
+            seedPayload = runCatching { session.sync.inspectPairingSeed(parsed.pair, parsed.secret) }.getOrNull()
+            seedChecked = true
+        } else {
+            seedPayload = null
+            seedChecked = false
+        }
+    }
+
+    val hasProject = session.repo.project != null
+    val hasSeed = seedPayload != null
+    val selectedMode = fields["mode"]?.takeIf {
+        (it == "create" && hasSeed) || (it == "existing" && hasProject)
+    } ?: if (hasSeed) "create" else "existing"
+    val defaultSeedName = seedPayload?.string("name").orEmpty().ifEmpty { parsed?.name.orEmpty() }
+    val projectName = fields["projectName"] ?: defaultSeedName
+    val seedFileCount = (seedPayload?.get("files") as? JsonArray)?.size ?: 0
+    val canConfirm = !session.repo.busy &&
+        parsed != null &&
+        when {
+            parsed.seed && selectedMode == "create" -> hasSeed && projectName.isNotBlank()
+            else -> hasProject
+        }
+
     Modal(
         title = "Pair Figma file",
         close = onDismiss,
-        confirmLabel = "Pair file",
-        enabled = !session.repo.busy && pairing.isNotBlank(),
+        confirmLabel = if (parsed?.seed == true && selectedMode == "create" && hasSeed) {
+            "Create project & pair"
+        } else {
+            "Pair file"
+        },
+        enabled = canConfirm,
         onConfirm = {
             session.repo.safe {
-                val parsed = parsePairingUrl(pairing)
-                session.sync.pairFigma(
-                    pair = parsed.pair,
-                    secret = parsed.secret,
-                    document = parsed.document,
-                    name = parsed.name,
-                    role = parsed.role,
-                )
+                val info = parsePairingUrl(pairing)
+                if (info.seed && selectedMode == "create" && hasSeed) {
+                    session.sync.createProjectFromFigmaPairing(
+                        pair = info.pair,
+                        secret = info.secret,
+                        document = info.document,
+                        name = info.name,
+                        role = info.role,
+                        projectName = projectName,
+                    )
+                } else {
+                    session.sync.pairFigma(
+                        pair = info.pair,
+                        secret = info.secret,
+                        document = info.document,
+                        name = info.name,
+                        role = info.role,
+                    )
+                }
             }
         },
     ) {
@@ -232,12 +281,61 @@ fun PairFigmaDialog(session: FoundrySession, onDismiss: () -> Unit) {
                 .heightIn(min = 120.dp, max = 320.dp)
                 .testTag("form-pairing"),
             singleLine = false,
+            linkHighlight = true,
         )
-        Text(
-            "Open the existing plugin, connect a workspace, then paste its pairing request here.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        if (parsed != null && parsed.seed && hasSeed) {
+            if (hasProject) {
+                SelectField(
+                    label = "Destination",
+                    value = selectedMode,
+                    options = listOf(
+                        "create" to "Create new Foundry project ($defaultSeedName)",
+                        "existing" to "Pair with current project (" +
+                            "${session.repo.project?.history?.current?.name.orEmpty()})",
+                    ),
+                    change = { session.repo.setField("pair", "mode", it) },
+                )
+            }
+            if (selectedMode == "create") {
+                Field(
+                    label = "Project name",
+                    value = projectName,
+                    change = { session.repo.setField("pair", "projectName", it) },
+                    modifier = Modifier.fillMaxWidth().testTag("form-pairing-project-name"),
+                )
+                val fileWord = if (seedFileCount == 1) "file" else "files"
+                Text(
+                    "Creates a new Foundry project from $seedFileCount token $fileWord " +
+                        "and connects \"${parsed.name}\".",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else if (parsed != null && parsed.seed && !seedChecked) {
+            Text(
+                "Checking Figma snapshot attached to this pairing request…",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else if (!hasProject) {
+            Text(
+                if (parsed?.seed == true) {
+                    "The attached Figma snapshot expired. Start pairing again from the plugin, " +
+                        "or open an existing project first."
+                } else {
+                    "Open or create a Foundry project first, " +
+                        "or pair from a Figma file that already has a local snapshot."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            Text(
+                "Open the existing plugin, connect a workspace, then paste its pairing request here.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

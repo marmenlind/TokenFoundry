@@ -222,3 +222,105 @@ await test('anonymous sessions enforce workspace caps and alarm eviction expires
   await firstEntry.store.alarm();
   assert.equal(firstEntry.values.size, 0);
 });
+
+await test('pairing seed uploads snapshot for new workspace creation and clears after approval', async () => {
+  const registries = new Map<string, WorkspaceRegistry>();
+  const stores = new Map<string, SharedWorkspaceStore>();
+  const registryNamespace = {
+    idFromName: (name: string) => name,
+    get: (key: string) => {
+      let reg = registries.get(key);
+      if (!reg) {
+        const values = new Map<string, unknown>();
+        reg = new WorkspaceRegistry({
+          storage: {
+            get: item => Promise.resolve(structuredClone(values.get(item))),
+            put: (item, value) => { values.set(item, structuredClone(value)); return Promise.resolve(); },
+          },
+          blockConcurrencyWhile: fn => fn(),
+        });
+        registries.set(key, reg);
+      }
+      return reg;
+    },
+  };
+  const workspaceNamespace = {
+    idFromName: (name: string) => name,
+    get: (key: string) => {
+      let store = stores.get(key);
+      if (!store) {
+        const values = new Map<string, unknown>();
+        store = new SharedWorkspaceStore({
+          storage: {
+            get: item => Promise.resolve(structuredClone(values.get(item))),
+            put: (item, value) => { values.set(item, structuredClone(value)); return Promise.resolve(); },
+          },
+          blockConcurrencyWhile: fn => fn(),
+        }, { WORKSPACE_INDEX: registryNamespace });
+        stores.set(key, store);
+      }
+      return store;
+    },
+  };
+  const handler = worker();
+  const session = await createAnonymousSession(settings);
+  const config = { ...settings, FIGMA_PLUGIN_ORIGIN: figmaRelayOrigin, WORKSPACES: workspaceNamespace, WORKSPACE_INDEX: registryNamespace };
+  const pairId = 'e'.repeat(64);
+  const pairSecret = 'f'.repeat(64);
+  const seedFiles = [{ path: 'tokens.tokens.json', text: JSON.stringify({ ocean: { $type: 'number', $value: 12 } }) }];
+
+  const seedRes = await handler.fetch(new Request(origin + '/figma/pairing/' + pairId, {
+    method: 'POST',
+    headers: { Origin: 'null', 'Content-Type': 'application/json', Authorization: 'Bearer ' + pairSecret },
+    body: JSON.stringify({ name: 'Figma Brand', files: seedFiles }),
+  }), config);
+  assert.equal(seedRes.status, 200);
+  assert.equal(seedRes.headers.get('Access-Control-Allow-Origin'), 'null');
+
+  const wrongSecret = await handler.fetch(new Request(origin + '/git/workspaces/pairing-seed', {
+    method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json', Authorization: 'Bearer ' + session.token },
+    body: JSON.stringify({ pair: pairId, secret: '0'.repeat(64) }),
+  }), config);
+  assert.equal(wrongSecret.status, 403);
+
+  const readSeed = await handler.fetch(new Request(origin + '/git/workspaces/pairing-seed', {
+    method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json', Authorization: 'Bearer ' + session.token },
+    body: JSON.stringify({ pair: pairId, secret: pairSecret }),
+  }), config);
+  assert.equal(readSeed.status, 200);
+  const seedData: unknown = await readSeed.json();
+  assert(isRecord(seedData) && seedData['hasSeed'] === true && seedData['name'] === 'Figma Brand');
+
+  const created = await handler.fetch(new Request(origin + '/git/workspaces', {
+    method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json', Authorization: 'Bearer ' + session.token },
+    body: JSON.stringify({ client: 'from-figma-1', snapshot: { name: 'Figma Brand', files: seedFiles, baseline: seedFiles } }),
+  }), config);
+  assert.equal(created.status, 200);
+  const ws: unknown = await created.json();
+  assert(isRecord(ws) && typeof ws['id'] === 'string');
+
+  const approved = await handler.fetch(new Request(origin + '/git/workspaces/' + ws['id'] + '/pair', {
+    method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json', Authorization: 'Bearer ' + session.token },
+    body: JSON.stringify({ pair: pairId, secret: pairSecret, document: 'doc-figma-1', name: 'Brand File', role: 'library' }),
+  }), config);
+  assert.equal(approved.status, 200);
+
+  const poll = await handler.fetch(new Request(origin + '/figma/pairing/' + pairId, {
+    headers: { Origin: 'null', Authorization: 'Bearer ' + pairSecret },
+  }), config);
+  assert.equal(poll.status, 200);
+  const polled: unknown = await poll.json();
+  assert(isRecord(polled) && typeof polled['connection'] === 'string');
+
+  const readAfter = await handler.fetch(new Request(origin + '/git/workspaces/pairing-seed', {
+    method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json', Authorization: 'Bearer ' + session.token },
+    body: JSON.stringify({ pair: pairId, secret: pairSecret }),
+  }), config);
+  const afterData: unknown = await readAfter.json();
+  assert(isRecord(afterData) && afterData['hasSeed'] === false);
+});

@@ -9,7 +9,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -78,9 +81,8 @@ fun RecentFoldersDialog(session: FoundrySession, onDismiss: () -> Unit) {
 @Composable
 fun NewProjectDialog(session: FoundrySession, onDismiss: () -> Unit) {
     val store = remember(session) { ProjectsStore(session) }
-    val fields = store.formFields("newProject")
-    val name = fields["name"].orEmpty()
-    val includeExample = fields["example"] == "true"
+    var name by remember { mutableStateOf("") }
+    var includeExample by remember { mutableStateOf(false) }
     Modal(
         title = "Create project",
         close = onDismiss,
@@ -91,13 +93,13 @@ fun NewProjectDialog(session: FoundrySession, onDismiss: () -> Unit) {
         Field(
             label = "Project name",
             value = name,
-            change = { store.setField("newProject", "name", it) },
+            change = { name = it },
             modifier = Modifier.fillMaxWidth().testTag("form-name"),
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(
                 checked = includeExample,
-                onCheckedChange = { store.setField("newProject", "example", it.toString()) },
+                onCheckedChange = { includeExample = it },
             )
             Text("Include example tokens")
         }

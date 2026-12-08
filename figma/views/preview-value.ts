@@ -1,10 +1,12 @@
-import { el, iconLink2 } from './dom.ts';
+import { iconLink2 } from './icons.ts';
+import { el } from './primitives.ts';
 import type { ResolvedPreview } from '../ui-types.ts';
 import { colorHex } from '../../lib/color.ts';
 import { referenceLabel } from '../../lib/document.ts';
 import { isJsonObject } from '../../lib/json.ts';
 import type { JsonValue } from '../../lib/json.ts';
 import { isColor, isDimension, isTypography } from '../../lib/token-types.ts';
+import { definitionValue } from '../source-review.ts';
 
 export function renderPreviewValue(preview: ResolvedPreview, prefix?: string): HTMLSpanElement {
   return el(
@@ -61,6 +63,50 @@ export function describeTokenValue(value: JsonValue | undefined): string {
   return value !== null && typeof value === 'object' ? JSON.stringify(value) : String(value);
 }
 
+export function formatColorAlpha(value: JsonValue | undefined): string {
+  const text = describeTokenValue(value);
+  const alpha = isColor(value) ? value.alpha ?? 1 : 1;
+  return alpha < 1 ? `${text} · ${Math.round(alpha * 100)}%` : text;
+}
+
+export function createColorSwatch(color: string, alpha = 1, className = 'swatch-sm'): HTMLSpanElement {
+  return el(
+    'span',
+    {
+      'aria-hidden': 'true',
+      class: `token-swatch token-swatch-alpha ${className} shrink-0 rounded-sm border`,
+    },
+    el('span', {
+      class: 'token-swatch-fill',
+      style: `background-color: ${color}; opacity: ${alpha}`,
+    }),
+  );
+}
+
+export function extractDisplayValue(node: JsonValue | undefined): JsonValue | undefined {
+  return definitionValue(node);
+}
+
+export function formatChangeValueText(node: JsonValue | undefined, emptyLabel = 'Not set'): string {
+  const value = definitionValue(node);
+  if (value === undefined) return emptyLabel;
+  const reference = referenceLabel(value);
+  if (reference) return reference;
+  return formatColorAlpha(value);
+}
+
+export function formatTokenChangeSummary(
+  beforeNode: JsonValue | undefined,
+  afterNode: JsonValue | undefined,
+): string {
+  if (beforeNode === undefined) return `Added · ${formatChangeValueText(afterNode, 'Defined')}`;
+  if (afterNode === undefined) return `Removed · ${formatChangeValueText(beforeNode, 'Removed')}`;
+  const beforeText = formatChangeValueText(beforeNode, 'Not set');
+  const afterText = formatChangeValueText(afterNode, 'Removed');
+  if (beforeText !== afterText) return `${beforeText} → ${afterText}`;
+  return 'Metadata modified';
+}
+
 export function renderTokenValue(options: {
   value: JsonValue | undefined;
   swatch?: boolean;
@@ -71,25 +117,16 @@ export function renderTokenValue(options: {
   const { value, swatch = false, authored = false, containsReferences = false, wrap = false } = options;
   const reference = authored ? referenceLabel(value) : undefined;
   const text = reference ?? describeTokenValue(value);
-  const alpha = isColor(value) ? value.alpha ?? 1 : 1;
+  const alpha = !reference && isColor(value) ? value.alpha ?? 1 : 1;
+  const label = alpha < 1 ? `${text} · ${Math.round(alpha * 100)}%` : text;
   return el(
     'span',
     {
       class: `flex min-w-0 items-center gap-space75 code-text copy-small ${reference ? 'copy-emphasis tone-primary' : ''}`,
-      title: containsReferences && !reference ? `Contains references · ${text}` : text,
+      title: containsReferences && !reference ? `Contains references · ${label}` : label,
     },
     reference || containsReferences ? iconLink2(13, 'shrink-0 tone-primary') : undefined,
-    swatch && /^#[0-9A-F]{6}$/iu.test(text)
-      ? el('span', {
-          'aria-hidden': 'true',
-          class: 'swatch-sm shrink-0 rounded-sm border',
-          style: `background-color: ${text}; opacity: ${alpha}`,
-        })
-      : undefined,
-    el(
-      'span',
-      { class: wrap ? 'wrap-anywhere whitespace-pre-wrap' : 'truncate' },
-      `${text}${swatch && alpha < 1 ? ` · ${Math.round(alpha * 100)}%` : ''}`,
-    ),
+    swatch && /^#[0-9A-F]{6}$/iu.test(text) ? createColorSwatch(text, alpha) : undefined,
+    el('span', { class: wrap ? 'wrap-anywhere whitespace-pre-wrap' : 'truncate' }, label),
   );
 }

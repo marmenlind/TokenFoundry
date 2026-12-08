@@ -1,14 +1,6 @@
-import {
-  clear,
-  createButton,
-  createDisclosure,
-  createIconButton,
-  createList,
-  createSelect,
-  el,
-  iconArrowLeft,
-  iconCheck,
-} from './dom.ts';
+import { createSelect } from './fields.ts';
+import { iconArrowLeft, iconCheck } from './icons.ts';
+import { clear, createButton, createDisclosure, createIconButton, createList, el } from './primitives.ts';
 import { renderPreviewValue, renderTokenValue } from './preview-value.ts';
 import { createTokenBrowser, type TokenBrowserHandle } from './token-browser.ts';
 import type { MappingChoice, MappingReview } from '../../integrations/figma/mapping-review.ts';

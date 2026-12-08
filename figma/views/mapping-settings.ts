@@ -1,17 +1,13 @@
+import { createSelect, createTextField } from './fields.ts';
+import { iconArrowLeft, iconFileText, iconPlus, iconTrash2 } from './icons.ts';
 import {
   clear,
   createButton,
   createIconButton,
   createList,
   createListItem,
-  createSelect,
-  createTextField,
   el,
-  iconArrowLeft,
-  iconFileText,
-  iconPlus,
-  iconTrash2,
-} from './dom.ts';
+} from './primitives.ts';
 import type { NativeCollectionInfo, NativeMapping, NativeOptions } from '../../integrations/figma/native-mapping.ts';
 import { figmaBundle } from '../../integrations/figma/projection.ts';
 import { errorMessage, randomUuid } from '../../lib/json.ts';

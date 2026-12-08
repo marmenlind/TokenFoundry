@@ -1,10 +1,5 @@
+import { createTextField } from './fields.ts';
 import {
-  clear,
-  createIconButton,
-  createList,
-  createListItem,
-  createTextField,
-  el,
   iconArrowLeft,
   iconChevronLeft,
   iconChevronRight,
@@ -12,8 +7,8 @@ import {
   iconFolder,
   iconSearch,
   iconX,
-  type Child,
-} from './dom.ts';
+} from './icons.ts';
+import { clear, createIconButton, createList, createListItem, el, type Child } from './primitives.ts';
 import { leafName, parentPath } from '../../lib/document.ts';
 
 export interface BrowserItem {
@@ -87,6 +82,7 @@ export function createTokenBrowser(initial: TokenBrowserProps): TokenBrowserHand
     page = 0;
     direct = false;
     searchField.input.value = '';
+    scrollPane.scrollTop = 0;
     renderBody();
   }
 
@@ -231,6 +227,7 @@ export function createTokenBrowser(initial: TokenBrowserProps): TokenBrowserHand
     }
     locationNav.append(backBtn, breadcrumbs);
 
+    const previousScrollTop = scrollPane.scrollTop;
     clear(scrollPane);
     if (latest.before?.length) {
       for (const node of latest.before) {
@@ -310,6 +307,7 @@ export function createTokenBrowser(initial: TokenBrowserProps): TokenBrowserHand
         ),
       );
     }
+    scrollPane.scrollTop = previousScrollTop;
 
     clear(paginationHost);
     if (total > size) {
@@ -328,6 +326,7 @@ export function createTokenBrowser(initial: TokenBrowserProps): TokenBrowserHand
               disabled: disabled || activePage === 0,
               onClick: () => {
                 page = activePage - 1;
+                scrollPane.scrollTop = 0;
                 renderBody();
               },
             }),
@@ -338,6 +337,7 @@ export function createTokenBrowser(initial: TokenBrowserProps): TokenBrowserHand
               disabled: disabled || first + size >= total,
               onClick: () => {
                 page = activePage + 1;
+                scrollPane.scrollTop = 0;
                 renderBody();
               },
             }),
@@ -374,6 +374,7 @@ export function createTokenBrowser(initial: TokenBrowserProps): TokenBrowserHand
       page = 0;
       direct = false;
       searchField.input.value = '';
+      scrollPane.scrollTop = 0;
       renderBody();
     },
   };

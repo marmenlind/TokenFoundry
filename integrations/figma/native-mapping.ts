@@ -14,5 +14,5 @@ export const isNativeTarget = (value: unknown): value is NativeTarget => isRecor
 export const nativeCellPath = (mapping: string, token: string) => mapping + ':' + token;
 export const nativeGroup = (target: NativeTarget) => JSON.stringify([target.collection.id ?? target.collection.name, target.token]);
 
-export interface NativeCollectionInfo { id: string; name: string; modes: { modeId: string; name: string }[] }
-export const isNativeCollections = (value: unknown): value is NativeCollectionInfo[] => isUnknownArray(value) && value.every(collection => isRecord(collection) && typeof collection['id'] === 'string' && typeof collection['name'] === 'string' && isUnknownArray(collection['modes']) && collection['modes'].every(mode => isRecord(mode) && typeof mode['modeId'] === 'string' && typeof mode['name'] === 'string'));
+export interface NativeCollectionInfo { id: string; name: string; modes: { modeId: string; name: string }[]; variableCount?: number }
+export const isNativeCollections = (value: unknown): value is NativeCollectionInfo[] => isUnknownArray(value) && value.every(collection => isRecord(collection) && typeof collection['id'] === 'string' && typeof collection['name'] === 'string' && isUnknownArray(collection['modes']) && collection['modes'].every(mode => isRecord(mode) && typeof mode['modeId'] === 'string' && typeof mode['name'] === 'string') && (collection['variableCount'] === undefined || typeof collection['variableCount'] === 'number' && Number.isSafeInteger(collection['variableCount']) && collection['variableCount'] >= 0));

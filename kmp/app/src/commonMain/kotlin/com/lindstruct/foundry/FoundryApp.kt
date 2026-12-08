@@ -6,6 +6,7 @@
 
 package com.lindstruct.foundry
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -22,6 +23,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -39,6 +42,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -59,6 +63,7 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -68,6 +73,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.lindstruct.foundry.designsystem.ActionButton
 import com.lindstruct.foundry.designsystem.ActionIcon
+import com.lindstruct.foundry.designsystem.Field
 import com.lindstruct.foundry.designsystem.Hint
 import com.lindstruct.foundry.designsystem.LocalCodeFont
 import com.lindstruct.foundry.designsystem.LocalMaterialListKeyRouter
@@ -105,7 +111,6 @@ import com.lindstruct.foundry.feature.projects.ForgetCopyDialog
 import com.lindstruct.foundry.feature.projects.GitHubOpenDialog
 import com.lindstruct.foundry.feature.projects.NewProjectDialog
 import com.lindstruct.foundry.feature.projects.OpenProjectDialog
-import com.lindstruct.foundry.feature.projects.ProjectStatuses
 import com.lindstruct.foundry.feature.projects.ProjectsScreen
 import com.lindstruct.foundry.feature.projects.RecentFoldersDialog
 import com.lindstruct.foundry.feature.projects.RenameProjectDialog
@@ -137,11 +142,12 @@ import com.lindstruct.foundry.feature.workspace.SourceFileDialog
 import com.lindstruct.foundry.feature.workspace.SourcePathDialog
 import com.lindstruct.foundry.feature.workspace.WorkspaceIssuesDialog
 import com.lindstruct.foundry.feature.workspace.WorkspaceScreen
+import com.lindstruct.foundry.model.Column
 import com.lindstruct.foundry.model.DialogState
 import com.lindstruct.foundry.model.WorkspaceRoute
 import com.lindstruct.foundry.model.string
 import kotlinx.coroutines.delay
-import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.JsonArray
 
 /** Thin top-level application shell wiring navigation, chrome, shortcuts, and feature screens. */
 @Composable
@@ -207,9 +213,21 @@ fun FoundryApp(session: FoundrySession) {
 
     var altTap by remember { mutableStateOf(false) }
     LaunchedEffect(session.repo.project?.id, session.repo.project?.cloud?.string("id")) {
+        var delayMs = 5_000L
+        var wasForeground = session.repo.platform.isForeground
         while (true) {
-            delay(3000)
-            session.sync.pollCloud()
+            delay(delayMs)
+            val foreground = session.repo.platform.isForeground
+            if (!foreground || !session.repo.platform.online) {
+                wasForeground = foreground
+                continue
+            }
+            if (!wasForeground) {
+                delayMs = 5_000L
+            }
+            wasForeground = true
+            val ok = session.sync.pollCloud()
+            delayMs = if (ok) 5_000L else (delayMs * 2).coerceAtMost(60_000L)
         }
     }
 
@@ -272,6 +290,33 @@ fun FoundryApp(session: FoundrySession) {
                                     command = event.isCtrlPressed || event.isMetaPressed,
                                     shift = event.isShiftPressed,
                                 )
+                            }
+                        }
+                        .onKeyEvent { event ->
+                            val noModal = session.dialog == null &&
+                                session.reviews.pending == null &&
+                                session.reviews.conflict == null &&
+                                session.sync.incomingReview == null &&
+                                session.inline == null
+                            if (event.type == KeyEventType.KeyDown &&
+                                event.key == Key.Escape &&
+                                !event.isAltPressed &&
+                                !event.isCtrlPressed &&
+                                !event.isMetaPressed &&
+                                !shortcuts.keyTips &&
+                                shortcuts.menuTarget == null &&
+                                session.repo.project != null &&
+                                session.route == WorkspaceRoute.Tokens &&
+                                !session.gridFocused &&
+                                noModal
+                            ) {
+                                if (session.repo.project?.grid?.path.isNullOrEmpty()) {
+                                    session.rows.firstOrNull()?.path?.let { session.select(it, Column.Name) }
+                                }
+                                session.returnToGrid()
+                                true
+                            } else {
+                                false
                             }
                         },
                 ) {
@@ -367,7 +412,7 @@ private fun WorkspaceShell(
                             ActionButton("Review newer copy", action = session.repo::loadLatestRecovery)
                         }
                     }
-                    Box(Modifier.weight(1f)) {
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
                         when (session.route) {
                             WorkspaceRoute.Tokens -> TokensScreen(
                                 session = session,
@@ -379,6 +424,9 @@ private fun WorkspaceShell(
                             WorkspaceRoute.Workspace -> WorkspaceScreen(session, Modifier.fillMaxSize())
                             WorkspaceRoute.Changes -> ChangesScreen(session, Modifier.fillMaxSize())
                             WorkspaceRoute.Figma -> FigmaScreen(session, Modifier.fillMaxSize())
+                        }
+                        if (session.repo.busy) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter))
                         }
                     }
                     Footer(session)
@@ -563,19 +611,31 @@ private fun Header(session: FoundrySession, shortcuts: ShortcutUiState) {
         )
         ReferenceMenu(
             label = "Help",
-            sections = listOf(
+            sections = listOfNotNull(
                 listOf(
                     command("Keyboard shortcuts", "keyboard") { session.showDialog(DialogState.Shortcuts) },
                     command("Show key tips", "keyboard_command_key") { shortcuts.keyTips = true },
                 ),
+                if (!session.platform.isWeb) {
+                    listOf(
+                        command("Settings…", "settings") {
+                            session.showDialog(
+                                DialogState.Settings,
+                                mapOf("apiBase" to session.repo.recovery.apiBase),
+                            )
+                        },
+                    )
+                } else {
+                    null
+                },
             ),
         )
         Spacer(Modifier.weight(1f))
-        if (busy) LinearProgressIndicator(Modifier.width(64.dp))
         if (session.route != WorkspaceRoute.Changes) {
             Button(
                 onClick = { session.route = WorkspaceRoute.Changes },
-                enabled = dirty || session.repo.project?.cloud?.get("incoming")?.jsonArray?.isNotEmpty() == true,
+                enabled = dirty ||
+                    (session.repo.project?.cloud?.get("incoming") as? JsonArray)?.isNotEmpty() == true,
                 modifier = Modifier.height(32.dp).testTag("review-changes-top"),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                 colors = ButtonDefaults.buttonColors(
@@ -599,21 +659,30 @@ private fun Footer(session: FoundrySession) {
         else -> "Project saved"
     }
     FlowRow(
-        Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-        horizontalArrangement = Arrangement.End,
-        verticalArrangement = Arrangement.Center,
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+        itemVerticalAlignment = Alignment.CenterVertically,
     ) {
-        ActionButton(
-            label = project?.history?.current?.name.orEmpty(),
-            modifier = Modifier.testTag("project-name"),
-            action = { session.route = WorkspaceRoute.Workspace },
+        TextButton(
+            onClick = { session.route = WorkspaceRoute.Workspace },
+            modifier = Modifier.height(28.dp).testTag("project-name"),
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+        ) {
+            Text(project?.history?.current?.name.orEmpty(), maxLines = 1)
+        }
+        Box(
+            Modifier
+                .size(3.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)),
         )
         Text(
-            text = " · $statusText",
-            modifier = Modifier.padding(vertical = 8.dp),
+            text = statusText,
             style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        project?.let { ProjectStatuses(session, it, compact = true) }
+        project?.let { FooterServiceIndicators(session, it) }
     }
 }
 
@@ -664,6 +733,7 @@ private fun FoundryDialogs(session: FoundrySession) {
         DialogState.CombineCopies -> CombineCopiesDialog(session, close)
         DialogState.WorkspaceIssues -> WorkspaceIssuesDialog(session, close)
         DialogState.Shortcuts -> ShortcutsDialog(close)
+        DialogState.Settings -> SettingsDialog(session, close)
         DialogState.TokenContextMenu -> TokenContextMenuDialog(session, close)
         DialogState.DisconnectFolder -> DisconnectFolderDialog(session, close)
         DialogState.DiscardChanges -> DiscardChangesDialog(session, close)
@@ -698,5 +768,47 @@ private fun ShortcutsDialog(close: () -> Unit) {
                 Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
             }
         }
+    }
+}
+
+@Composable
+private fun SettingsDialog(session: FoundrySession, close: () -> Unit) {
+    val defaultBase = session.platform.defaultApiBase
+    val raw = session.repo.form("settings")["apiBase"] ?: session.repo.recovery.apiBase
+    val trimmed = raw.trim()
+    val valid = trimmed.isEmpty() ||
+        ((trimmed.startsWith("http://") || trimmed.startsWith("https://")) && trimmed.none { it.isWhitespace() })
+    Modal(
+        title = "Settings",
+        close = close,
+        confirmLabel = "Save",
+        enabled = !session.repo.busy && valid,
+        secondary = {
+            TextButton(onClick = { session.repo.setField("settings", "apiBase", defaultBase) }) {
+                Text("Reset to default")
+            }
+        },
+        onConfirm = {
+            val next = trimmed.trimEnd('/').ifEmpty { defaultBase }
+            session.sync.setApiBase(next)
+            session.sync.refreshSession()
+            session.sync.listCloud()
+            session.repo.notify("Backend URL updated")
+            close()
+        },
+    ) {
+        Field(
+            label = "Backend URL",
+            value = raw,
+            change = { session.repo.setField("settings", "apiBase", it) },
+            modifier = Modifier.fillMaxWidth().testTag("form-api-base"),
+            error = !valid,
+            linkHighlight = true,
+        )
+        Text(
+            "Default: $defaultBase. Set to http://localhost:5173 when running a local Worker.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }

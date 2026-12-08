@@ -27,12 +27,14 @@ import com.lindstruct.foundry.designsystem.ActionButton
 import com.lindstruct.foundry.designsystem.ActionIcon
 import com.lindstruct.foundry.designsystem.Choice
 import com.lindstruct.foundry.designsystem.ManagementPage
+import com.lindstruct.foundry.designsystem.ManagementPageHeader
 import com.lindstruct.foundry.designsystem.MaterialActionList
 import com.lindstruct.foundry.designsystem.MaterialLazyActionList
 import com.lindstruct.foundry.designsystem.MaterialListRowScope
 import com.lindstruct.foundry.designsystem.PortCommand
 import com.lindstruct.foundry.designsystem.ReferenceMenu
 import com.lindstruct.foundry.designsystem.SearchField
+import com.lindstruct.foundry.designsystem.SectionCard
 import com.lindstruct.foundry.designsystem.SelectField
 import com.lindstruct.foundry.engine.FoundrySession
 import com.lindstruct.foundry.model.DialogState
@@ -91,24 +93,23 @@ fun VariantsScreen(
     }
 
     ManagementPage(modifier) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Variants", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-            ActionButton("Back to tokens", action = { session.route = WorkspaceRoute.Tokens })
-        }
+        ManagementPageHeader(
+            title = "Variants",
+            subtitle = "Resolve different values for the same tokens, such as light and dark.",
+        )
         if (config == null) {
-            Text(
-                text = "Set up variants to resolve different values for the same tokens, such as light and dark.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            SectionCard(
+                title = "Set up variants",
+                supporting = "Create a resolver document to define sets, modifiers, and resolution order.",
+                actions = {
+                    ActionButton(
+                        label = "Set up variants",
+                        filled = true,
+                        compact = false,
+                        action = { session.showDialog(DialogState.NewResolver) },
+                    )
+                },
             )
-            Row {
-                ActionButton(
-                    label = "Set up variants",
-                    filled = true,
-                    compact = false,
-                    action = { session.showDialog(DialogState.NewResolver) },
-                )
-            }
         } else {
             ResolverHeaderBar(
                 session = session,

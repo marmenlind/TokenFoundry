@@ -79,7 +79,7 @@ function previewValue(value: unknown, variables: readonly Variable[]): JsonValue
   if (isRecord(value) && typeof value['r'] === 'number' && typeof value['g'] === 'number' && typeof value['b'] === 'number') return { r: value['r'], g: value['g'], b: value['b'], a: typeof value['a'] === 'number' ? value['a'] : 1 };
   return isJsonValue(value) ? value : null;
 }
-export async function prepareMapping(next: FigmaBundle): Promise<MappingReview> {
+export async function prepareMapping(next: FigmaBundle, preferredVariables?: Readonly<Record<string, string>>): Promise<MappingReview> {
   const collections = await figma.variables.getLocalVariableCollectionsAsync(), variables = await figma.variables.getLocalVariablesAsync();
   if (!next.variables.some(row => row.target)) {
     const primary = collections.find(collection => collection.id === figma.root.getPluginData('foundry-native-primary'));
@@ -102,10 +102,12 @@ export async function prepareMapping(next: FigmaBundle): Promise<MappingReview> 
     const row = rows[0]; if (!row) throw new Error('The mapping has no source value.');
     const target = nativeTarget(row, next), collection = collectionFor(target, collections);
     for (const cell of rows) if (cell.type !== row.type) throw new Error('Choose separate collections for different native types of ' + target.token + '.');
-    const matching = variables.filter(variable => variable.variableCollectionId === collection?.id && (variable.getPluginData(groupOwner) === key || variable.name === row.name));
+    const preferredId = preferredVariables?.[key];
+    const matching = variables.filter(variable => variable.variableCollectionId === collection?.id && (variable.getPluginData(groupOwner) === key || variable.name === row.name || Boolean(preferredId && variable.id === preferredId)));
     const candidates = matching.filter(variable => variable.resolvedType === row.type);
     const owned = candidates.find(variable => variable.getPluginData(groupOwner) === key && rows.some(cell => mappedMode(variable, cell.path) !== undefined));
-    const selected = owned ?? (candidates.length === 1 ? candidates[0] : undefined);
+    const preferred = preferredId ? candidates.find(variable => variable.id === preferredId) : undefined;
+    const selected = owned ?? preferred ?? (candidates.length === 1 ? candidates[0] : undefined);
     return { key, token: target.token, type: row.type, collection: target.collection.name, modes: rows.map(cell => nativeTarget(cell, next).mode.name),
       values: rows.map(cell => { const destination = nativeTarget(cell, next), mode = collection ? modeFor(destination, collection) : undefined;
         const before = selected && mode ? selected.valuesByMode[mode] : undefined;

@@ -1,5 +1,6 @@
 @file:OptIn(
     androidx.compose.material3.ExperimentalMaterial3Api::class,
+    androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class,
     androidx.compose.ui.ExperimentalComposeUiApi::class,
 )
 
@@ -23,11 +24,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuGroup
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenuPopup
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -82,6 +86,7 @@ fun ReferenceMenu(
     sections: List<List<PortCommand>>,
     icon: String? = null,
     outlined: Boolean = false,
+    compact: Boolean = true,
     triggerModifier: Modifier = Modifier,
     onOpen: () -> Unit = {},
 ) {
@@ -210,6 +215,7 @@ fun ReferenceMenu(
                 label = label,
                 icon = icon,
                 outlined = true,
+                compact = compact,
                 modifier = triggerModifier
                     .materialListAction(onActivate = {
                         onOpen()
@@ -261,7 +267,9 @@ fun ReferenceMenu(
             )[label]
             tip?.let { KeyTip(it, Modifier.align(Alignment.TopEnd)) }
         }
-        DropdownMenu(
+        val nonEmptySections = sections.filter { it.isNotEmpty() }
+        val totalCommands = nonEmptySections.sumOf { it.size }
+        DropdownMenuPopup(
             expanded = expanded,
             onDismissRequest = {
                 shortcuts.dismissKeyTips()
@@ -275,48 +283,49 @@ fun ReferenceMenu(
                     shortcuts.keyboardNavigation = false
                 },
         ) {
-            var index = 0
-            sections.filter { it.isNotEmpty() }.forEachIndexed { sectionIndex, section ->
-                if (sectionIndex > 0) HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                section.forEach { command ->
-                    val commandIndex = index++
-                    val key = keys[commandIndex]
-                    DropdownMenuItem(
-                        text = {
-                            if (command.supporting.isNotEmpty()) {
-                                Column {
-                                    Text(command.label)
-                                    Text(
-                                        command.supporting,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            } else {
-                                Text(command.label)
-                            }
-                        },
-                        leadingIcon = { Symbol(command.icon) },
-                        trailingIcon = when {
-                            shortcuts.keyTips -> { { KeyTip(key) } }
-                            command.shortcut.isNotEmpty() -> {
-                                {
-                                    Text(
-                                        command.shortcut,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                            else -> null
-                        },
-                        enabled = command.enabled,
-                        modifier = Modifier
-                            .focusRequester(itemFocus[commandIndex])
-                            .onFocusChanged { if (it.isFocused) current = commandIndex }
-                            .onPreviewKeyEvent(::menuKey),
-                        onClick = { activate(commandIndex) },
-                    )
+            if (nonEmptySections.isNotEmpty()) {
+                DropdownMenuGroup(
+                    shapes = MenuDefaults.groupShape(0, 1),
+                ) {
+                    var index = 0
+                    nonEmptySections.forEachIndexed { sectionIndex, section ->
+                        if (sectionIndex > 0) {
+                            HorizontalDivider(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                        }
+                        section.forEach { command ->
+                            val commandIndex = index++
+                            val key = keys[commandIndex]
+                            DropdownMenuItem(
+                                onClick = { activate(commandIndex) },
+                                text = { Text(command.label) },
+                                shape = MenuDefaults.itemShape(commandIndex, totalCommands).shape,
+                                leadingIcon = { Symbol(command.icon) },
+                                trailingContent = when {
+                                    shortcuts.keyTips -> { { KeyTip(key) } }
+                                    command.shortcut.isNotEmpty() -> {
+                                        {
+                                            Text(
+                                                command.shortcut,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    else -> null
+                                },
+                                supportingText = if (command.supporting.isNotEmpty()) {
+                                    { Text(command.supporting) }
+                                } else {
+                                    null
+                                },
+                                enabled = command.enabled,
+                                modifier = Modifier
+                                    .focusRequester(itemFocus[commandIndex])
+                                    .onFocusChanged { if (it.isFocused) current = commandIndex }
+                                    .onPreviewKeyEvent(::menuKey),
+                            )
+                        }
+                    }
                 }
             }
         }

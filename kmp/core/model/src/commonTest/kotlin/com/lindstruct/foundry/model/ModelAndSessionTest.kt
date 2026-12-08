@@ -128,9 +128,27 @@ class ModelAndSessionTest {
     @Test
     fun pairingUrlDecodesUtf8AndKeepsSecretsOutOfDisplayState() {
         val pairing = parsePairingUrl(
-            "https://example.test/#pair=abc&secret=def&document=file&name=M%C3%B6rk+fil&role=library",
+            "https://example.test/#pair=abc&secret=def&document=file&name=M%C3%B6rk+fil&role=library&seed=1",
         )
         assertEquals("Mörk fil", pairing.name)
+        assertEquals(true, pairing.seed)
+        val plain = parsePairingUrl("https://example.test/#pair=abc&secret=def&document=file&name=Plain")
+        assertEquals(false, plain.seed)
         assertFailsWith<IllegalArgumentException> { parsePairingUrl("#pair=abc") }
+    }
+
+    @Test
+    fun appPathFormatsAndParsesWorkspaceRoutes() {
+        assertEquals("/", formatAppPath(AppLocation.Projects))
+        assertEquals("/projects/p1/tokens", formatAppPath(AppLocation.Project("p1", WorkspaceRoute.Tokens)))
+        assertEquals("/projects/p1/project", formatAppPath(AppLocation.Project("p1", WorkspaceRoute.Workspace)))
+        assertEquals(AppLocation.Projects, parseAppPath("/"))
+        assertEquals(AppLocation.Projects, parseAppPath("/index.html"))
+        assertEquals(AppLocation.Project("p1", WorkspaceRoute.Tokens), parseAppPath("/projects/p1"))
+        assertEquals(AppLocation.Project("p1", WorkspaceRoute.Variants), parseAppPath("/projects/p1/variants/"))
+        assertEquals(AppLocation.Project("p1", WorkspaceRoute.Workspace), parseAppPath("/projects/p1/project"))
+        assertEquals(AppLocation.Project("p1", WorkspaceRoute.Changes), parseAppPath("/projects/p1/changes"))
+        assertEquals(AppLocation.Project("p1", WorkspaceRoute.Figma), parseAppPath("/projects/p1/figma"))
+        assertNull(parseAppPath("/unknown/path"))
     }
 }

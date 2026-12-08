@@ -1,4 +1,7 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@file:OptIn(
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
+    androidx.compose.ui.text.ExperimentalTextApi::class,
+)
 
 package com.lindstruct.foundry.designsystem
 
@@ -71,6 +74,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -95,6 +99,8 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -104,11 +110,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lindstruct.foundry.designsystem.resources.Res
+import com.lindstruct.foundry.designsystem.resources.noto_sans_mono
 import com.lindstruct.foundry.designsystem.resources.roboto
-import com.lindstruct.foundry.designsystem.resources.roboto_mono
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import org.jetbrains.compose.resources.Font
@@ -116,29 +124,73 @@ import org.jetbrains.compose.resources.Font
 val LocalCodeFont = staticCompositionLocalOf<FontFamily> { FontFamily.Monospace }
 
 @Composable
-fun foundryCodeFont(): FontFamily = FontFamily(Font(Res.font.roboto_mono))
+fun foundryCodeFont(): FontFamily {
+    val regular = Font(
+        Res.font.noto_sans_mono,
+        FontWeight.Normal,
+        variationSettings = FontVariation.Settings(FontVariation.weight(400)),
+    )
+    val medium = Font(
+        Res.font.noto_sans_mono,
+        FontWeight.Medium,
+        variationSettings = FontVariation.Settings(FontVariation.weight(500)),
+    )
+    val semiBold = Font(
+        Res.font.noto_sans_mono,
+        FontWeight.SemiBold,
+        variationSettings = FontVariation.Settings(FontVariation.weight(600)),
+    )
+    val bold = Font(
+        Res.font.noto_sans_mono,
+        FontWeight.Bold,
+        variationSettings = FontVariation.Settings(FontVariation.weight(700)),
+    )
+    return remember(regular, medium, semiBold, bold) { FontFamily(regular, medium, semiBold, bold) }
+}
 
 @Composable
 fun foundryTypography(): Typography {
-    val font = FontFamily(Font(Res.font.roboto))
-    val base = Typography()
-    return base.copy(
-        displayLarge = base.displayLarge.copy(fontFamily = font),
-        displayMedium = base.displayMedium.copy(fontFamily = font),
-        displaySmall = base.displaySmall.copy(fontFamily = font),
-        headlineLarge = base.headlineLarge.copy(fontFamily = font),
-        headlineMedium = base.headlineMedium.copy(fontFamily = font),
-        headlineSmall = base.headlineSmall.copy(fontFamily = font),
-        titleLarge = base.titleLarge.copy(fontFamily = font),
-        titleMedium = base.titleMedium.copy(fontFamily = font),
-        titleSmall = base.titleSmall.copy(fontFamily = font),
-        bodyLarge = base.bodyLarge.copy(fontFamily = font),
-        bodyMedium = base.bodyMedium.copy(fontFamily = font),
-        bodySmall = base.bodySmall.copy(fontFamily = font),
-        labelLarge = base.labelLarge.copy(fontFamily = font),
-        labelMedium = base.labelMedium.copy(fontFamily = font),
-        labelSmall = base.labelSmall.copy(fontFamily = font),
+    val regular = Font(
+        Res.font.roboto,
+        FontWeight.Normal,
+        variationSettings = FontVariation.Settings(FontVariation.weight(400)),
     )
+    val medium = Font(
+        Res.font.roboto,
+        FontWeight.Medium,
+        variationSettings = FontVariation.Settings(FontVariation.weight(500)),
+    )
+    val semiBold = Font(
+        Res.font.roboto,
+        FontWeight.SemiBold,
+        variationSettings = FontVariation.Settings(FontVariation.weight(600)),
+    )
+    val bold = Font(
+        Res.font.roboto,
+        FontWeight.Bold,
+        variationSettings = FontVariation.Settings(FontVariation.weight(700)),
+    )
+    return remember(regular, medium, semiBold, bold) {
+        val font = FontFamily(regular, medium, semiBold, bold)
+        val base = Typography()
+        base.copy(
+            displayLarge = base.displayLarge.copy(fontFamily = font),
+            displayMedium = base.displayMedium.copy(fontFamily = font),
+            displaySmall = base.displaySmall.copy(fontFamily = font),
+            headlineLarge = base.headlineLarge.copy(fontFamily = font),
+            headlineMedium = base.headlineMedium.copy(fontFamily = font),
+            headlineSmall = base.headlineSmall.copy(fontFamily = font),
+            titleLarge = base.titleLarge.copy(fontFamily = font),
+            titleMedium = base.titleMedium.copy(fontFamily = font),
+            titleSmall = base.titleSmall.copy(fontFamily = font),
+            bodyLarge = base.bodyLarge.copy(fontFamily = font),
+            bodyMedium = base.bodyMedium.copy(fontFamily = font),
+            bodySmall = base.bodySmall.copy(fontFamily = font),
+            labelLarge = base.labelLarge.copy(fontFamily = font),
+            labelMedium = base.labelMedium.copy(fontFamily = font),
+            labelSmall = base.labelSmall.copy(fontFamily = font),
+        )
+    }
 }
 
 @Composable
@@ -343,7 +395,9 @@ fun ConnectedListRow(
     leading: (@Composable () -> Unit)? = null,
     supporting: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
+    titleContent: (@Composable () -> Unit)? = null,
 ) {
+    val label: @Composable () -> Unit = titleContent ?: { Text(title) }
     if (trailing == null) {
         SegmentedListItem(
             onClick = action,
@@ -356,30 +410,36 @@ fun ConnectedListRow(
             leadingContent = leading,
             supportingContent = supporting,
         ) {
-            Text(title)
+            label()
         }
     } else {
-        SegmentedListItem(
-            shapes = ListItemDefaults.segmentedShapes(index, count),
-            modifier = modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(0.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                ListItem(
-                    onClick = action,
-                    enabled = enabled,
-                    modifier = Modifier
-                        .weight(1f)
-                        .materialListAction(enabled, onActivate = action),
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    leadingContent = leading,
-                    supportingContent = supporting,
-                ) {
-                    Text(title)
-                }
-                Row(Modifier.padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    trailing()
-                }
+        var trailingWidthPx by remember { mutableIntStateOf(0) }
+        val trailingReserve = with(LocalDensity.current) {
+            if (trailingWidthPx > 0) trailingWidthPx.toDp() + 8.dp else 44.dp
+        }
+        Box(modifier.fillMaxWidth()) {
+            SegmentedListItem(
+                onClick = action,
+                shapes = ListItemDefaults.segmentedShapes(index, count),
+                colors = ListItemDefaults.segmentedColors(),
+                enabled = enabled,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .materialListAction(enabled, onActivate = action),
+                leadingContent = leading,
+                supportingContent = supporting,
+                trailingContent = { Spacer(Modifier.width(trailingReserve)) },
+            ) {
+                label()
+            }
+            Row(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 12.dp)
+                    .onSizeChanged { trailingWidthPx = it.width },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                trailing()
             }
         }
     }
@@ -435,6 +495,7 @@ fun DenseField(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     error: Boolean = false,
+    linkHighlight: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
     leading: (@Composable () -> Unit)? = null,
 ) {
@@ -450,11 +511,20 @@ fun DenseField(
             .distinctUntilChanged()
             .collectLatest { if (it != currentValue) onChange(it) }
     }
+    val colors = if (linkHighlight && !error) {
+        OutlinedTextFieldDefaults.colors(
+            focusedTextColor = MaterialTheme.colorScheme.primary,
+            unfocusedTextColor = MaterialTheme.colorScheme.primary,
+        )
+    } else {
+        OutlinedTextFieldDefaults.colors()
+    }
     OutlinedTextField(
         state = state,
         enabled = enabled,
         label = { Text(label) },
         isError = error,
+        colors = colors,
         lineLimits = TextFieldLineLimits.SingleLine,
         trailingIcon = trailing,
         leadingIcon = leading,
@@ -474,18 +544,28 @@ fun Field(
     modifier: Modifier = Modifier,
     singleLine: Boolean = true,
     error: Boolean = false,
+    linkHighlight: Boolean = false,
 ) {
     if (singleLine) {
-        DenseField(label, value, change, modifier, error = error)
+        DenseField(label, value, change, modifier, error = error, linkHighlight = linkHighlight)
         return
     }
     val shortcuts = LocalShortcutUi.current
+    val colors = if (linkHighlight && !error) {
+        OutlinedTextFieldDefaults.colors(
+            focusedTextColor = MaterialTheme.colorScheme.primary,
+            unfocusedTextColor = MaterialTheme.colorScheme.primary,
+        )
+    } else {
+        OutlinedTextFieldDefaults.colors()
+    }
     OutlinedTextField(
         value = value,
         onValueChange = change,
         label = { Text(label) },
         singleLine = false,
         isError = error,
+        colors = colors,
         textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = LocalCodeFont.current),
         modifier = modifier.onFocusChanged { shortcuts.inputFocused = it.hasFocus },
     )
@@ -662,6 +742,38 @@ fun ManagementPage(modifier: Modifier, content: @Composable ColumnScope.() -> Un
 }
 
 @Composable
+fun ManagementPageHeader(
+    title: String,
+    subtitle: String = "",
+    modifier: Modifier = Modifier,
+    actions: (@Composable RowScope.() -> Unit)? = null,
+) {
+    Row(
+        modifier.fillMaxWidth().testTag("page-header"),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, style = MaterialTheme.typography.headlineSmall)
+            if (subtitle.isNotEmpty()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        if (actions != null) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                content = actions,
+            )
+        }
+    }
+}
+
+@Composable
 fun SectionCard(
     title: String,
     supporting: String = "",
@@ -687,7 +799,7 @@ fun SectionCard(
                     Modifier
                         .fillMaxWidth()
                         .padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.End,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                     content = actions,
                 )

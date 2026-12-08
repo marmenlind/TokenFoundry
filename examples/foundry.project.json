@@ -1,0 +1,16 @@
+{
+  "format": "token-foundry/project",
+  "schemaVersion": 2,
+  "projectId": "6798f441-7766-44c8-a998-08c44626cd6f",
+  "name": "examples",
+  "files": [
+    "component.tokens.json",
+    "reference.tokens.json",
+    "system.tokens.json"
+  ],
+  "sourceIds": {
+    "component.tokens.json": "7b56e28d-ba8c-4081-aec2-d0a82368e6f2",
+    "reference.tokens.json": "dc16ee64-6947-4dde-b83f-b23dbc75aa64",
+    "system.tokens.json": "a63e59c9-64ce-4b36-81b1-330af5910729"
+  }
+}

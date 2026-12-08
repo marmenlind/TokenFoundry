@@ -1,3 +1,4 @@
+import { iconPencil } from './icons.ts';
 import {
   clear,
   createButton,
@@ -7,7 +8,7 @@ import {
   createListItem,
   el,
   type Child,
-} from './dom.ts';
+} from './primitives.ts';
 import { createConflictReview, type ConflictReviewHandle } from './conflict-review.ts';
 import { renderPreviewValue } from './preview-value.ts';
 import { createSourceChangesView, type SourceChangesViewHandle } from './source-changes-view.ts';
@@ -17,6 +18,7 @@ import type { LocalValue, PullChoice, PullConflict } from '../../integrations/fi
 import type { ConflictDraft } from '../../integrations/figma/recovery.ts';
 import type { FileChange } from '../../lib/workspace.ts';
 import type { NativeUnitConflict } from '../native-values.ts';
+import type { SourceForm } from '../source-forms.ts';
 import type { SourceChange } from '../source-review.ts';
 import {
   formatResolvedPreview,
@@ -33,6 +35,7 @@ export interface ChangesViewProps {
   workspace?: PluginWorkspace | undefined;
   connected: boolean;
   busy: boolean;
+  syncing?: boolean;
   activeAction?: string | undefined;
   offline: boolean;
   recovery: boolean;
@@ -69,6 +72,9 @@ export interface ChangesViewProps {
   onCancelPullReview: () => void;
   sourceChanges?: { tokens: SourceChange[]; files: FileChange[] } | undefined;
   unfinished: number;
+  unfinishedForms: readonly SourceForm[];
+  onOpenForm: (form: SourceForm) => void;
+  onDiscardForm: (form: SourceForm) => void;
   onEditSource: (change: SourceChange | FileChange) => void;
   onRevertSource: (change: SourceChange | FileChange) => void;
   onOpenToken: (path: string) => void;
@@ -81,11 +87,31 @@ export interface ChangesViewHandle {
   destroy: () => void;
 }
 
+function appendNodes(slot: HTMLElement, nodes: readonly Child[]) {
+  clear(slot);
+  for (const node of nodes) {
+    if (node && typeof node !== 'boolean') {
+      slot.appendChild(typeof node === 'string' || typeof node === 'number' ? document.createTextNode(String(node)) : node);
+    }
+  }
+  slot.hidden = slot.childNodes.length === 0;
+}
+
 export function createChangesView(initial: ChangesViewProps): ChangesViewHandle {
   let latest = initial;
   let selectedChange: SourceChange | FileChange | undefined;
 
   const host = el('div', { class: 'plugin-stack' });
+  const alertsSlot = el('div', { class: 'plugin-stack', hidden: true });
+  const serverConflictSlot = el('div', { class: 'plugin-stack', hidden: true });
+  const pullConflictSlot = el('div', { class: 'plugin-stack', hidden: true });
+  const unfinishedSlot = el('div', { class: 'plugin-stack', hidden: true });
+  const sourceChangesSlot = el('div', { class: 'plugin-stack', hidden: true });
+  const localChangesSlot = el('div', { class: 'plugin-stack', hidden: true });
+  const statusSlot = el('div', { class: 'plugin-stack' });
+  const exportedSlot = el('div', { class: 'plugin-stack', hidden: true });
+  let overviewMounted = false;
+
   let sourceChangesHandle: SourceChangesViewHandle | undefined;
   let detailHandle: SourceChangesViewHandle | undefined;
   let switchHandle: SourceSwitchViewHandle | undefined;
@@ -110,12 +136,18 @@ export function createChangesView(initial: ChangesViewProps): ChangesViewHandle 
         : undefined;
 
     if (currentSelection && props.sourceChanges && !props.sourceConnection && !props.serverReview && !props.pullReview) {
-      host.className = 'plugin-change-detail';
+      host.className = 'plugin-change-detail-host';
+      overviewMounted = false;
       switchHandle?.destroy();
       switchHandle = undefined;
+      switchKey = '';
       serverConflictHandle = undefined;
       pullConflictHandle = undefined;
+      pullConflictKey = '';
       sourceChangesHandle = undefined;
+      clear(serverConflictSlot);
+      clear(pullConflictSlot);
+      clear(sourceChangesSlot);
       const detailProps = {
         changes: props.sourceChanges,
         selected: currentSelection,
@@ -139,9 +171,14 @@ export function createChangesView(initial: ChangesViewProps): ChangesViewHandle 
 
     if (props.sourceConnection && !props.serverReview && !props.pullReview) {
       host.className = 'plugin-stack';
+      overviewMounted = false;
       sourceChangesHandle = undefined;
       serverConflictHandle = undefined;
       pullConflictHandle = undefined;
+      pullConflictKey = '';
+      clear(serverConflictSlot);
+      clear(pullConflictSlot);
+      clear(sourceChangesSlot);
       const nextSwitchKey = props.sourceConnection.incoming.revision + (props.sourceConnection.target?.url ?? '');
       const switchProps = {
         current: props.bundle?.name ?? 'Local source',
@@ -173,7 +210,22 @@ export function createChangesView(initial: ChangesViewProps): ChangesViewHandle 
     host.className = 'plugin-section';
     host.setAttribute('aria-label', 'Project changes');
 
-    const sectionNodes: Child[] = [];
+      if (!overviewMounted) {
+      clear(host);
+      host.append(
+        alertsSlot,
+        serverConflictSlot,
+        pullConflictSlot,
+        unfinishedSlot,
+        sourceChangesSlot,
+        localChangesSlot,
+        statusSlot,
+        exportedSlot,
+      );
+      overviewMounted = true;
+    }
+
+    const alertNodes: Child[] = [];
     const unitByPath = new Map(props.bundle?.variables.map(row => [row.path, row.unit] as const) ?? []);
 
     const statusCopy = props.serverReview
@@ -186,10 +238,14 @@ export function createChangesView(initial: ChangesViewProps): ChangesViewHandle 
             ? 'Review source updates before syncing local changes.'
             : props.offline
               ? 'Offline. Changes will sync when reconnected.'
-              : props.busy
+              : props.busy || props.syncing
                 ? 'Syncing changes…'
                 : !props.connected || !props.workspace
-                  ? 'Local Figma snapshot. Connect to Foundry to sync edits.'
+                  ? props.changed > 0
+                    ? `${props.changed} local ${props.changed === 1 ? 'change' : 'changes'} in this snapshot. Download changes or connect to Foundry to sync.`
+                    : props.unfinishedForms.length > 0
+                      ? 'Local Figma snapshot. Open an unfinished edit above to review and apply it.'
+                      : 'Local Figma snapshot. Connect to Foundry to sync edits.'
                   : props.changed
                     ? `${props.changed} local ${props.changed === 1 ? 'change' : 'changes'} waiting to sync.`
                     : props.unfinished > 0
@@ -207,7 +263,7 @@ export function createChangesView(initial: ChangesViewProps): ChangesViewHandle 
       : undefined;
 
     if (props.recovery) {
-      sectionNodes.push(
+      alertNodes.push(
         createCard({
           as: 'section',
           variant: 'outlined',
@@ -236,7 +292,7 @@ export function createChangesView(initial: ChangesViewProps): ChangesViewHandle 
         { label: `Use ${conflict.current} (source ratio)`, value: conflict.current },
         { label: `Restore ${conflict.before} (previous value)`, value: conflict.before },
       ];
-      sectionNodes.push(
+      alertNodes.push(
         createCard({
           as: 'section',
           variant: 'outlined',
@@ -259,7 +315,7 @@ export function createChangesView(initial: ChangesViewProps): ChangesViewHandle 
     }
 
     if (props.sourceReviewNeeded) {
-      sectionNodes.push(
+      alertNodes.push(
         createCard({
           as: 'section',
           variant: 'outlined',
@@ -277,6 +333,7 @@ export function createChangesView(initial: ChangesViewProps): ChangesViewHandle 
         }),
       );
     }
+    appendNodes(alertsSlot, alertNodes);
 
     if (props.serverReview) {
       const reviewProps = {
@@ -296,10 +353,14 @@ export function createChangesView(initial: ChangesViewProps): ChangesViewHandle 
         serverConflictHandle.update(reviewProps);
       } else {
         serverConflictHandle = createConflictReview(reviewProps);
+        clear(serverConflictSlot);
+        serverConflictSlot.appendChild(serverConflictHandle.element);
       }
-      sectionNodes.push(serverConflictHandle.element);
+      serverConflictSlot.hidden = false;
     } else {
       serverConflictHandle = undefined;
+      clear(serverConflictSlot);
+      serverConflictSlot.hidden = true;
     }
 
     if (props.conflicts.length && props.pullReview) {
@@ -318,12 +379,54 @@ export function createChangesView(initial: ChangesViewProps): ChangesViewHandle 
       } else {
         pullConflictKey = props.pullReview.id;
         pullConflictHandle = createConflictReview(reviewProps);
+        clear(pullConflictSlot);
+        pullConflictSlot.appendChild(pullConflictHandle.element);
       }
-      sectionNodes.push(pullConflictHandle.element);
+      pullConflictSlot.hidden = false;
     } else {
       pullConflictHandle = undefined;
       pullConflictKey = '';
+      clear(pullConflictSlot);
+      pullConflictSlot.hidden = true;
     }
+
+    const unfinishedNodes: Child[] = [];
+    if (!props.serverReview && !props.pullReview && props.unfinishedForms.length > 0) {
+      unfinishedNodes.push(
+        createCard({
+          as: 'section',
+          variant: 'outlined',
+          ariaLabel: 'Unfinished edits',
+          headline: `Unfinished edits (${props.unfinishedForms.length})`,
+          supporting: 'Drafts stay on this device until you review and apply them.',
+          content: [
+            createList({
+              variant: 'segmented',
+              items: props.unfinishedForms.map(form =>
+                createListItem({
+                  content: el('span', { class: 'code-text token-name' }, form.target.path || form.target.file),
+                  leading: iconPencil(18),
+                  supporting: form.target.file,
+                  disabled: props.busy,
+                  onClick: () => latest.onOpenForm(form),
+                  actions: createButton({
+                    variant: 'text',
+                    size: 'xsmall',
+                    label: 'Discard',
+                    disabled: props.busy,
+                    onClick: event => {
+                      event.stopPropagation();
+                      latest.onDiscardForm(form);
+                    },
+                  }),
+                }),
+              ),
+            }),
+          ],
+        }),
+      );
+    }
+    appendNodes(unfinishedSlot, unfinishedNodes);
 
     if (!props.serverReview && !props.pullReview && props.sourceChanges && props.sourceChanges.files.length > 0) {
       const scProps = {
@@ -339,16 +442,20 @@ export function createChangesView(initial: ChangesViewProps): ChangesViewHandle 
         sourceChangesHandle.update(scProps);
       } else {
         sourceChangesHandle = createSourceChangesView(scProps);
+        sourceChangesHandle.element.setAttribute('aria-label', 'Authored changes');
+        clear(sourceChangesSlot);
+        sourceChangesSlot.appendChild(sourceChangesHandle.element);
       }
-      sectionNodes.push(
-        el('section', { class: 'plugin-source-change-browser', 'aria-label': 'Authored changes' }, sourceChangesHandle.element),
-      );
+      sourceChangesSlot.hidden = false;
     } else {
       sourceChangesHandle = undefined;
+      clear(sourceChangesSlot);
+      sourceChangesSlot.hidden = true;
     }
 
+    const localChangeNodes: Child[] = [];
     if (!props.serverReview && !props.pullReview && props.localChanges.length > 0) {
-      sectionNodes.push(
+      localChangeNodes.push(
         createCard({
           as: 'section',
           variant: 'outlined',
@@ -393,8 +500,9 @@ export function createChangesView(initial: ChangesViewProps): ChangesViewHandle 
         }),
       );
     }
+    appendNodes(localChangesSlot, localChangeNodes);
 
-    sectionNodes.push(
+    appendNodes(statusSlot, [
       createCard({
         as: 'section',
         variant: 'outlined',
@@ -425,10 +533,11 @@ export function createChangesView(initial: ChangesViewProps): ChangesViewHandle 
             : undefined,
         ],
       }),
-    );
+    ]);
 
+    const exportedNodes: Child[] = [];
     if (props.exported) {
-      sectionNodes.push(
+      exportedNodes.push(
         createDisclosure({
           label: `Last downloaded proposal (${props.exported.changes.length})`,
           content: [
@@ -448,13 +557,7 @@ export function createChangesView(initial: ChangesViewProps): ChangesViewHandle 
         }),
       );
     }
-
-    clear(host);
-    for (const node of sectionNodes) {
-      if (node && typeof node !== 'boolean') {
-        host.appendChild(typeof node === 'string' || typeof node === 'number' ? document.createTextNode(String(node)) : node);
-      }
-    }
+    appendNodes(exportedSlot, exportedNodes);
   }
 
   render();

@@ -105,6 +105,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -229,9 +230,11 @@ fun TokensScreen(
                         .clip(RoundedCornerShape(16.dp))
                         .background(MaterialTheme.colorScheme.surface),
                 ) {
+                    val showTypeFilter = !view?.rows.isNullOrEmpty() || !project?.typeFilter.isNullOrEmpty()
                     BoxWithConstraints(Modifier.fillMaxWidth()) {
-                        val headingLimit = if (maxWidth >= 560.dp) maxWidth - 312.dp else maxWidth - 16.dp
-                        val searchWidth = minOf(288.dp, maxWidth - 16.dp)
+                        val rightClusterReserve = if (showTypeFilter) 420.dp else 312.dp
+                        val headingLimit = if (maxWidth >= 660.dp) maxWidth - rightClusterReserve else maxWidth - 16.dp
+                        val searchWidth = minOf(240.dp, maxWidth - 16.dp)
                         FlowRow(
                             Modifier
                                 .fillMaxWidth()
@@ -242,6 +245,7 @@ fun TokensScreen(
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalArrangement = Arrangement.spacedBy(4.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
                         ) {
                             Row(
                                 Modifier.widthIn(max = headingLimit),
@@ -277,38 +281,46 @@ fun TokensScreen(
                                 )
                             }
                             if (!compact) {
-                                Hint("S") {
-                                    SearchField(
-                                        value = project?.query.orEmpty(),
-                                        label = "Search tokens",
-                                        change = session::setQuery,
-                                        modifier = Modifier.width(searchWidth),
-                                        fieldModifier = Modifier
-                                            .focusRequester(searchFocus)
-                                            .testTag("search"),
-                                    )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (showTypeFilter) {
+                                        Choice(
+                                            label = "Type",
+                                            selected = project?.typeFilter.orEmpty(),
+                                            choices = listOf("") + tokenTypes,
+                                            change = session::setType,
+                                            modifier = Modifier.testTag("type-filter"),
+                                        )
+                                    }
+                                    Hint("S") {
+                                        SearchField(
+                                            value = project?.query.orEmpty(),
+                                            label = "Search tokens",
+                                            change = session::setQuery,
+                                            modifier = Modifier.width(searchWidth),
+                                            fieldModifier = Modifier
+                                                .focusRequester(searchFocus)
+                                                .testTag("search"),
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                     if (compact) {
-                        SearchField(
-                            value = project?.query.orEmpty(),
-                            label = "Search tokens",
-                            change = session::setQuery,
-                            modifier = Modifier.fillMaxWidth().padding(8.dp),
-                            fieldModifier = Modifier.focusRequester(searchFocus).testTag("search"),
-                        )
-                    }
-
-                    val resolverConfig = view?.resolvers?.find { it.file == project?.resolver }
-                    val showTypeFilter = !view?.rows.isNullOrEmpty() || !project?.typeFilter.isNullOrEmpty()
-                    if (resolverConfig != null || showTypeFilter) {
-                        FlowRow(
-                            Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        Column(
+                            Modifier.fillMaxWidth().padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            SearchField(
+                                value = project?.query.orEmpty(),
+                                label = "Search tokens",
+                                change = session::setQuery,
+                                modifier = Modifier.fillMaxWidth(),
+                                fieldModifier = Modifier.focusRequester(searchFocus).testTag("search"),
+                            )
                             if (showTypeFilter) {
                                 Choice(
                                     label = "Type",
@@ -318,25 +330,33 @@ fun TokensScreen(
                                     modifier = Modifier.testTag("type-filter"),
                                 )
                             }
-                            resolverConfig?.let { config ->
-                                val setChoices = listOf("All tokens") + config.sets +
-                                    config.modifiers.flatMap { option ->
-                                        option.contexts.map { "${option.name} / $it" }
-                                    }
-                                Choice(
-                                    label = "Edit set",
-                                    selected = project?.editingSet.orEmpty().ifEmpty { "All tokens" },
-                                    choices = setChoices,
-                                    change = { session.chooseEditingSet(if (it == "All tokens") "" else it) },
-                                )
-                                config.modifiers.forEach { option ->
-                                    Choice(
-                                        label = "Preview",
-                                        selected = project?.contexts?.get(option.name) ?: option.defaultContext,
-                                        choices = option.contexts,
-                                        change = { session.chooseContext(option.name, it) },
-                                    )
+                        }
+                    }
+
+                    val resolverConfig = view?.resolvers?.find { it.file == project?.resolver }
+                    if (resolverConfig != null) {
+                        FlowRow(
+                            Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            val setChoices = listOf("All tokens") + resolverConfig.sets +
+                                resolverConfig.modifiers.flatMap { option ->
+                                    option.contexts.map { "${option.name} / $it" }
                                 }
+                            Choice(
+                                label = "Edit set",
+                                selected = project?.editingSet.orEmpty().ifEmpty { "All tokens" },
+                                choices = setChoices,
+                                change = { session.chooseEditingSet(if (it == "All tokens") "" else it) },
+                            )
+                            resolverConfig.modifiers.forEach { option ->
+                                Choice(
+                                    label = "Preview",
+                                    selected = project?.contexts?.get(option.name) ?: option.defaultContext,
+                                    choices = option.contexts,
+                                    change = { session.chooseContext(option.name, it) },
+                                )
                             }
                         }
                     }
@@ -352,107 +372,118 @@ fun TokensScreen(
                             .fillMaxWidth()
                             .testTag("token-toolbar")
                             .padding(horizontal = 8.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalArrangement = Arrangement.spacedBy(4.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
-                        val diagnostics = view?.diagnostics.orEmpty()
-                        if (diagnostics.isNotEmpty()) {
-                            ActionButton("Issues (${diagnostics.size})", "error") {
-                                session.showDialog(DialogState.WorkspaceIssues)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val diagnostics = view?.diagnostics.orEmpty()
+                            if (diagnostics.isNotEmpty()) {
+                                ActionButton("Issues (${diagnostics.size})", "error") {
+                                    session.showDialog(DialogState.WorkspaceIssues)
+                                }
                             }
-                        }
-                        if (unresolvedCount > 0) {
-                            ActionButton(
-                                label = "Unresolved ($unresolvedCount)",
-                                icon = "error",
-                                outlined = true,
-                                selected = project?.onlyUnresolved == true,
-                                action = session::toggleUnresolved,
+                            if (unresolvedCount > 0) {
+                                ActionButton(
+                                    label = "Unresolved ($unresolvedCount)",
+                                    icon = "error",
+                                    outlined = true,
+                                    selected = project?.onlyUnresolved == true,
+                                    action = session::toggleUnresolved,
+                                )
+                            }
+                            val bulkFields = listOf(
+                                "Rename" to "text_fields",
+                                "Value" to "tune",
+                                "Type" to "category",
+                                "Description" to "description",
                             )
-                        }
-                        val bulkFields = listOf(
-                            "Rename" to "text_fields",
-                            "Value" to "tune",
-                            "Type" to "category",
-                            "Description" to "description",
-                        )
-                        val bulkColumns = listOf(Column.Name, Column.Value, Column.Type, Column.Description)
-                        val bulkTips = listOf("R", "V", "T", "D")
-                        bulkFields.forEachIndexed { index, (label, icon) ->
-                            Hint(if (label == "Rename") "B" else "") {
-                                ToolbarHint("bulk", bulkTips[index]) {
-                                    val buttonModifier = (if (label == "Rename") {
-                                        Modifier.focusRequester(bulkFocus)
-                                    } else {
-                                        Modifier
-                                    }).semantics {
-                                        contentDescription = if (label == "Rename") {
-                                            label
+                            val bulkColumns = listOf(Column.Name, Column.Value, Column.Type, Column.Description)
+                            val bulkTips = listOf("R", "V", "T", "D")
+                            bulkFields.forEachIndexed { index, (label, icon) ->
+                                Hint(if (label == "Rename") "B" else "") {
+                                    ToolbarHint("bulk", bulkTips[index]) {
+                                        val buttonModifier = (if (label == "Rename") {
+                                            Modifier.focusRequester(bulkFocus)
                                         } else {
-                                            "Change ${label.lowercase()}"
+                                            Modifier
+                                        }).semantics {
+                                            contentDescription = if (label == "Rename") {
+                                                label
+                                            } else {
+                                                "Change ${label.lowercase()}"
+                                            }
                                         }
+                                        ActionButton(
+                                            label = label,
+                                            icon = icon,
+                                            enabled = checked && !busy,
+                                            modifier = buttonModifier,
+                                            selected = project?.grid?.path?.isNotEmpty() == true &&
+                                                project.grid.column == bulkColumns[index],
+                                            action = { session.showBulk(label.lowercase()) },
+                                        )
                                     }
+                                }
+                            }
+                            VerticalDivider(Modifier.height(32.dp).padding(horizontal = 4.dp))
+                            Hint("M") {
+                                ToolbarHint("structure", "M") {
                                     ActionButton(
-                                        label = label,
-                                        icon = icon,
+                                        label = "Move",
+                                        icon = "swap_horiz",
                                         enabled = checked && !busy,
-                                        modifier = buttonModifier,
-                                        selected = project?.grid?.path?.isNotEmpty() == true &&
-                                            project.grid.column == bulkColumns[index],
-                                        action = { session.showBulk(label.lowercase()) },
+                                        modifier = Modifier.focusRequester(structureFocus),
+                                        action = { openMoveSelectionDialog(session, "move") },
                                     )
                                 }
                             }
-                        }
-                        VerticalDivider(Modifier.height(32.dp).padding(horizontal = 4.dp))
-                        Hint("M") {
-                            ToolbarHint("structure", "M") {
+                            ToolbarHint("structure", "U") {
                                 ActionButton(
-                                    label = "Move",
-                                    icon = "swap_horiz",
+                                    label = "Duplicate",
+                                    icon = "content_copy",
                                     enabled = checked && !busy,
-                                    modifier = Modifier.focusRequester(structureFocus),
-                                    action = { openMoveSelectionDialog(session, "move") },
+                                    action = { openMoveSelectionDialog(session, "duplicate") },
+                                )
+                            }
+                            ToolbarHint("structure", "D") {
+                                ActionButton(
+                                    label = "Delete",
+                                    icon = "delete",
+                                    enabled = checked && !busy,
+                                    action = { session.showDialog(DialogState.DeleteSelection) },
                                 )
                             }
                         }
-                        ToolbarHint("structure", "U") {
-                            ActionButton(
-                                label = "Duplicate",
-                                icon = "content_copy",
-                                enabled = checked && !busy,
-                                action = { openMoveSelectionDialog(session, "duplicate") },
-                            )
-                        }
-                        ToolbarHint("structure", "D") {
-                            ActionButton(
-                                label = "Delete",
-                                icon = "delete",
-                                enabled = checked && !busy,
-                                action = { session.showDialog(DialogState.DeleteSelection) },
-                            )
-                        }
-                        VerticalDivider(Modifier.height(32.dp).padding(horizontal = 4.dp))
-                        Hint("D") {
-                            ActionButton(
-                                label = "Edit token",
-                                icon = "edit",
-                                modifier = Modifier.focusRequester(detailsFocus),
-                                action = {
-                                    session.showInspector()
-                                    onOpenDetails()
-                                },
-                            )
-                        }
-                        Hint("N") {
-                            ActionButton(
-                                label = "New token",
-                                icon = "add",
-                                filled = true,
-                                enabled = !busy && session.creationFiles.isNotEmpty(),
-                                modifier = Modifier.testTag("new-token"),
-                                action = { openNewTokenDialog(session) },
-                            )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Hint("D") {
+                                ActionButton(
+                                    label = "Edit token",
+                                    icon = "edit",
+                                    modifier = Modifier.focusRequester(detailsFocus),
+                                    action = {
+                                        session.showInspector()
+                                        onOpenDetails()
+                                    },
+                                )
+                            }
+                            Hint("N") {
+                                ActionButton(
+                                    label = "New token",
+                                    icon = "add",
+                                    filled = true,
+                                    enabled = !busy && session.creationFiles.isNotEmpty(),
+                                    modifier = Modifier.testTag("new-token"),
+                                    action = { openNewTokenDialog(session) },
+                                )
+                            }
                         }
                     }
 
@@ -727,7 +758,12 @@ private fun TokenGrid(
                 session.sync.incomingReview == null,
         )
     }
-    DisposableEffect(Unit) { onDispose { session.platform.gridClipboard(false) } }
+    DisposableEffect(Unit) {
+        onDispose {
+            session.gridFocused = false
+            session.platform.gridClipboard(false)
+        }
+    }
 
     val listState = rememberLazyListState()
     val rows = session.rows
@@ -894,7 +930,10 @@ private fun TokenGrid(
             modifier = Modifier
                 .weight(1f)
                 .focusRequester(gridFocusRequester)
-                .onFocusChanged { gridFocused = it.isFocused }
+                .onFocusChanged {
+                    gridFocused = it.isFocused
+                    session.gridFocused = it.isFocused
+                }
                 .focusable()
                 .testTag("token-grid")
                 .onPointerEvent(PointerEventType.Press, PointerEventPass.Initial) {
@@ -1008,7 +1047,7 @@ private fun TokenGrid(
                                         Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        if (column == Column.Value && row.isAlias) {
+                                        if (column == Column.Value && (row.isAlias || row.isStructuredRef)) {
                                             Symbol(
                                                 name = "link",
                                                 modifier = Modifier.size(14.dp),
@@ -1016,10 +1055,11 @@ private fun TokenGrid(
                                             )
                                             Spacer(Modifier.width(6.dp))
                                         }
-                                        if (column == Column.Resolved &&
-                                            row.swatch.size >= 3 &&
-                                            (row.isAlias || row.isStructuredRef || hasResolver)
-                                        ) {
+                                        val showSwatch = row.swatch.size >= 3 && (
+                                            column == Column.Resolved ||
+                                                (column == Column.Value && !row.isAlias && !row.isStructuredRef)
+                                            )
+                                        if (showSwatch) {
                                             val swatchColor = Color(
                                                 red = row.swatch[0].toFloat().coerceIn(0f, 1f),
                                                 green = row.swatch[1].toFloat().coerceIn(0f, 1f),
@@ -1029,20 +1069,21 @@ private fun TokenGrid(
                                                 Modifier
                                                     .size(12.dp)
                                                     .clip(CircleShape)
-                                                    .background(swatchColor),
+                                                    .background(swatchColor)
+                                                    .border(
+                                                        1.dp,
+                                                        MaterialTheme.colorScheme.outlineVariant,
+                                                        CircleShape,
+                                                    ),
                                             )
                                             Spacer(Modifier.width(6.dp))
                                         }
                                         val cellText = when (column) {
                                             Column.Name -> row.path
                                             Column.Value -> row.displayValue.ifEmpty { row.input.replace('\n', ' ') }
-                                            Column.Resolved -> if (row.isAlias || row.isStructuredRef || hasResolver) {
-                                                row.displayResolved.ifEmpty {
-                                                    row.resolvedInput.replace('\n', ' ')
-                                                }
-                                            } else {
-                                                ""
-                                            }
+                                            Column.Resolved -> row.displayResolved
+                                                .ifEmpty { row.resolvedInput.replace('\n', ' ') }
+                                                .ifEmpty { row.displayValue.ifEmpty { row.input.replace('\n', ' ') } }
                                             Column.Type -> row.type
                                             Column.Description -> row.description
                                             Column.Check -> ""
@@ -1052,6 +1093,10 @@ private fun TokenGrid(
                                             Column.Value,
                                             Column.Resolved,
                                         )
+                                        val isLinkCell = (column == Column.Value &&
+                                            (row.isAlias || row.isStructuredRef)) ||
+                                            ((column == Column.Value || column == Column.Resolved) &&
+                                                isUrlValue(cellText))
                                         Text(
                                             text = cellText,
                                             modifier = Modifier.weight(1f),
@@ -1062,13 +1107,18 @@ private fun TokenGrid(
                                             } else {
                                                 TextOverflow.Ellipsis
                                             },
-                                            fontSize = if (isCodeColumn) 11.sp else 12.sp,
+                                            fontSize = 12.sp,
                                             letterSpacing = 0.sp,
                                             lineHeight = 16.sp,
-                                            color = if (row.issue.isNotEmpty()) {
-                                                MaterialTheme.colorScheme.error
+                                            fontWeight = if (isLinkCell && row.issue.isEmpty()) {
+                                                FontWeight.Medium
                                             } else {
-                                                MaterialTheme.colorScheme.onSurface
+                                                FontWeight.Normal
+                                            },
+                                            color = when {
+                                                row.issue.isNotEmpty() -> MaterialTheme.colorScheme.error
+                                                isLinkCell -> MaterialTheme.colorScheme.primary
+                                                else -> MaterialTheme.colorScheme.onSurface
                                             },
                                             fontFamily = if (isCodeColumn) LocalCodeFont.current else null,
                                         )
@@ -1290,6 +1340,13 @@ private fun openGroupMoveDialog(
             "file" to file,
         ),
     )
+}
+
+private fun isUrlValue(text: String): Boolean {
+    val trimmed = text.trim()
+    return (trimmed.startsWith("http://", ignoreCase = true) ||
+        trimmed.startsWith("https://", ignoreCase = true)) &&
+        trimmed.none { it.isWhitespace() }
 }
 
 internal fun openSourceDialog(session: FoundrySession, filePath: String) {

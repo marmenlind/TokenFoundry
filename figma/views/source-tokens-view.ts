@@ -1,14 +1,5 @@
+import { createTextArea } from './fields.ts';
 import {
-  clear,
-  createBadge,
-  createButton,
-  createCommandMenu,
-  createDialog,
-  createIconButton,
-  createList,
-  createListItem,
-  createTextArea,
-  el,
   iconArrowLeft,
   iconCheck,
   iconCopy,
@@ -18,11 +9,25 @@ import {
   iconMoreHorizontal,
   iconPencil,
   iconRefreshCw,
+} from './icons.ts';
+import { createCommandMenu, createDialog, type DialogHandle, type MenuCommand } from './overlays.ts';
+import {
+  clear,
+  createBadge,
+  createButton,
+  createDisclosure,
+  createIconButton,
+  createList,
+  createListItem,
+  createLoadingButton,
+  createSegmentedGroup,
+  el,
   type Child,
-  type DialogHandle,
-  type MenuCommand,
-} from './dom.ts';
+  type LoadingButtonHandle,
+} from './primitives.ts';
+import { extractDisplayValue, renderTokenValue } from './preview-value.ts';
 import { renderReferenceDetails } from './reference-details.ts';
+import { createSelectionInspector, type SelectionInspectorHandle } from './selection-inspector.ts';
 import { createTokenBrowser, type BrowserItem, type TokenBrowserHandle } from './token-browser.ts';
 import { createTokenEditForm, type TokenEditFormHandle } from './token-edit-form.ts';
 import { sameLocalValue, sameSourceValue } from '../../integrations/figma/contract.ts';
@@ -30,7 +35,7 @@ import type { FigmaBundle } from '../../integrations/figma/contract.ts';
 import { importedValue, type LocalValue } from '../../integrations/figma/merge.ts';
 import { referenceLabel } from '../../lib/document.ts';
 import type { Draft } from '../../lib/draft.ts';
-import { errorMessage } from '../../lib/json.ts';
+import { errorMessage, type JsonValue } from '../../lib/json.ts';
 import { displayInput, readInput } from '../../lib/token-input.ts';
 import { defaultValue } from '../../lib/value-shape.ts';
 import type { Review, Workspace } from '../../lib/workspace.ts';
@@ -49,12 +54,14 @@ import {
   type SourceTarget,
   type SourceToken,
 } from '../source-editing.ts';
+import type { FileContext } from '../ui-types.ts';
 import type { SourceForm, SourceOpenRequest } from '../source-forms.ts';
 import { rebaseSourceForm } from '../source-switch.ts';
 
 export interface SourceTokensHandle {
   element: HTMLElement;
   open: (request: Omit<SourceOpenRequest, 'id'>) => void;
+  discardForm: (key: string) => void;
   resetBrowser: () => void;
   closeReview: () => void;
   clearReview: () => void;
@@ -65,12 +72,22 @@ export interface SourceTokensViewProps {
   bundle: FigmaBundle;
   local: ReadonlyMap<string, LocalValue>;
   forms: SourceForm[];
+  selection: FileContext['selection'];
   ready: boolean;
   busy: boolean;
+  applying?: boolean;
   readOnly: boolean;
   hidden?: boolean;
   saveForms: (forms: SourceForm[]) => void;
   apply: (review: Review, form?: SourceForm) => void;
+  onRefreshSelection: () => void;
+}
+
+function formatReviewDiffValue(node: JsonValue | undefined, emptyText: string): HTMLSpanElement {
+  const val = node === undefined ? undefined : extractDisplayValue(node);
+  return val !== undefined
+    ? renderTokenValue({ value: val, swatch: true, authored: true, wrap: true })
+    : el('span', { class: 'copy-small tone-supporting' }, emptyText);
 }
 
 export function createSourceTokensView(initial: SourceTokensViewProps): SourceTokensHandle {
@@ -84,27 +101,67 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
 
   let rebaseDialog: DialogHandle | undefined;
   let reviewDialog: DialogHandle | undefined;
+  let reviewCancelBtn: HTMLButtonElement | undefined;
+  let reviewApplyBtn: LoadingButtonHandle | undefined;
 
   const root = el('section', { class: 'plugin-source-view is-browsing', hidden: initial.hidden === true });
   const editorHeaderHost = el('div');
   const editorBodyHost = el('div');
   const editorFooterHost = el('div');
   const browserPane = el('div', { class: 'plugin-source-browser-pane' });
+  const browseModeHost = el('div', { class: 'plugin-browse-mode-bar' });
+  const browserContainer = el('div', { class: 'plugin-source-browser-content' });
+  const selectionHost = el('div', { class: 'plugin-source-selection-content', hidden: true });
+  browserPane.append(browseModeHost, browserContainer, selectionHost);
   const errorOutput = el('section', { class: 'plugin-source-editor', hidden: true });
 
   root.append(editorHeaderHost, editorBodyHost, editorFooterHost, browserPane, errorOutput);
 
+  let browseMode: 'all' | 'selection' = 'all';
   let browserHandle: TokenBrowserHandle | undefined;
+  let selectionInspector: SelectionInspectorHandle | undefined;
   let editFormHandle: TokenEditFormHandle | undefined;
   let editFormKey = '';
   let renderedEditorKey = '';
+  let renderedHeaderKey = '';
+  let cachedBundle: FigmaBundle | undefined;
+  let cachedLocal: ReadonlyMap<string, LocalValue> | undefined;
+  let cachedWork: { value?: Workspace; error?: string } | undefined;
+  let cachedTokensWork: Workspace | undefined;
+  let cachedTokens: SourceToken[] = [];
+  let browseSnapshot:
+    | {
+        bundle: FigmaBundle;
+        local: ReadonlyMap<string, LocalValue>;
+        forms: SourceForm[];
+        selection: FileContext['selection'];
+        browseMode: 'all' | 'selection';
+        ready: boolean;
+        busy: boolean;
+        readOnly: boolean;
+        error: string;
+      }
+    | undefined;
 
   function computeWork(): { value?: Workspace; error?: string } {
-    try {
-      return { value: sourceWorkspace(latest.bundle, latest.local) };
-    } catch (cause) {
-      return { error: errorMessage(cause) };
+    if (cachedWork && cachedBundle === latest.bundle && cachedLocal === latest.local) {
+      return cachedWork;
     }
+    cachedBundle = latest.bundle;
+    cachedLocal = latest.local;
+    try {
+      cachedWork = { value: sourceWorkspace(latest.bundle, latest.local) };
+    } catch (cause) {
+      cachedWork = { error: errorMessage(cause) };
+    }
+    return cachedWork;
+  }
+
+  function computeTokens(work: Workspace): SourceToken[] {
+    if (cachedTokensWork === work) return cachedTokens;
+    cachedTokensWork = work;
+    cachedTokens = sourceTokens(work);
+    return cachedTokens;
   }
 
   async function copyFullPath(text: string) {
@@ -305,6 +362,7 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
       valueOnly: Boolean(activeSelection.target.parts && !activeSelection.target.definition),
       referenceFile: activeSelection.target.file,
       busy: latest.busy || latest.readOnly || !latest.ready || stale,
+      reviewBusy: latest.applying === true,
       error,
       onDraftChange: (draft: Draft) => {
         if (!selection) return;
@@ -400,85 +458,103 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
 
     if (review) {
       const currentReview = review;
+      const reviewBusy = latest.applying === true || latest.busy;
       const syncReviewDialog = (dlg: DialogHandle) => {
-        dlg.setBusy(latest.busy);
-        clear(dlg.actionsEl);
-        dlg.actionsEl.append(
-          createButton({
-            variant: 'text',
-            label: 'Cancel',
-            disabled: latest.busy,
-            onClick: () => {
-              review = undefined;
-              dlg.close();
-            },
-          }),
-          createButton({
-            icon: iconPencil(16),
-            label: 'Apply',
-            loading: latest.busy,
-            disabled: latest.busy || latest.readOnly,
-            onClick: () => latest.apply(currentReview, selection),
-          }),
-        );
+        dlg.setBusy(reviewBusy);
+        if (reviewCancelBtn) reviewCancelBtn.disabled = reviewBusy;
+        reviewApplyBtn?.setLoading(reviewBusy, latest.readOnly);
       };
 
       if (!reviewDialog) {
+        const rawDetails: Child[] = currentReview.impact.flatMap(change => [
+          el('h4', { class: 'plugin-change-label' }, `${change.path} · Before`),
+          el('pre', { class: 'code-text copy-small' }, JSON.stringify(change.before, null, 2) ?? 'Not set'),
+          el('h4', { class: 'plugin-change-label' }, `${change.path} · After`),
+          el('pre', { class: 'code-text copy-small' }, JSON.stringify(change.after, null, 2) ?? 'Removed'),
+        ]);
+        if (currentReview.diff) {
+          rawDetails.push(
+            el('h4', { class: 'plugin-change-label' }, 'File diff'),
+            el('pre', { class: 'code-text copy-small' }, currentReview.diff),
+          );
+        }
+
+        const cancelBtn = createButton({
+          variant: 'text',
+          label: 'Cancel',
+          disabled: reviewBusy,
+          onClick: () => {
+            review = undefined;
+            reviewDialog?.close();
+          },
+        });
+        const applyBtn = createLoadingButton({
+          icon: iconPencil(16),
+          label: 'Apply',
+          loading: reviewBusy,
+          disabled: reviewBusy || latest.readOnly,
+          onClick: () => {
+            if (review) latest.apply(review, selection);
+          },
+        });
+        reviewCancelBtn = cancelBtn;
+        reviewApplyBtn = applyBtn;
+
         reviewDialog = createDialog({
           title: 'Review source changes',
-          busy: latest.busy,
+          busy: reviewBusy,
           content: [
             el(
               'div',
               { class: 'plugin-stack' },
-              ...currentReview.impact.map(change =>
-                el(
-                  'section',
-                  { class: 'plugin-stack' },
-                  el('h3', { class: 'copy-small copy-emphasis' }, change.path),
+              el(
+                'div',
+                { class: 'plugin-review-list' },
+                ...currentReview.impact.map(change =>
                   el(
-                    'dl',
-                    { class: 'plugin-change-values' },
+                    'div',
+                    { class: 'plugin-review-item' },
+                    el('div', { class: 'copy-small copy-emphasis token-name' }, change.path),
                     el(
                       'div',
-                      undefined,
-                      el('dt', undefined, 'Before'),
-                      el('dd', undefined, el('pre', { class: 'code-text copy-small' }, JSON.stringify(change.before, null, 2) ?? 'Not set')),
-                    ),
-                    el(
-                      'div',
-                      undefined,
-                      el('dt', undefined, 'After'),
-                      el('dd', undefined, el('pre', { class: 'code-text copy-small' }, JSON.stringify(change.after, null, 2) ?? 'Removed')),
+                      { class: 'plugin-review-diff' },
+                      formatReviewDiffValue(change.before, 'Not set'),
+                      el('span', { class: 'copy-small tone-supporting', 'aria-hidden': 'true' }, '→'),
+                      formatReviewDiffValue(change.after, 'Removed'),
                     ),
                   ),
                 ),
               ),
-              currentReview.diff
-                ? el(
-                    'div',
-                    { class: 'plugin-stack' },
-                    el('h3', { class: 'copy-small copy-emphasis' }, 'File diff'),
-                    el('pre', { class: 'code-text copy-small' }, currentReview.diff),
-                  )
+              rawDetails.length
+                ? createDisclosure({
+                    label: 'JSON',
+                    content: [el('div', { class: 'plugin-change-json-group' }, ...rawDetails)],
+                  })
                 : undefined,
             ),
           ],
-          actions: [],
+          actions: [cancelBtn, applyBtn.element],
           onClose: () => {
             reviewDialog = undefined;
+            reviewCancelBtn = undefined;
+            reviewApplyBtn = undefined;
             review = undefined;
           },
         });
       }
       syncReviewDialog(reviewDialog);
     } else if (reviewDialog) {
+      reviewDialog.setBusy(false);
       reviewDialog.close();
     }
   }
 
   function render() {
     root.hidden = latest.hidden === true;
+    if (root.hidden) {
+      renderDialogs();
+      return;
+    }
     const work = computeWork();
     const current = work.value;
 
@@ -495,7 +571,7 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
     }
 
     errorOutput.hidden = true;
-    const tokens = sourceTokens(current);
+    const tokens = computeTokens(current);
     const nativeByKey = new Map(tokens.map(entry => [entry.key, sourceNativeRows(latest.bundle, entry)]));
     const nativeRows = (entry: SourceToken) => nativeByKey.get(entry.key) ?? [];
 
@@ -621,6 +697,7 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
     root.className = `plugin-source-view ${selection ? 'is-editing' : 'is-browsing'}`;
 
     if (selection) {
+      browseSnapshot = undefined;
       const activeSelection = selection;
       editorHeaderHost.hidden = false;
       editorBodyHost.hidden = false;
@@ -632,45 +709,50 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
       const fullPath = activeSelection.target.path || activeSelection.target.file || '';
       const parentGroup = activeSelection.target.path.split('.').slice(0, -1).join('.');
 
-      clear(editorHeaderHost);
-      editorHeaderHost.appendChild(
-        el(
-          'header',
-          { class: 'plugin-source-header' },
-          createIconButton({
-            label: 'Back to tokens',
-            icon: iconArrowLeft(18),
-            size: 'small',
-            onClick: () => {
-              selection = undefined;
-              error = '';
-              renderedEditorKey = '';
-              editFormHandle?.destroy();
-              editFormHandle = undefined;
-              render();
-            },
-          }),
+      const nextHeaderKey = `${fullPath}:${parentGroup}:${copiedPath === fullPath}`;
+      if (nextHeaderKey !== renderedHeaderKey) {
+        renderedHeaderKey = nextHeaderKey;
+        clear(editorHeaderHost);
+        editorHeaderHost.appendChild(
           el(
-            'div',
-            { class: 'plugin-source-title' },
-            parentGroup
-              ? el('p', { class: 'copy-small tone-supporting', title: activeSelection.target.path }, parentGroup)
+            'header',
+            { class: 'plugin-source-header' },
+            createIconButton({
+              label: 'Back to tokens',
+              icon: iconArrowLeft(18),
+              size: 'small',
+              onClick: () => {
+                selection = undefined;
+                error = '';
+                renderedEditorKey = '';
+                renderedHeaderKey = '';
+                editFormHandle?.destroy();
+                editFormHandle = undefined;
+                render();
+              },
+            }),
+            el(
+              'div',
+              { class: 'plugin-source-title' },
+              parentGroup
+                ? el('p', { class: 'copy-small tone-supporting', title: activeSelection.target.path }, parentGroup)
+                : undefined,
+              el('h2', undefined, activeSelection.target.path.split('.').at(-1) || activeSelection.target.file),
+            ),
+            fullPath
+              ? createIconButton({
+                  size: 'small',
+                  label: copiedPath === fullPath ? 'Copied path' : 'Copy token path',
+                  title: `Copy ${fullPath}`,
+                  icon: copiedPath === fullPath ? iconCheck(18) : iconCopy(18),
+                  onClick: () => {
+                    void copyFullPath(fullPath);
+                  },
+                })
               : undefined,
-            el('h2', undefined, activeSelection.target.path.split('.').at(-1) || activeSelection.target.file),
           ),
-          fullPath
-            ? createIconButton({
-                size: 'small',
-                label: copiedPath === fullPath ? 'Copied path' : 'Copy token path',
-                title: `Copy ${fullPath}`,
-                icon: copiedPath === fullPath ? iconCheck(18) : iconCopy(18),
-                onClick: () => {
-                  void copyFullPath(fullPath);
-                },
-              })
-            : undefined,
-        ),
-      );
+        );
+      }
 
       let graph: Workspace['graph'] | undefined;
       if (activeSelection.action !== 'file') {
@@ -681,7 +763,7 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
         }
       }
 
-      const editorKey = `${activeSelection.key}:${stale}:${activeSelection.action}:${Boolean(graph)}:${latest.busy}:${latest.readOnly}:${latest.ready}:${JSON.stringify(activeSelection.target.before)}`;
+      const editorKey = `${activeSelection.key}:${stale}:${activeSelection.action}:${Boolean(graph)}:${latest.readOnly}:${latest.ready}:${JSON.stringify(activeSelection.target.before)}`;
 
       if (editorKey !== renderedEditorKey) {
         renderedEditorKey = editorKey;
@@ -830,6 +912,7 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
       }
     } else {
       renderedEditorKey = '';
+      renderedHeaderKey = '';
       editFormHandle?.destroy();
       editFormHandle = undefined;
       editFormKey = '';
@@ -840,6 +923,78 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
       clear(editorBodyHost);
       clear(editorFooterHost);
       browserPane.hidden = false;
+
+      if (
+        browserHandle &&
+        browseSnapshot &&
+        browseSnapshot.bundle === latest.bundle &&
+        browseSnapshot.local === latest.local &&
+        browseSnapshot.forms === latest.forms &&
+        browseSnapshot.selection === latest.selection &&
+        browseSnapshot.browseMode === browseMode &&
+        browseSnapshot.ready === latest.ready &&
+        browseSnapshot.busy === latest.busy &&
+        browseSnapshot.readOnly === latest.readOnly &&
+        browseSnapshot.error === error
+      ) {
+        renderDialogs();
+        return;
+      }
+
+      browseSnapshot = {
+        bundle: latest.bundle,
+        local: latest.local,
+        forms: latest.forms,
+        selection: latest.selection,
+        browseMode,
+        ready: latest.ready,
+        busy: latest.busy,
+        readOnly: latest.readOnly,
+        error,
+      };
+
+      const totalBound = latest.selection.reduce((sum, node) => sum + node.tokens.length, 0);
+      clear(browseModeHost);
+      browseModeHost.appendChild(
+        createSegmentedGroup({
+          label: 'Token view',
+          value: browseMode,
+          size: 'xsmall',
+          width: 'fill',
+          disabled: latest.busy,
+          options: [
+            { value: 'all', label: 'All tokens' },
+            { value: 'selection', label: totalBound > 0 ? `Selection (${totalBound})` : 'Selection' },
+          ],
+          onChange: nextMode => {
+            if (nextMode === 'all' || nextMode === 'selection') {
+              browseMode = nextMode;
+              browseSnapshot = undefined;
+              render();
+            }
+          },
+        }),
+      );
+      browserContainer.hidden = browseMode !== 'all';
+      selectionHost.hidden = browseMode !== 'selection';
+
+      const inspectorProps = {
+        selection: latest.selection,
+        tokens,
+        nativeRows,
+        ready: latest.ready,
+        busy: latest.busy,
+        hidden: browseMode !== 'selection',
+        onRefreshSelection: latest.onRefreshSelection,
+        onSelectEntry: (entry: SourceToken) => selectToken(entry.target, entry.token.inheritedFrom ? 'override' : 'edit', current),
+      };
+      if (selectionInspector) {
+        selectionInspector.update(inspectorProps);
+      } else {
+        selectionInspector = createSelectionInspector(inspectorProps);
+        clear(selectionHost);
+        selectionHost.appendChild(selectionInspector.element);
+      }
 
       const items: BrowserItem[] = tokens.map(entry => {
         const native = nativeRows(entry)[0];
@@ -915,8 +1070,8 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
         browserHandle.update({ items, disabled: latest.busy, before });
       } else {
         browserHandle = createTokenBrowser({ items, disabled: latest.busy, before });
-        clear(browserPane);
-        browserPane.appendChild(browserHandle.element);
+        clear(browserContainer);
+        browserContainer.appendChild(browserHandle.element);
       }
     }
 
@@ -953,11 +1108,23 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
       );
       if (entry && request.native) fromNative(entry, request.native);
     },
+    discardForm(key: string) {
+      browseSnapshot = undefined;
+      if (selection?.key === key) {
+        selection = undefined;
+        review = undefined;
+        error = '';
+        renderedEditorKey = '';
+      }
+      render();
+    },
     resetBrowser() {
+      browseMode = 'all';
       selection = undefined;
       review = undefined;
       error = '';
       renderedEditorKey = '';
+      browseSnapshot = undefined;
       browserHandle?.reset();
       render();
     },
@@ -970,6 +1137,7 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
       selection = undefined;
       error = '';
       renderedEditorKey = '';
+      browseSnapshot = undefined;
       render();
     },
     update(props: SourceTokensViewProps) {

@@ -17,10 +17,25 @@ export function pluginCors(response: Response, origin: string | null): Response 
 }
 
 export async function pairingPoll(request: Request, index: WorkspaceNamespace | undefined, id: string): Promise<Response> {
-  if (request.method === 'OPTIONS') return pluginCors(new Response(null, { status: 204 }), request.headers.get('Origin'));
-  if (request.method !== 'GET' || !index) return pluginCors(json({ message: 'Pairing is unavailable.' }, 503), request.headers.get('Origin'));
+  const origin = request.headers.get('Origin');
+  if (request.method === 'OPTIONS') return pluginCors(new Response(null, { status: 204 }), origin);
+  if (!index) return pluginCors(json({ message: 'Pairing is unavailable.' }, 503), origin);
+  if (request.method === 'POST') {
+    try {
+      const body = await limitedText(request, maximumProjectPayloadBytes);
+      const response = await index.get(index.idFromName('figma-pairings')).fetch(new Request('https://index/pairings/seed?id=' + id, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: request.headers.get('Authorization') ?? '' },
+        body,
+      }));
+      return pluginCors(response, origin);
+    } catch (error) {
+      return pluginCors(json({ message: error instanceof HttpError ? error.message : 'The pairing seed request is invalid.' }, error instanceof HttpError ? error.status : 400), origin);
+    }
+  }
+  if (request.method !== 'GET') return pluginCors(json({ message: 'Route not found.' }, 404), origin);
   const response = await index.get(index.idFromName('figma-pairings')).fetch(new Request('https://index/pairings?id=' + id, { headers: { Authorization: request.headers.get('Authorization') ?? '' } }));
-  return pluginCors(response, request.headers.get('Origin'));
+  return pluginCors(response, origin);
 }
 
 export async function workspacePlugin(request: Request, workspaces: WorkspaceNamespace | undefined, workspace: string, grant: string): Promise<Response> {

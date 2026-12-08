@@ -1,0 +1,123 @@
+name: Release TokenFoundry
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (for example v0.1.0; leave blank when triggered automatically)
+        required: false
+        type: string
+      include_desktop:
+        description: Build unsigned desktop installers (MSI, DMG, DEB)
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  web-and-plugin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-root-directory: kmp
+      - run: npm ci
+      - run: ./gradlew :app:wasmJsBrowserDistribution
+        working-directory: kmp
+      - run: npm run build
+      - run: npm run build:figma
+      - run: npm run bundle:figma
+      - name: Package web distribution
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          cp dist/tokenfoundry-figma-plugin.zip release-assets/
+          (cd dist && zip -r ../release-assets/tokenfoundry-web.zip . -x tokenfoundry-figma-plugin.zip)
+      - name: Deploy Cloudflare Worker
+        if: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+        run: npx wrangler deploy --config wrangler.public.jsonc
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_SEND_METRICS: 'false'
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "TokenFoundry $TAG" --generate-notes
+          fi
+          gh release upload "$TAG" release-assets/tokenfoundry-figma-plugin.zip release-assets/tokenfoundry-web.zip --clobber
+
+  desktop:
+    needs: web-and-plugin
+    if: github.event.inputs.include_desktop == true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            task: :app:packageMsi
+            ext: msi
+          - os: macos-15
+            task: :app:packageDmg
+            ext: dmg
+          - os: ubuntu-latest
+            task: :app:packageDeb
+            ext: deb
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-root-directory: kmp
+      - name: Package desktop installer
+        shell: bash
+        run: ./gradlew "${{ matrix.task }}" "-Pfoundry.version=${{ needs.web-and-plugin.outputs.version }}"
+        working-directory: kmp
+      - name: Upload desktop installer to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          FILE="$(find kmp/app/build/compose/binaries/main -type f -name "*.${{ matrix.ext }}" | head -n 1)"
+          if [ -z "$FILE" ]; then
+            echo "No *.${{ matrix.ext }} installer produced" >&2
+            exit 1
+          fi
+          gh release upload "${{ needs.web-and-plugin.outputs.tag }}" "$FILE" --clobber

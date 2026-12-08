@@ -1,20 +1,7 @@
-import {
-  clear,
-  createButton,
-  createCheckbox,
-  createIconButton,
-  createSelect,
-  createTextField,
-  el,
-  iconArrowDown,
-  iconArrowUp,
-  iconChevronDown,
-  iconLink2,
-  iconPlus,
-  iconTrash2,
-  type Child,
-  type TextFieldHandle,
-} from './dom.ts';
+import { createColorPicker, type ColorPickerHandle } from './color-picker.ts';
+import { createCheckbox, createSelect, createTextField, type TextFieldHandle } from './fields.ts';
+import { iconArrowDown, iconArrowUp, iconChevronDown, iconLink2, iconPlus, iconTrash2 } from './icons.ts';
+import { clear, createButton, createIconButton, el, type Child } from './primitives.ts';
 import { renderTokenValue } from './preview-value.ts';
 import { openReferenceDialog } from './reference-picker.ts';
 import { colorHex, colorSpace, colorSpaces } from '../../lib/color.ts';
@@ -315,9 +302,10 @@ function renderStyledSelect(options: {
     value: options.value,
     disabled: options.busy,
     options: selectOptions,
+    action: options.action,
     onChange: value => options.change(value),
   });
-  return options.action ? el('div', { class: 'typed-select-row' }, handle.root, options.action) : handle.root;
+  return handle.root;
 }
 
 function renderTypedValue(props: FieldProps, onStructureChange: () => void): HTMLElement {
@@ -544,7 +532,7 @@ function renderLiteralField(
     }
     case 'dimension':
     case 'duration': {
-      const object = objectValue(value);
+      let currentObj = objectValue(value);
       return el(
         'fieldset',
         { class: 'flex min-w-0 flex-col gap-space150', 'aria-label': label },
@@ -555,8 +543,11 @@ function renderLiteralField(
             field: [...field, 'value'],
             type: 'number',
             label: field.length ? `${label} value` : 'Token value',
-            value: object['value'],
-            write: next => write(withField(objectValue(props.value), 'value', next)),
+            value: currentObj['value'],
+            write: next => {
+              currentObj = withField(currentObj, 'value', next);
+              write(currentObj);
+            },
           },
           onStructureChange,
         ),
@@ -566,8 +557,11 @@ function renderLiteralField(
             field: [...field, 'unit'],
             type: type === 'dimension' ? 'dimensionUnit' : 'durationUnit',
             label: field.length ? `${label} unit` : 'Unit',
-            value: object['unit'],
-            write: next => write(withField(objectValue(props.value), 'unit', next)),
+            value: currentObj['unit'],
+            write: next => {
+              currentObj = withField(currentObj, 'unit', next);
+              write(currentObj);
+            },
           },
           onStructureChange,
         ),
@@ -591,7 +585,7 @@ function renderLiteralField(
     }
     case 'strokeStyle': {
       const pattern = isJsonObject(value);
-      const object = objectValue(value);
+      let currentObj = objectValue(value);
       const fs = el('fieldset', { class: 'grid min-w-0 gap-space150' });
       if (label !== 'Token value' || action) fs.appendChild(fieldHeading(label, action));
       fs.appendChild(
@@ -617,8 +611,11 @@ function renderLiteralField(
               field: [...field, 'dashArray'],
               type: 'dashArray',
               label: 'Dash pattern',
-              value: object['dashArray'],
-              write: next => write(withField(objectValue(props.value), 'dashArray', next)),
+              value: currentObj['dashArray'],
+              write: next => {
+                currentObj = withField(currentObj, 'dashArray', next);
+                write(currentObj);
+              },
             },
             onStructureChange,
           ),
@@ -628,8 +625,11 @@ function renderLiteralField(
               field: [...field, 'lineCap'],
               type: 'lineCap',
               label: 'Line cap',
-              value: object['lineCap'],
-              write: next => write(withField(objectValue(props.value), 'lineCap', next)),
+              value: currentObj['lineCap'],
+              write: next => {
+                currentObj = withField(currentObj, 'lineCap', next);
+                write(currentObj);
+              },
             },
             onStructureChange,
           ),
@@ -718,7 +718,7 @@ function renderObjectFields(
   action: Child | undefined,
   onStructureChange: () => void,
 ): HTMLFieldSetElement {
-  const object = objectValue(props.value);
+  let currentObj = objectValue(props.value);
   return el(
     'fieldset',
     { class: 'grid min-w-0 gap-space150', 'aria-label': props.label },
@@ -731,17 +731,16 @@ function renderObjectFields(
           label: name,
           type,
           hideLegend: false,
-          value: object[key],
-          write: next => writeFieldObject(props, key, next),
+          value: currentObj[key],
+          write: next => {
+            currentObj = withField(currentObj, key, next);
+            props.write(currentObj);
+          },
         },
         onStructureChange,
       ),
     ),
   );
-}
-
-function writeFieldObject(props: FieldProps, key: string, next: JsonValue | undefined) {
-  props.write(withField(objectValue(props.value), key, next));
 }
 
 function renderColorComponent(
@@ -985,12 +984,12 @@ function renderColorFields(
   onStructureChange: () => void,
 ): HTMLFieldSetElement {
   const { edit, field, value, write } = props;
-  const object = objectValue(value);
-  const authoredSpace = object['colorSpace'];
+  let currentObj = objectValue(value);
+  const authoredSpace = currentObj['colorSpace'];
   const spaceReference = referenceLabel(authoredSpace);
   const actualSpace = spaceReference ? solutionForLink(edit, spaceReference, [...field, 'colorSpace']) : authoredSpace;
   const name = typeof actualSpace === 'string' ? actualSpace : undefined;
-  const channels = object['components'];
+  const channels = currentObj['components'];
   const space = colorSpace(name);
   const labels = space?.components ?? ['Component 1', 'Component 2', 'Component 3'];
   const channelRanges =
@@ -1002,8 +1001,7 @@ function renderColorFields(
           return [`${label} ${min}–${max}${label === 'Hue' ? '°' : max === 100 ? '%' : ''}`];
         })
       : [];
-  const alpha = object['alpha'];
-  const fallback = object['hex'];
+  const fallback = currentObj['hex'];
   const srgb = name === 'srgb';
   const editableHex = srgb && isColor(value);
   const swatch = srgb ? displayColor(fieldValue(edit.preview, field) ?? value) : undefined;
@@ -1011,6 +1009,103 @@ function renderColorFields(
 
   const fs = el('fieldset', { class: 'grid min-w-0 gap-space150' });
   const warningEl = el('output', { class: 'copy-small tone-supporting', hidden: true });
+  let hexField: TextFieldHandle | undefined;
+  let swatchEl: HTMLSpanElement | undefined;
+  let picker: ColorPickerHandle | undefined;
+  const channelsHost = el('div', { class: 'grid min-w-0 gap-space150' });
+  const alphaHost = el('div', { class: 'grid min-w-0 gap-space150' });
+
+  const syncSiblingChannelInputs = (nextChannels: JsonValue[]) => {
+    const inputs = [...channelsHost.querySelectorAll<HTMLInputElement>('input:not([type="checkbox"])')];
+    const hasMissingInput = inputs.length !== nextChannels.length || inputs.some(input => input.disabled);
+    if (hasMissingInput) {
+      renderChannelsSection();
+      return;
+    }
+    inputs.forEach((input, idx) => {
+      if (document.activeElement === input) return;
+      const val = nextChannels[idx];
+      input.value = typeof val === 'number' || typeof val === 'string' ? String(val) : '';
+    });
+  };
+
+  const syncAlphaInput = (nextAlpha: number | undefined) => {
+    const checkbox = alphaHost.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    const input = alphaHost.querySelector<HTMLInputElement>('input:not([type="checkbox"])');
+    const shouldInclude = nextAlpha !== undefined;
+    if (!checkbox || !input || checkbox.checked !== shouldInclude) {
+      renderAlphaSection();
+      return;
+    }
+    if (document.activeElement !== input) {
+      input.value = nextAlpha === undefined ? '1' : String(nextAlpha);
+    }
+  };
+
+  const updateSwatchAndHex = (syncHex = true) => {
+    if (srgb && isColor(currentObj)) {
+      const nextHex = colorHex(currentObj);
+      if (syncHex && hexField && hexField.input.value !== nextHex && document.activeElement !== hexField.input) {
+        hexField.input.value = nextHex;
+        hexField.setInvalid(false);
+        hexField.input.setCustomValidity('');
+      }
+      const nextDisplay = displayColor(currentObj);
+      if (swatchEl) swatchEl.style.backgroundColor = nextDisplay?.css ?? '';
+    }
+  };
+
+  const currentAlphaEditable = () => !referenceLabel(currentObj['alpha']);
+
+  function renderChannelsSection() {
+    clear(channelsHost);
+    const liveChannels = currentObj['components'];
+    channelsHost.appendChild(
+      renderTypedValue(
+        {
+          ...props,
+          field: [...field, 'components'],
+          label: 'Color channels',
+          type: 'colorComponents',
+          componentLabels: labels,
+          value: liveChannels,
+          write: next => {
+            currentObj = withField(currentObj, 'components', next);
+            write(currentObj);
+            updateSwatchAndHex(true);
+            picker?.setColor(currentObj, name, currentAlphaEditable());
+          },
+        },
+        onStructureChange,
+      ),
+    );
+    if (Array.isArray(liveChannels) && channelRanges.length > 0) {
+      channelsHost.appendChild(el('div', { class: 'token-editor-support' }, channelRanges.join(' · ')));
+    }
+  }
+
+  function renderAlphaSection() {
+    clear(alphaHost);
+    alphaHost.appendChild(
+      renderColorComponent(
+        {
+          ...props,
+          opacity: true,
+          field: [...field, 'alpha'],
+          label: 'Opacity',
+          type: 'number',
+          value: currentObj['alpha'],
+          write: next => {
+            currentObj = withField(currentObj, 'alpha', next);
+            write(currentObj);
+            updateSwatchAndHex(false);
+            picker?.setColor(currentObj, name, currentAlphaEditable());
+          },
+        },
+        onStructureChange,
+      ),
+    );
+  }
 
   if (props.label !== 'Token value' || action) {
     fs.appendChild(fieldHeading(props.label, action));
@@ -1023,12 +1118,13 @@ function renderColorFields(
         field: [...field, 'colorSpace'],
         label: 'Color space',
         type: 'colorSpace',
-        value: object['colorSpace'],
+        value: currentObj['colorSpace'],
         write: next => {
           const link = referenceLabel(next);
           const target = link ? solutionForLink(edit, link, [...field, 'colorSpace']) : next;
           if (target === name) {
-            write(withField(objectValue(props.value), 'colorSpace', next));
+            currentObj = withField(currentObj, 'colorSpace', next);
+            write(currentObj);
             onStructureChange();
             return;
           }
@@ -1039,7 +1135,7 @@ function renderColorFields(
           }
           const converted =
             typeof target === 'string'
-              ? convertColor({ ...object, colorSpace: actualSpace, alpha: 1 }, target)
+              ? convertColor({ ...currentObj, colorSpace: actualSpace, alpha: 1 }, target)
               : undefined;
           if (!converted) {
             warningEl.textContent = 'Repair the color space and components before converting.';
@@ -1048,7 +1144,8 @@ function renderColorFields(
           }
           warningEl.textContent = converted.clipped ? 'Conversion clipped colors outside the new space.' : '';
           warningEl.hidden = !converted.clipped;
-          write({ ...withField(object, 'colorSpace', next), components: converted.components });
+          currentObj = { ...withField(currentObj, 'colorSpace', next), components: converted.components };
+          write(currentObj);
           onStructureChange();
         },
       },
@@ -1057,67 +1154,89 @@ function renderColorFields(
   );
   fs.appendChild(warningEl);
 
+  const editableComponents =
+    Boolean(space) &&
+    Array.isArray(channels) &&
+    channels.length === 3 &&
+    !referenceLabel(channels) &&
+    !channels.some(channel => referenceLabel(channel));
+
+  if (editableComponents) {
+    picker = createColorPicker({
+      color: currentObj,
+      colorSpace: name,
+      disabled: edit.busy,
+      alphaEditable: currentAlphaEditable(),
+      onChange: ({ r, g, b, alpha: nextAlpha }) => {
+        let nextComponents: JsonValue[] | undefined;
+        if (srgb) {
+          nextComponents = [r, g, b].map(channel => Math.round(channel * 1000) / 1000);
+        } else if (name) {
+          const converted = convertColor({ colorSpace: 'srgb', components: [r, g, b], alpha: 1 }, name);
+          if (converted) {
+            nextComponents = converted.components.map(channel =>
+              typeof channel === 'number' ? Math.round(channel * 10000) / 10000 : channel,
+            );
+          }
+        }
+        if (nextComponents) {
+          currentObj = withField(currentObj, 'components', nextComponents);
+        }
+        const canEditAlpha = currentAlphaEditable();
+        let roundedAlpha: number | undefined;
+        if (canEditAlpha) {
+          roundedAlpha = nextAlpha >= 1 ? undefined : Math.round(nextAlpha * 100) / 100;
+          currentObj = withField(currentObj, 'alpha', roundedAlpha);
+        }
+        write(currentObj);
+        updateSwatchAndHex(true);
+        if (nextComponents) syncSiblingChannelInputs(nextComponents);
+        if (canEditAlpha) syncAlphaInput(roundedAlpha);
+      },
+    });
+    fs.appendChild(picker.element);
+  }
+
   if (srgb) {
-    const swatchEl = el('span', { style: swatch?.css ? `background-color: ${swatch.css}` : '' });
-    const hexField: TextFieldHandle = createTextField({
+    const sw = el('span', { class: 'token-swatch-fill', style: swatch?.css ? `background-color: ${swatch.css}` : '' });
+    swatchEl = sw;
+    const hf: TextFieldHandle = createTextField({
       label: 'sRGB hex',
       ariaLabel: field.length ? `${props.label} sRGB hex` : 'Token value',
       value: editableHex ? hex : '—',
       disabled: edit.busy || !editableHex,
       trailing: el(
         'span',
-        { 'aria-label': 'Color preview', class: 'token-swatch-box grid swatch-md overflow-hidden rounded-sm border' },
-        swatchEl,
+        {
+          'aria-label': 'Color preview',
+          class: 'token-swatch-box token-swatch-alpha grid swatch-md overflow-hidden rounded-sm border',
+        },
+        sw,
       ),
       onChange: text => {
         const valid = !editableHex || /^#[0-9a-f]{6}$/iu.test(text);
-        hexField.setInvalid(!valid);
-        hexField.input.setCustomValidity(valid ? '' : 'Enter six hex digits, such as #336699.');
+        hf.setInvalid(!valid);
+        hf.input.setCustomValidity(valid ? '' : 'Enter six hex digits, such as #336699.');
         if (!/^#[0-9a-f]{6}$/iu.test(text)) return;
-        const components = Array.from({ length: 3 }, (_, idx) => parseInt(text.slice(1 + idx * 2, 3 + idx * 2), 16) / 255);
-        const updated = withField(objectValue(props.value), 'components', components);
-        props.value = updated;
-        write(updated);
-        const nextDisplay = displayColor(updated);
-        if (nextDisplay?.css) swatchEl.style.backgroundColor = nextDisplay.css;
+        const components = Array.from({ length: 3 }, (_, idx) =>
+          Math.round((parseInt(text.slice(1 + idx * 2, 3 + idx * 2), 16) / 255) * 1000) / 1000,
+        );
+        currentObj = withField(currentObj, 'components', components);
+        write(currentObj);
+        updateSwatchAndHex(false);
+        syncSiblingChannelInputs(components);
+        picker?.setColor(currentObj, name, currentAlphaEditable());
       },
     });
-    fs.appendChild(hexField.root);
+    hexField = hf;
+    fs.appendChild(hf.root);
   }
 
-  fs.appendChild(
-    renderTypedValue(
-      {
-        ...props,
-        field: [...field, 'components'],
-        label: 'Color channels',
-        type: 'colorComponents',
-        componentLabels: labels,
-        value: channels,
-        write: next => write(withField(objectValue(props.value), 'components', next)),
-      },
-      onStructureChange,
-    ),
-  );
+  renderChannelsSection();
+  fs.appendChild(channelsHost);
 
-  if (Array.isArray(channels) && channelRanges.length > 0) {
-    fs.appendChild(el('div', { class: 'token-editor-support' }, channelRanges.join(' · ')));
-  }
-
-  fs.appendChild(
-    renderColorComponent(
-      {
-        ...props,
-        opacity: true,
-        field: [...field, 'alpha'],
-        label: 'Opacity',
-        type: 'number',
-        value: alpha,
-        write: next => write(withField(objectValue(props.value), 'alpha', next)),
-      },
-      onStructureChange,
-    ),
-  );
+  renderAlphaSection();
+  fs.appendChild(alphaHost);
 
   if (!srgb) {
     if (fallback === undefined) {
@@ -1129,7 +1248,8 @@ function renderColorFields(
           label: 'Add sRGB fallback',
           disabled: edit.busy,
           onClick: () => {
-            write(withField(objectValue(props.value), 'hex', '#000000'));
+            currentObj = withField(currentObj, 'hex', '#000000');
+            write(currentObj);
             onStructureChange();
           },
         }),
@@ -1146,7 +1266,10 @@ function renderColorFields(
               label: 'sRGB fallback',
               type: 'hex',
               value: fallback,
-              write: next => write(withField(objectValue(props.value), 'hex', next)),
+              write: next => {
+                currentObj = withField(currentObj, 'hex', next);
+                write(currentObj);
+              },
             },
             onStructureChange,
           ),
@@ -1157,7 +1280,8 @@ function renderColorFields(
             label: 'Remove sRGB fallback',
             disabled: edit.busy,
             onClick: () => {
-              write(withField(objectValue(props.value), 'hex', undefined));
+              currentObj = withField(currentObj, 'hex', undefined);
+              write(currentObj);
               onStructureChange();
             },
           }),
@@ -1199,6 +1323,7 @@ export function createTypedEditorPanel(initial: TypedEditorPanelProps): TypedEdi
       const node = renderValuePreview(latest.type, preview);
       if (node && node instanceof Node) previewHost.appendChild(node);
     }
+    previewHost.hidden = previewHost.childNodes.length === 0;
   }
 
   function renderFull() {
@@ -1227,9 +1352,11 @@ export function createTypedEditorPanel(initial: TypedEditorPanelProps): TypedEdi
     update(props: TypedEditorPanelProps) {
       const typeChanged = props.type !== latest.type;
       const busyChanged = props.edit.busy !== latest.edit.busy;
-      const valueRefChanged = !fieldsHost.contains(document.activeElement);
+      const valueChanged =
+        JSON.stringify(props.value) !== JSON.stringify(latest.value) &&
+        !fieldsHost.contains(document.activeElement);
       latest = props;
-      if (typeChanged || busyChanged || valueRefChanged) {
+      if (typeChanged || busyChanged || valueChanged) {
         renderFull();
       } else {
         renderPreviewOnly();

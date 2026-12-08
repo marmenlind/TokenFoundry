@@ -101,7 +101,9 @@ fun VariantSetupDialog(
                     modifier = Modifier
                         .materialListAction(selected = checked, onActivate = choose)
                         .semantics { contentDescription = file },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    colors = ListItemDefaults.colors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0f),
+                    ),
                     leadingContent = { Checkbox(checked, onCheckedChange = null) },
                 ) {
                     Text(file)

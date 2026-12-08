@@ -358,7 +358,7 @@ async function pull(next: FigmaBundle, choices?: readonly PullChoice[], expected
   post({ type: 'progress', message: `Preparing variables: ${prepared} / ${next.variables.length}`, done: prepared, total: totalSteps }, { origin: '*' });
   await new Promise<void>(resolve => { setTimeout(resolve, 0); });
   };
-  const batches = Array.from({ length: Math.ceil(next.variables.length / 100) }, (_, index) => ({ rows: next.variables.slice(index * 100, index * 100 + 100), offset: index * 100 }));
+  const batches = Array.from({ length: Math.ceil(next.variables.length / 25) }, (_, index) => ({ rows: next.variables.slice(index * 25, index * 25 + 25), offset: index * 25 }));
   await batches.reduce(async (previousBatch, batch) => { await previousBatch; await createBatch(batch.rows, batch.offset); }, Promise.resolve());
   const current = localValues(rows, mode, journal ? next : undefined);
   if ([...local].some(([path, value]) => !sameLocalValue(current.get(path), value))) throw new Error('Figma values changed during the pull. Pull again to review the current values.');
@@ -453,12 +453,12 @@ if (sourceBase && bundle) changed += sourceBase.files.filter(file => bundle?.fil
   post({ type: 'state', bundle, ...(sourceBase ? { sourceBase } : {}), changed, acknowledgedReceipt: lastReceipt, intentId, intentSequence,
     local: [...local].map(([path, value]) => ({ path, value })), collectionId: collection?.id,
     unmappedModes: await unmappedModes(rows), recovery: !!mappingJournal() || !!readJournal() || figma.root.getPluginData('foundry-operation') !== '', unitConflicts, ...(issue ? { issue } : {}) }, { origin: '*' });
-  post({ type: 'native-collections', collections: (await figma.variables.getLocalVariableCollectionsAsync()).map(item => ({ id: item.id, name: item.name, modes: item.modes })) }, { origin: '*' });
+  post({ type: 'native-collections', collections: (await figma.variables.getLocalVariableCollectionsAsync()).map(item => ({ id: item.id, name: item.name, modes: item.modes, variableCount: management.all.filter(variable => !variable.remote && variable.variableCollectionId === item.id).length })) }, { origin: '*' });
   const sourcePaths = new Set(bundle?.variables.map(row => row.path));
   post({ type: 'library-available', name: libraryAdapter?.name ?? '', compatible: !!bundle && !!libraryAdapter && (libraryAdapter.required ?? []).every(path => sourcePaths.has(path)) }, { origin: '*' });
 }
 
-async function handle(message: { type?: string; bundle?: FigmaBundle; path?: string; value?: FigmaValue; expected?: LocalValue; revision?: string; sourceProposal?: TokenProposal; nativeValues?: StoredValues; sourceRevision?: string; expectedNative?: number; id?: string; origin?: string; choices?: PullChoice[]; acknowledgement?: FigmaAcknowledgement; connection?: string; workspace?: string; name?: string; expires?: number; concept?: boolean; sourceForms?: SourceForm[]; switch?: { revision: string; sourceRevision?: string; nativeValues: StoredValues }; sourceBase?: FigmaBundle; mappingChoices?: MappingChoice[]; serial?: number }) {
+async function handle(message: { type?: string; bundle?: FigmaBundle; path?: string; value?: FigmaValue; expected?: LocalValue; revision?: string; sourceProposal?: TokenProposal; nativeValues?: StoredValues; sourceRevision?: string; expectedNative?: number; id?: string; origin?: string; choices?: PullChoice[]; acknowledgement?: FigmaAcknowledgement; connection?: string; workspace?: string; name?: string; expires?: number; concept?: boolean; sourceForms?: SourceForm[]; switch?: { revision: string; sourceRevision?: string; nativeValues: StoredValues }; sourceBase?: FigmaBundle; mappingChoices?: MappingChoice[]; serial?: number; primaryCollectionId?: string; variableByGroup?: Record<string, string> }) {
   if (message.type === 'pull' && !message.bundle) throw new Error('The source snapshot message is incomplete.');
   if (message.type === 'restore-source-forms' || message.type === 'save-source-forms') {
     try {
@@ -480,7 +480,7 @@ async function handle(message: { type?: string; bundle?: FigmaBundle; path?: str
     const queryIndex = message.connection.indexOf('/#pair=');
     const targetOrigin = queryIndex > 0 ? message.connection.slice(0, queryIndex) : '';
     const suffix = queryIndex > 0 ? message.connection.slice(queryIndex) : '';
-    const validSuffix = /^\/#pair=[a-f0-9]{64}&secret=[a-f0-9]{64}&document=[^&]+&name=[^&]+(?:&role=(?:library|concept))?$/u;
+    const validSuffix = /^\/#pair=[a-f0-9]{64}&secret=[a-f0-9]{64}&document=[^&]+&name=[^&]+(?:&role=(?:library|concept))?(?:&seed=1)?$/u;
     if (!isAllowedFoundryOrigin(targetOrigin) || !validSuffix.test(suffix)) throw new Error('The Foundry pairing link is invalid.');
     figma.openExternal(message.connection);
     return;
@@ -505,6 +505,29 @@ async function handle(message: { type?: string; bundle?: FigmaBundle; path?: str
   }
   if (message.type === 'forget-connection') { await forgetConnection(connectionAPI); conceptFile = false; return; }
   if (message.type === 'inspect') return inspect();
+  if (message.type === 'read-native-variables') {
+    const collections = await figma.variables.getLocalVariableCollectionsAsync();
+    const variables = await figma.variables.getLocalVariablesAsync();
+    post({
+      type: 'native-variables-snapshot',
+      name: figma.root.name || 'Figma tokens',
+      collections: collections.map(item => ({ id: item.id, name: item.name, defaultModeId: item.defaultModeId, modes: item.modes.map(mode => ({ modeId: mode.modeId, name: mode.name })) })),
+      variables: variables.filter(variable => !variable.remote).map(variable => ({ id: variable.id, name: variable.name, description: variable.description, resolvedType: variable.resolvedType, variableCollectionId: variable.variableCollectionId, scopes: variable.scopes, valuesByMode: variable.valuesByMode })),
+    }, { origin: '*' });
+    return;
+  }
+  if (message.type === 'adopt-native' && message.bundle) {
+    if (readJournal() || mappingJournal() || startupError) throw new Error('Finish recovery before importing Figma variables.');
+    if (bundle) throw new Error('Clear or switch the active source before importing Figma variables.');
+    if (message.primaryCollectionId) figma.root.setPluginData('foundry-native-primary', message.primaryCollectionId);
+    const review = await prepareMapping(message.bundle, message.variableByGroup);
+    const choices: MappingChoice[] = review.groups.map(group => {
+      const preferred = message.variableByGroup?.[group.key];
+      const match = preferred && group.candidates.some(candidate => candidate.id === preferred) ? preferred : group.selected;
+      return { group: group.key, variable: match };
+    });
+    return finishMapped(message.bundle, review, choices, undefined, undefined, false, false, '');
+  }
   if (message.type === 'pull' && message.bundle && message.concept === false || message.type === 'resume-pull' && readJournal()) libraryPull = true;
   if (conceptFile && message.type !== 'cancel-pull' && !(libraryPull && ['pull', 'apply-mappings', 'resolve-pull', 'resume-pull'].includes(message.type ?? ''))) throw new Error('Concept files use shared library tokens. Open the library file to edit token definitions.');
   refreshSnapshot();
@@ -659,6 +682,8 @@ const receive: MessageEventHandler = (message: unknown) => {
     ...(isFigmaValue(message['value']) ? { value: message['value'] } : {}),
     ...(isLocalValue(message['expected']) ? { expected: message['expected'] } : {}),
     ...(typeof message['revision'] === 'string' ? { revision: message['revision'] } : {}),
+    ...(typeof message['primaryCollectionId'] === 'string' ? { primaryCollectionId: message['primaryCollectionId'] } : {}),
+    ...(isRecord(message['variableByGroup']) && Object.values(message['variableByGroup']).every(value => typeof value === 'string') ? { variableByGroup: Object.fromEntries(Object.entries(message['variableByGroup']).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) } : {}),
     ...(typeof message['expectedNative'] === 'number' && Number.isFinite(message['expectedNative']) ? { expectedNative: message['expectedNative'] } : {}) };
   queue = queue.then(async () => {
     currentRequest = input;

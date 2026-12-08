@@ -1,17 +1,19 @@
 import '../../integrations/figma/conflict-review.css';
 import '../../integrations/figma/easing-field.css';
 import {
-  clear,
-  createButton,
-  createCard,
   createSelect,
   createTextArea,
   createTextField,
-  el,
-  svgEl,
-  type Child,
   type TextFieldHandle,
-} from './dom.ts';
+} from './fields.ts';
+import { svgEl } from './icons.ts';
+import {
+  clear,
+  createButton,
+  createCard,
+  el,
+  type Child,
+} from './primitives.ts';
 import type { FigmaValue, VariableRow } from '../../integrations/figma/contract.ts';
 import { sameLocalValue, sameSourceValue } from '../../integrations/figma/contract.ts';
 import { easingPoints, isCubicEasing, parseEasingInput, pointNames } from '../../integrations/figma/easing.ts';

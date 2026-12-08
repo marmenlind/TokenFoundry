@@ -69,6 +69,56 @@ open class MemoryPlatform : Platform {
         return respond(path, method, data)
     }
 
+    var initialLocation: String? = null
+    val history = mutableListOf<String>()
+    var historyIndex: Int = -1
+    private var locationHandler: ((String) -> Unit)? = null
+
+    override fun currentLocation(): String? {
+        if (history.isEmpty() && initialLocation != null) {
+            history += initialLocation!!
+            historyIndex = 0
+        }
+        return history.getOrNull(historyIndex) ?: initialLocation
+    }
+
+    override fun navigateLocation(path: String, replace: Boolean) {
+        if (currentLocation() == null) return
+        if (history.getOrNull(historyIndex) == path) return
+        if (replace) {
+            if (historyIndex in history.indices) {
+                history[historyIndex] = path
+            } else {
+                history += path
+                historyIndex = history.lastIndex
+            }
+        } else {
+            while (history.size > historyIndex + 1) {
+                history.removeAt(history.lastIndex)
+            }
+            history += path
+            historyIndex = history.lastIndex
+        }
+    }
+
+    override fun bindLocationChanges(handler: (String) -> Unit) {
+        locationHandler = handler
+    }
+
+    fun back(): Boolean {
+        if (historyIndex <= 0) return false
+        historyIndex--
+        locationHandler?.invoke(history[historyIndex])
+        return true
+    }
+
+    fun forward(): Boolean {
+        if (historyIndex < 0 || historyIndex >= history.lastIndex) return false
+        historyIndex++
+        locationHandler?.invoke(history[historyIndex])
+        return true
+    }
+
     override suspend fun signIn(base: String): String? = "native-session"
     override fun openUrl(url: String) {}
 }

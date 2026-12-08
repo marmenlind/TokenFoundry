@@ -1,12 +1,13 @@
+import type { NativeCollectionInfo } from '../../integrations/figma/native-mapping.ts';
+import { createTextField } from './fields.ts';
 import {
   clear,
   createButton,
   createCard,
   createDisclosure,
   createDivider,
-  createTextField,
   el,
-} from './dom.ts';
+} from './primitives.ts';
 import type { FileContext, PluginWorkspace } from '../ui-types.ts';
 
 export interface ConnectionViewProps {
@@ -26,6 +27,7 @@ export interface ConnectionViewProps {
   unitConflictCount: number;
   savedConcept: boolean;
   hasBundle: boolean;
+  nativeCollections: readonly NativeCollectionInfo[];
   library: string;
   libraryCompatible: boolean;
   nativeIssue: string;
@@ -34,6 +36,7 @@ export interface ConnectionViewProps {
   onConnectionCodeChange: (code: string) => void;
   onPullRemote: () => void;
   onForgetConnection: () => void;
+  onImportFromFigma: () => void;
   onOpenSnapshot: () => void;
   onLoadExample: () => void;
   onOpenPublicEditor: () => void;
@@ -223,7 +226,9 @@ export function createConnectionView(initial: ConnectionViewProps): ConnectionVi
           ? `${props.workspace.name} · ${props.workspace.role === 'library' ? 'Library' : 'Concept'} · ${props.connected ? 'Connected' : 'Paused'}`
           : props.savedConnection
             ? `Saved link to ${props.savedConnection}. Reconnect to resume syncing.`
-            : 'Link this Figma file to a Foundry project to sync token edits.',
+            : props.hasBundle
+              ? 'Create a new Foundry project from this file, or link an existing Foundry project.'
+              : 'Link this Figma file to a Foundry project to sync token edits.',
         content: cardContent,
         actions: cardActions,
       }),
@@ -267,8 +272,20 @@ export function createConnectionView(initial: ConnectionViewProps): ConnectionVi
       fileKeyEl.hidden = true;
     }
 
+    const totalNativeVariables = props.nativeCollections.reduce((sum, col) => sum + (col.variableCount ?? 0), 0);
     clear(snapshotActions);
     snapshotActions.append(
+      ...(!props.hasBundle && totalNativeVariables > 0
+        ? [
+            createButton({
+              variant: 'filled',
+              label: 'Start from Figma variables',
+              loading: props.busy && props.activeAction === 'import-figma',
+              disabled: !canOpenSnapshot,
+              onClick: () => latest.onImportFromFigma(),
+            }),
+          ]
+        : []),
       createButton({
         variant: 'tonal',
         label: 'Load example tokens',

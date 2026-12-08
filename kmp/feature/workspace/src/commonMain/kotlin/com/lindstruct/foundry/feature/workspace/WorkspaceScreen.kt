@@ -1,25 +1,24 @@
 package com.lindstruct.foundry.feature.workspace
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -31,7 +30,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -40,8 +38,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lindstruct.foundry.designsystem.ActionButton
 import com.lindstruct.foundry.designsystem.ActionIcon
+import com.lindstruct.foundry.designsystem.ConnectedListRow
 import com.lindstruct.foundry.designsystem.LocalCodeFont
 import com.lindstruct.foundry.designsystem.ManagementPage
+import com.lindstruct.foundry.designsystem.ManagementPageHeader
 import com.lindstruct.foundry.designsystem.MaterialActionList
 import com.lindstruct.foundry.designsystem.Notice
 import com.lindstruct.foundry.designsystem.PortCommand
@@ -68,14 +68,15 @@ fun WorkspaceScreen(session: FoundrySession, modifier: Modifier = Modifier) {
     LaunchedEffect(Unit) { session.sync.refreshSession() }
 
     ManagementPage(modifier) {
-        Row(Modifier.height(40.dp), verticalAlignment = Alignment.CenterVertically) {
-            ActionIcon("arrow_back", "Back to projects", action = { session.activate(null) })
-            Spacer(Modifier.width(8.dp))
-            Text(project.history.current.name, style = MaterialTheme.typography.headlineSmall)
-            Spacer(Modifier.width(8.dp))
-            ActionIcon(
-                name = "edit",
+        ManagementPageHeader(
+            title = "Project",
+            subtitle = project.history.current.name,
+        ) {
+            ActionButton(
                 label = "Rename project",
+                icon = "edit",
+                outlined = true,
+                compact = false,
                 action = {
                     session.showDialog(
                         DialogState.RenameProject,
@@ -89,15 +90,25 @@ fun WorkspaceScreen(session: FoundrySession, modifier: Modifier = Modifier) {
 
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val columns = ((maxWidth + 12.dp) / 272.dp).toInt().coerceIn(1, 3)
-            val cardModifier = Modifier.width((maxWidth - 12.dp * (columns - 1)) / columns)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                maxItemsInEachRow = columns,
-            ) {
-                CloudConnectionCard(session, project, cardModifier)
-                FolderConnectionCard(session, project, cardModifier)
-                GitHubConnectionCard(session, project, cardModifier)
+            val cards: List<@Composable (Modifier) -> Unit> = listOf(
+                { cardMod -> CloudConnectionCard(session, project, cardMod) },
+                { cardMod -> FolderConnectionCard(session, project, cardMod) },
+                { cardMod -> GitHubConnectionCard(session, project, cardMod) },
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                cards.chunked(columns).forEach { rowCards ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        rowCards.forEach { renderCard ->
+                            renderCard(Modifier.weight(1f).fillMaxHeight())
+                        }
+                        repeat(columns - rowCards.size) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
             }
         }
 
@@ -143,11 +154,11 @@ private fun ConnectionCard(
     actions: @Composable RowScope.() -> Unit,
 ) {
     OutlinedCard(
-        modifier = modifier.testTag("connection-$name").height(234.dp),
+        modifier = modifier.testTag("connection-$name").heightIn(min = 192.dp),
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
-        Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Symbol(icon, color = MaterialTheme.colorScheme.primary)
                 Text(name, style = MaterialTheme.typography.titleMedium)
@@ -165,6 +176,7 @@ private fun ConnectionCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 actions()
             }
@@ -187,7 +199,6 @@ private fun CloudConnectionCard(session: FoundrySession, project: ProjectSession
                 label = "Connect",
                 icon = "desktop_cloud",
                 outlined = true,
-                compact = false,
                 action = session.sync::syncCloud,
             )
         } else {
@@ -228,12 +239,11 @@ private fun FolderConnectionCard(session: FoundrySession, project: ProjectSessio
                 label = "Connect",
                 icon = "create_new_folder",
                 outlined = true,
-                compact = false,
                 action = session.sync::connectFolder,
             )
         } else {
             ActionButton("Check updates", "sync", outlined = true, action = session.sync::checkFolder)
-            ActionButton("Save", "download", filled = true, compact = false, action = session.reviews::save)
+            ActionButton("Save", "download", filled = true, action = session.reviews::save)
             ReferenceMenu(
                 label = "Folder actions",
                 sections = listOf(
@@ -290,7 +300,6 @@ private fun GitHubConnectionCard(session: FoundrySession, project: ProjectSessio
                 label = if (signingIn) "Cancel sign-in" else "Sign in",
                 icon = "account_tree",
                 outlined = true,
-                compact = false,
                 action = { if (signingIn) session.sync.cancelSignIn() else session.sync.signIn() },
             )
         } else if (repoPin == null) {
@@ -298,13 +307,12 @@ private fun GitHubConnectionCard(session: FoundrySession, project: ProjectSessio
                 label = "Connect",
                 icon = "account_tree",
                 outlined = true,
-                compact = false,
                 action = { session.showDialog(DialogState.GitHubOpen, mapOf("destination" to "true")) },
             )
         } else {
             val prUrl = repoPin.string("pullRequest")
             ActionButton("Check updates", "sync", outlined = true, action = session.sync::checkRepository)
-            ActionButton("Save", "merge", filled = true, compact = false, action = session.reviews::save)
+            ActionButton("Save", "merge", filled = true, action = session.reviews::save)
             ReferenceMenu(
                 label = "GitHub actions",
                 sections = listOf(
@@ -370,11 +378,14 @@ private fun SaveAndExportSection(session: FoundrySession, project: ProjectSessio
     SectionCard(
         title = "Save and export",
         supporting = "Review pending edits before saving, or export a standalone copy.",
-    ) {
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        actions = {
+            ReferenceMenu(
+                label = "Export",
+                icon = "archive",
+                outlined = true,
+                compact = false,
+                sections = listOf(exportCommands),
+            )
             ActionButton(
                 label = saveLabel,
                 icon = "download",
@@ -383,14 +394,8 @@ private fun SaveAndExportSection(session: FoundrySession, project: ProjectSessio
                 enabled = !session.repo.busy,
                 action = session.reviews::reviewForSave,
             )
-            ReferenceMenu(
-                label = "Export",
-                icon = "archive",
-                outlined = true,
-                sections = listOf(exportCommands),
-            )
-        }
-    }
+        },
+    )
 }
 
 @Composable
@@ -525,29 +530,27 @@ private fun SourceFilesSection(session: FoundrySession, project: ProjectSession)
                 modifier = Modifier.fillMaxWidth(),
                 pill = true,
             )
-            MaterialActionList("Source files", rowCount = pageFiles.size) {
-                pageFiles.forEach { file ->
+            MaterialActionList(
+                label = "Source files",
+                rowCount = pageFiles.size,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                pageFiles.forEachIndexed { index, file ->
                     val isManifest = file.path.endsWith("foundry.project.json")
-                    Surface(color = Color.Transparent) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            ListItem(
-                                onClick = { openSourceEditor(session, file) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .materialListAction(onActivate = { openSourceEditor(session, file) }),
-                                contentPadding = PaddingValues(0.dp),
-                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                                leadingContent = { Symbol("description") },
-                            ) {
-                                Text(
-                                    text = file.path,
-                                    fontFamily = LocalCodeFont.current,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                            }
+                    ConnectedListRow(
+                        index = index,
+                        count = pageFiles.size,
+                        title = file.path,
+                        titleContent = {
+                            Text(
+                                text = file.path,
+                                fontFamily = LocalCodeFont.current,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        },
+                        action = { openSourceEditor(session, file) },
+                        leading = { Symbol("description") },
+                        trailing = {
                             ReferenceMenu(
                                 label = "Actions for ${file.path}",
                                 sections = listOf(
@@ -576,8 +579,8 @@ private fun SourceFilesSection(session: FoundrySession, project: ProjectSession)
                                 ),
                                 icon = "more_horiz",
                             )
-                        }
-                    }
+                        },
+                    )
                 }
             }
             if (files.isEmpty()) {

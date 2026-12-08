@@ -13,11 +13,13 @@
     "test:browser": "playwright test --config kmp/playwright.config.mjs",
     "typecheck": "tsc --noEmit && tsc --noEmit -p figma/tsconfig.json",
     "build:figma": "node scripts/build-figma.ts",
+    "bundle:figma": "node scripts/bundle-figma.ts",
     "lint": "node scripts/check-source.ts && oxlint --type-aware --deny-warnings --report-unused-disable-directives-severity=error",
     "check": "npm run typecheck && npm run lint && npm test"
   },
   "dependencies": {
     "@noble/hashes": "^2.4.0",
+    "@token-catalog/forge": "file:vendor/token-catalog-forge-0.1.0.tgz",
     "colorjs.io": "0.7.1",
     "diff": "^9.0.0",
     "fflate": "0.8.3",

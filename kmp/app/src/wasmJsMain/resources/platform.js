@@ -6,46 +6,56 @@ globalThis.FoundryPlatform = (() => {
   let keyTipHandler;
   let accessKeyHandler;
   let listKeyHandler;
+  let locationHandler;
   let altTap = false;
   // Compose's shared roles are native checkbox/radio roles. Pure selection lists
   // use the M3 web listbox/option contract without replacing their controls.
   const selectionLists = '[aria-label^="Select one: "], [aria-label^="Select one or more: "]';
   const observedSelectionRoots = new WeakSet();
-  function updateListSemantics(root) {
-    if (!observedSelectionRoots.has(root)) {
-      observedSelectionRoots.add(root);
-      listSemanticsObserver.observe(root, { childList: true, subtree: true, attributes: true,
-        attributeFilter: ['role', 'aria-label', 'aria-checked', 'aria-selected'] });
+  let updatingListSemantics = false;
+  function updateListSemantics(root, nested = false) {
+    if (!nested) {
+      if (updatingListSemantics) return;
+      updatingListSemantics = true;
     }
-    for (const list of root.querySelectorAll('[data-foundry-selection-list]')) {
-      if (list.matches(selectionLists)) continue;
-      list.removeAttribute('data-foundry-selection-list');
-      list.setAttribute('role', 'list');
-      list.removeAttribute('aria-multiselectable');
-      for (const item of list.querySelectorAll('[role="option"][data-foundry-original-role]')) {
-        const role = item.getAttribute('data-foundry-original-role');
-        item.setAttribute('role', role);
-        if (role === 'checkbox') { item.setAttribute('aria-checked', item.getAttribute('aria-selected')); item.removeAttribute('aria-selected'); }
-        item.removeAttribute('data-foundry-original-role');
+    try {
+      if (!observedSelectionRoots.has(root)) {
+        observedSelectionRoots.add(root);
+        listSemanticsObserver.observe(root, { childList: true, subtree: true, attributes: true,
+          attributeFilter: ['role', 'aria-label', 'aria-checked', 'aria-selected'] });
       }
-    }
-    for (const list of root.querySelectorAll(selectionLists)) {
-      if (!['list', 'listbox'].includes(list.getAttribute('role'))) continue;
-      const multiple = list.getAttribute('aria-label').startsWith('Select one or more: ');
-      list.setAttribute('data-foundry-selection-list', 'true');
-      if (list.getAttribute('role') !== 'listbox') list.setAttribute('role', 'listbox');
-      if (list.getAttribute('aria-multiselectable') !== String(multiple)) list.setAttribute('aria-multiselectable', String(multiple));
-      for (const item of list.querySelectorAll('[role="radio"], [role="checkbox"], [role="option"]')) {
-        if (item.closest(selectionLists) !== list) continue;
-        const selected = item.getAttribute('aria-checked') ?? item.getAttribute('aria-selected') ?? 'false';
-        if (item.getAttribute('role') !== 'option') item.setAttribute('data-foundry-original-role', item.getAttribute('role'));
-        if (item.getAttribute('role') !== 'option') item.setAttribute('role', 'option');
-        if (item.getAttribute('aria-selected') !== selected) item.setAttribute('aria-selected', selected);
-        item.removeAttribute('aria-checked');
+      for (const list of root.querySelectorAll('[data-foundry-selection-list]')) {
+        if (list.matches(selectionLists)) continue;
+        list.removeAttribute('data-foundry-selection-list');
+        list.setAttribute('role', 'list');
+        list.removeAttribute('aria-multiselectable');
+        for (const item of list.querySelectorAll('[role="option"][data-foundry-original-role]')) {
+          const role = item.getAttribute('data-foundry-original-role');
+          item.setAttribute('role', role);
+          if (role === 'checkbox') { item.setAttribute('aria-checked', item.getAttribute('aria-selected')); item.removeAttribute('aria-selected'); }
+          item.removeAttribute('data-foundry-original-role');
+        }
       }
+      for (const list of root.querySelectorAll(selectionLists)) {
+        if (!['list', 'listbox'].includes(list.getAttribute('role'))) continue;
+        const multiple = list.getAttribute('aria-label').startsWith('Select one or more: ');
+        list.setAttribute('data-foundry-selection-list', 'true');
+        if (list.getAttribute('role') !== 'listbox') list.setAttribute('role', 'listbox');
+        if (list.getAttribute('aria-multiselectable') !== String(multiple)) list.setAttribute('aria-multiselectable', String(multiple));
+        for (const item of list.querySelectorAll('[role="radio"], [role="checkbox"], [role="option"]')) {
+          if (item.closest(selectionLists) !== list) continue;
+          const selected = item.getAttribute('aria-checked') ?? item.getAttribute('aria-selected') ?? 'false';
+          if (item.getAttribute('role') !== 'option') item.setAttribute('data-foundry-original-role', item.getAttribute('role'));
+          if (item.getAttribute('role') !== 'option') item.setAttribute('role', 'option');
+          if (item.getAttribute('aria-selected') !== selected) item.setAttribute('aria-selected', selected);
+          item.removeAttribute('aria-checked');
+        }
+      }
+      // Compose renders its accessibility nodes inside open shadow roots.
+      for (const host of root.querySelectorAll('*')) if (host.shadowRoot) updateListSemantics(host.shadowRoot, true);
+    } finally {
+      if (!nested) updatingListSemantics = false;
     }
-    // Compose renders its accessibility nodes inside open shadow roots.
-    for (const host of root.querySelectorAll('*')) if (host.shadowRoot) updateListSemantics(host.shadowRoot);
   }
   const listSemanticsObserver = new MutationObserver(() => updateListSemantics(document));
   updateListSemantics(document);
@@ -73,6 +83,7 @@ globalThis.FoundryPlatform = (() => {
   }, true);
   addEventListener('blur', () => { altTap = false; listKeyHandler?.('', false, false, false, false); });
   addEventListener('pointerdown', () => { altTap = false; listKeyHandler?.('', false, false, false, false); }, true);
+  addEventListener('popstate', () => { locationHandler?.(location.pathname); });
   addEventListener('paste', event => {
     if (!gridClipboard || !pasteHandler) return;
     const text = event.clipboardData?.getData('text/plain');
@@ -217,12 +228,16 @@ globalThis.FoundryPlatform = (() => {
       switch (operation) {
         case 'launchInput': {
           const url = new URL(location.href); const fragment = new URLSearchParams(url.hash.slice(1));
-          value = { workspace: url.searchParams.get('workspace'), ...(fragment.has('pair') ? { pairing: url.hash } : {}) };
+          const workspace = url.searchParams.get('workspace');
+          value = { workspace, ...(fragment.has('pair') ? { pairing: url.hash } : {}) };
           if (fragment.has('proposal')) {
             if (url.hash.length > 8010) throw new Error('This proposal link exceeds 8,000 encoded characters. Import a proposal file instead.');
             value.proposal = fragment.get('proposal');
           }
-          if (url.hash) history.replaceState(null, '', url.pathname + url.search);
+          const nextParams = new URLSearchParams(url.searchParams);
+          nextParams.delete('workspace');
+          const nextSearch = nextParams.toString() ? '?' + nextParams.toString() : '';
+          if (url.hash || nextSearch !== url.search) history.replaceState(null, '', url.pathname + nextSearch);
           break;
         }
         case 'open': value = await openFiles(a.folder); break;
@@ -267,5 +282,21 @@ globalThis.FoundryPlatform = (() => {
     }
   }
   let cancelAuth = () => {};
-  return { cancelSignIn: () => cancelAuth(), call, state: null, bindKeyTips: (handler, key) => { keyTipHandler = handler; accessKeyHandler = key; }, bindListKeys: handler => { listKeyHandler = handler; }, bindPaste: handler => { pasteHandler = handler; }, gridClipboard: active => { gridClipboard = active; } };
+  return {
+    cancelSignIn: () => cancelAuth(),
+    call,
+    state: null,
+    currentLocation: () => location.pathname,
+    navigateLocation: (path, replace) => {
+      const target = path + (location.search || '');
+      if (target === location.pathname + location.search) return;
+      if (replace) history.replaceState(null, '', target);
+      else history.pushState(null, '', target);
+    },
+    bindLocationChanges: handler => { locationHandler = handler; },
+    bindKeyTips: (handler, key) => { keyTipHandler = handler; accessKeyHandler = key; },
+    bindListKeys: handler => { listKeyHandler = handler; },
+    bindPaste: handler => { pasteHandler = handler; },
+    gridClipboard: active => { gridClipboard = active; },
+  };
 })();

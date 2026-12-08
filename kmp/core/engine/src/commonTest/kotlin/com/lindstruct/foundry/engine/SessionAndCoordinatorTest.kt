@@ -8,6 +8,7 @@ import com.lindstruct.foundry.model.FileChange
 import com.lindstruct.foundry.model.RecoveryCodec
 import com.lindstruct.foundry.model.Snapshot
 import com.lindstruct.foundry.model.Source
+import com.lindstruct.foundry.model.WorkspaceRoute
 import com.lindstruct.foundry.model.j
 import com.lindstruct.foundry.model.obj
 import com.lindstruct.foundry.model.string
@@ -677,5 +678,207 @@ class SessionAndCoordinatorTest {
         assertEquals("{ unfinished", session.repo.form(current)["custom:a"])
         assertNull(session.repo.form(current)["keep:a"])
         assertEquals(snapshot, session.repo.project!!.history.current)
+    }
+
+    @Test
+    fun backgroundCloudPollSkipsIdleWritesAndNeverFlipsGlobalBusyOrSaving() = runTest {
+        val platform = MemoryPlatform()
+        val session = FoundrySession(engine, platform, this)
+        session.start()
+        session.repo.openSnapshot(fixture())
+        val snapshot = session.repo.project!!.history.current
+        val server = obj(
+            "id" to "a".repeat(64).j(),
+            "name" to snapshot.name.j(),
+            "version" to JsonPrimitive(1),
+            "draft" to obj(
+                "revision" to engine.inspect(snapshot).revision.j(),
+                "files" to wireJson.encodeToJsonElement(snapshot.files),
+            ),
+            "baseline" to obj(
+                "revision" to engine.inspect(snapshot).baselineRevision.j(),
+                "files" to wireJson.encodeToJsonElement(snapshot.baseline),
+            ),
+            "documents" to JsonArray(emptyList()),
+            "incoming" to JsonArray(emptyList()),
+            "activity" to JsonArray(emptyList()),
+        )
+        session.repo.updateProject {
+            it.copy(cloud = server, sharedBasis = snapshot.files, sharedCheckpoint = snapshot.baseline)
+        }
+        advanceUntilIdle()
+        val revisionBefore = platform.recovery.revision
+        var busySeenDuringPoll = false
+        var savingSeenDuringPoll = false
+        platform.respond = { path, _, _ ->
+            if (session.repo.busy) busySeenDuringPoll = true
+            if (session.sync.cloudPhase == "saving") savingSeenDuringPoll = true
+            when (path) {
+                "/git/session/anonymous" -> ApiResponse(200, "{\"token\":\"anonymous\"}")
+                else -> ApiResponse(200, server.toString())
+            }
+        }
+
+        val ok = session.sync.pollCloud()
+        advanceUntilIdle()
+        assertTrue(ok)
+        assertFalse(busySeenDuringPoll)
+        assertFalse(savingSeenDuringPoll)
+        assertEquals("saved", session.sync.cloudPhase)
+        assertEquals(revisionBefore, platform.recovery.revision)
+
+        platform.respond = { path, _, _ ->
+            when (path) {
+                "/git/session/anonymous" -> ApiResponse(200, "{\"token\":\"anonymous\"}")
+                else -> ApiResponse(503, "{\"message\":\"Offline\"}")
+            }
+        }
+        val failed = session.sync.pollCloud()
+        advanceUntilIdle()
+        assertFalse(failed)
+        assertEquals("offline", session.sync.cloudPhase)
+        assertEquals("", session.repo.message)
+    }
+
+    @Test
+    fun createProjectFromFigmaPairingSeedsNewWorkspaceAndPairsDocument() = runTest {
+        val platform = MemoryPlatform()
+        val session = FoundrySession(engine, platform, this)
+        session.start()
+        val accentJson = "{\"accent\":{\"\$type\":\"color\",\"\$value\":" +
+            "{\"colorSpace\":\"srgb\",\"components\":[0.1,0.4,0.8]}}}"
+        val seedFiles = listOf(Source("tokens.tokens.json", "$accentJson\n"))
+        val wsId = "b".repeat(64)
+        var pairedRole = ""
+        platform.respond = { path, _, body ->
+            when {
+                path == "/git/session/anonymous" -> ApiResponse(200, "{\"token\":\"anonymous\"}")
+                path == "/git/workspaces/pairing-seed" -> ApiResponse(
+                    200,
+                    obj(
+                        "hasSeed" to JsonPrimitive(true),
+                        "name" to "Figma Brand".j(),
+                        "files" to wireJson.encodeToJsonElement(seedFiles),
+                    ).toString(),
+                )
+                path == "/git/workspaces" -> ApiResponse(
+                    200,
+                    obj(
+                        "id" to wsId.j(),
+                        "name" to "Custom Brand".j(),
+                        "version" to JsonPrimitive(1),
+                        "draft" to obj(
+                            "revision" to "r".repeat(64).j(),
+                            "files" to wireJson.encodeToJsonElement(seedFiles),
+                        ),
+                        "baseline" to obj(
+                            "revision" to "r".repeat(64).j(),
+                            "files" to wireJson.encodeToJsonElement(seedFiles),
+                        ),
+                        "documents" to JsonArray(emptyList()),
+                        "incoming" to JsonArray(emptyList()),
+                        "activity" to JsonArray(emptyList()),
+                    ).toString(),
+                )
+                path == "/git/workspaces/$wsId/pair" -> {
+                    pairedRole = body?.string("role").orEmpty()
+                    ApiResponse(
+                        200,
+                        obj(
+                            "approved" to JsonPrimitive(true),
+                            "workspace" to obj(
+                                "id" to wsId.j(),
+                                "name" to "Custom Brand".j(),
+                                "version" to JsonPrimitive(1),
+                                "draft" to obj(
+                                    "revision" to "r".repeat(64).j(),
+                                    "files" to wireJson.encodeToJsonElement(seedFiles),
+                                ),
+                                "baseline" to obj(
+                                    "revision" to "r".repeat(64).j(),
+                                    "files" to wireJson.encodeToJsonElement(seedFiles),
+                                ),
+                                "documents" to JsonArray(
+                                    listOf(
+                                        obj(
+                                            "id" to "doc-1".j(),
+                                            "name" to "Design.fig".j(),
+                                            "role" to "library".j(),
+                                        ),
+                                    ),
+                                ),
+                                "incoming" to JsonArray(emptyList()),
+                                "activity" to JsonArray(emptyList()),
+                            ),
+                        ).toString(),
+                    )
+                }
+                else -> ApiResponse(200, obj("workspaces" to JsonArray(emptyList())).toString())
+            }
+        }
+
+        session.sync.createProjectFromFigmaPairing(
+            pair = "e".repeat(64),
+            secret = "f".repeat(64),
+            document = "doc-1",
+            name = "Design.fig",
+            role = "library",
+            projectName = "Custom Brand",
+        )
+        advanceUntilIdle()
+
+        val project = checkNotNull(session.repo.project)
+        assertEquals("Custom Brand", project.history.current.name)
+        assertTrue(seedFiles.all { it in project.history.current.files })
+        assertEquals(wsId, project.cloud?.string("id"))
+        assertEquals("library", pairedRole)
+    }
+
+    @Test
+    fun urlRoutesSupportBrowserBackForwardAndDirectReload() = runTest {
+        val platform = MemoryPlatform().apply { initialLocation = "/" }
+        val session = FoundrySession(engine, platform, this)
+        session.start()
+        assertEquals("/", platform.currentLocation())
+        assertNull(session.repo.project)
+
+        session.repo.openSnapshot(fixture())
+        assertEquals("/projects/project-1/tokens", platform.currentLocation())
+
+        session.route = WorkspaceRoute.Variants
+        assertEquals("/projects/project-1/variants", platform.currentLocation())
+
+        session.route = WorkspaceRoute.Workspace
+        assertEquals("/projects/project-1/project", platform.currentLocation())
+
+        assertTrue(platform.back())
+        assertEquals(WorkspaceRoute.Variants, session.route)
+        assertEquals("project-1", session.repo.project?.id)
+
+        assertTrue(platform.back())
+        assertEquals(WorkspaceRoute.Tokens, session.route)
+
+        assertTrue(platform.back())
+        assertNull(session.repo.project)
+        assertEquals("/", platform.currentLocation())
+
+        assertTrue(platform.forward())
+        assertEquals("project-1", session.repo.project?.id)
+        assertEquals(WorkspaceRoute.Tokens, session.route)
+
+        session.repo.flushRecovery()
+        val reloadedPlatform = MemoryPlatform().apply {
+            recovery = platform.recovery
+            initialLocation = "/projects/project-1/variants"
+        }
+        val reloaded = FoundrySession(engine, reloadedPlatform, this)
+        reloaded.start()
+        assertEquals("project-1", reloaded.repo.project?.id)
+        assertEquals(WorkspaceRoute.Variants, reloaded.route)
+        assertEquals("/projects/project-1/variants", reloadedPlatform.currentLocation())
+
+        reloaded.repo.forgetProject("project-1")
+        assertNull(reloaded.repo.project)
+        assertEquals("/", reloadedPlatform.currentLocation())
     }
 }

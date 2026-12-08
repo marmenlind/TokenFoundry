@@ -417,4 +417,17 @@ class KeyboardUiTest {
         ui.onNodeWithText("Unit", substring = false).assertExists()
         ui.onNodeWithText("Token description", substring = false).assertExists()
     }
+
+    @Test
+    fun escapeOutsideGridRestoresFocusToTokenGrid() {
+        start()
+        ui.onNodeWithTag("cell-a-Value").performMouseInput { click() }
+        ui.onNodeWithTag("token-grid").assertIsFocused()
+
+        ui.onNode(hasText("All tokens") and hasAnyAncestor(hasTestTag("group-tree"))).performMouseInput { click() }
+        ui.onNodeWithTag("group-").assertIsFocused()
+        ui.onNodeWithTag("group-").performKeyInput { pressKey(Key.Escape) }
+
+        ui.onNodeWithTag("token-grid").assertIsFocused()
+    }
 }

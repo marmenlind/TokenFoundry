@@ -1,15 +1,6 @@
-import {
-  clear,
-  createButton,
-  createIconButton,
-  createSegmentedGroup,
-  createSelect,
-  createTextArea,
-  createTextField,
-  el,
-  iconLink2,
-  nextId,
-} from './dom.ts';
+import { createSelect, createTextArea, createTextField } from './fields.ts';
+import { iconLink2 } from './icons.ts';
+import { clear, createButton, createIconButton, createSegmentedGroup, el, nextId } from './primitives.ts';
 import { renderTokenValue } from './preview-value.ts';
 import { openReferenceDialog, type ReferenceChoice } from './reference-picker.ts';
 import { createTypedEditorPanel, type TypedEditorPanelHandle } from './typed-value.ts';
@@ -39,6 +30,7 @@ export interface TokenEditFormProps {
   cancel: () => void;
   error: string;
   busy: boolean;
+  reviewBusy?: boolean;
 }
 
 export interface TokenEditFormHandle {
@@ -321,6 +313,8 @@ export function createTokenEditForm(initial: TokenEditFormProps): TokenEditFormH
   let renderedValueStateKey = '';
   let renderedTypeKey = '';
   let renderedDescKey = '';
+  let renderedActionsKey = '';
+  let renderedActionsTarget: HTMLElement | undefined;
 
   function getContext() {
     const inspector = !draft.create && draft.mode === 'inspector';
@@ -455,7 +449,10 @@ export function createTokenEditForm(initial: TokenEditFormProps): TokenEditFormH
     if (key === renderedTypeKey) return;
     renderedTypeKey = key;
     clear(typeHost);
-    if (!showType || latest.valueOnly) return;
+    if (!showType || latest.valueOnly) {
+      typeHost.hidden = true;
+      return;
+    }
     typeHost.appendChild(
       createTypeSelect({
         value: draft.type ?? '',
@@ -490,6 +487,7 @@ export function createTokenEditForm(initial: TokenEditFormProps): TokenEditFormH
         el('div', { class: 'token-editor-support' }, token?.referenceType ? 'From linked token' : 'From group'),
       );
     }
+    typeHost.hidden = typeHost.childNodes.length === 0;
   }
 
   function renderValueSection() {
@@ -541,7 +539,7 @@ export function createTokenEditForm(initial: TokenEditFormProps): TokenEditFormH
     const inlineLink = inspector && linked && !rawMode && format !== 'json';
     const typed = knownType && !referenceLabel(draft.original) && !referenceLabel(parsedValue) && !parseError;
 
-    const stateKey = `${rawMode}:${typed}:${inlineLink}:${format}:${type ?? ''}:${latest.busy}:${latest.compactActions === true}:${valueIsOriginal}:${linked}`;
+    const stateKey = `${rawMode}:${typed}:${inlineLink}:${format}:${type ?? ''}:${latest.busy}:${latest.compactActions === true}:${linked}`;
 
     if (stateKey !== renderedValueStateKey) {
       renderedValueStateKey = stateKey;
@@ -701,26 +699,36 @@ export function createTokenEditForm(initial: TokenEditFormProps): TokenEditFormH
     }
 
     clear(resolvedHost);
-    if (inspector && valueIsOriginal && linked) {
+    const refText = referenceLabel(parsedValue);
+    const refTarget = refText?.startsWith('{') && refText.endsWith('}') ? refText.slice(1, -1) : undefined;
+    const liveResolved = (refTarget ? latest.graph.resolved.get(refTarget) : undefined) ?? (valueIsOriginal ? resolved : undefined);
+    if (inspector && linked && liveResolved !== undefined) {
       resolvedHost.appendChild(
         el(
           'div',
           { class: 'token-editor-support flex min-w-0 items-center gap-space100' },
           el('span', undefined, 'Resolved'),
-          renderTokenValue({ value: resolved, swatch: true, wrap: true }),
+          renderTokenValue({ value: liveResolved, swatch: true, wrap: true }),
         ),
       );
     }
+    resolvedHost.hidden = resolvedHost.childNodes.length === 0;
   }
 
   function renderDescription() {
     const { showDescription, inspector } = getContext();
     const key = `${showDescription}:${inspector}:${latest.valueOnly === true}:${latest.busy}:${draft.description}`;
-    if (key === renderedDescKey) return;
+    if (key === renderedDescKey) {
+      descriptionHost.hidden = descriptionHost.childNodes.length === 0;
+      return;
+    }
     if (descriptionHost.contains(document.activeElement)) return;
     renderedDescKey = key;
     clear(descriptionHost);
-    if (!showDescription || latest.valueOnly) return;
+    if (!showDescription || latest.valueOnly) {
+      descriptionHost.hidden = true;
+      return;
+    }
     descriptionHost.appendChild(
       createTextField({
         label: inspector ? 'Token description' : 'Description',
@@ -731,6 +739,7 @@ export function createTokenEditForm(initial: TokenEditFormProps): TokenEditFormH
         },
       }).root,
     );
+    descriptionHost.hidden = descriptionHost.childNodes.length === 0;
   }
 
   function renderError() {
@@ -738,11 +747,27 @@ export function createTokenEditForm(initial: TokenEditFormProps): TokenEditFormH
     if (latest.error) {
       errorHost.appendChild(el('div', { class: 'alert-destructive copy-small', role: 'alert' }, latest.error));
     }
+    errorHost.hidden = errorHost.childNodes.length === 0;
   }
 
   function renderActions() {
     const { inspector, changed } = getContext();
     const target = latest.footer ?? inlineActionsHost;
+    const label = latest.compactActions
+      ? 'Review'
+      : draft.create || latest.valueOnly || latest.definition
+        ? 'Review changes'
+        : 'Apply to project';
+    const submitDisabled = latest.busy || latest.reviewBusy === true || !changed;
+    const cancelDisabled = latest.busy || latest.reviewBusy === true;
+    const nextActionsKey = `${changed}:${cancelDisabled}:${submitDisabled}:${inspector}:${latest.compactActions === true}:${label}`;
+    if (nextActionsKey === renderedActionsKey && renderedActionsTarget === target) {
+      inlineActionsHost.hidden = inlineActionsHost.childNodes.length === 0;
+      return;
+    }
+    renderedActionsKey = nextActionsKey;
+    renderedActionsTarget = target;
+
     clear(inlineActionsHost);
     if (latest.footer) clear(latest.footer);
 
@@ -752,7 +777,7 @@ export function createTokenEditForm(initial: TokenEditFormProps): TokenEditFormH
         createButton({
           variant: 'text',
           label: inspector ? 'Reset' : 'Cancel',
-          disabled: latest.busy,
+          disabled: cancelDisabled,
           onClick: () => latest.cancel(),
         }),
       );
@@ -761,15 +786,12 @@ export function createTokenEditForm(initial: TokenEditFormProps): TokenEditFormH
       createButton({
         type: 'submit',
         form: formId,
-        label: latest.compactActions
-          ? 'Review'
-          : draft.create || latest.valueOnly || latest.definition
-            ? 'Review changes'
-            : 'Apply to project',
-        disabled: latest.busy || !changed,
+        label,
+        disabled: submitDisabled,
       }),
     );
     target.appendChild(actions);
+    inlineActionsHost.hidden = inlineActionsHost.childNodes.length === 0;
   }
 
   form.addEventListener('submit', event => {
@@ -801,6 +823,7 @@ export function createTokenEditForm(initial: TokenEditFormProps): TokenEditFormH
         renderedValueStateKey = '';
         renderedTypeKey = '';
         renderedDescKey = '';
+        renderedActionsKey = '';
       }
       renderAll();
     },

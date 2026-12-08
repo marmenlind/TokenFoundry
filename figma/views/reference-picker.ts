@@ -1,14 +1,6 @@
-import {
-  clear,
-  createButton,
-  createDialog,
-  createIconButton,
-  createSegmentedGroup,
-  el,
-  iconArrowLeft,
-  iconChevronRight,
-  nextId,
-} from './dom.ts';
+import { iconArrowLeft, iconChevronRight } from './icons.ts';
+import { createDialog } from './overlays.ts';
+import { clear, createButton, createIconButton, createSegmentedGroup, el, nextId } from './primitives.ts';
 import { renderTokenValue } from './preview-value.ts';
 import { createTokenBrowser, type TokenBrowserHandle } from './token-browser.ts';
 import { colorSpace } from '../../lib/color.ts';

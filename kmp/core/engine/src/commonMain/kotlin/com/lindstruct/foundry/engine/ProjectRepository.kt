@@ -83,6 +83,7 @@ class ProjectRepository(
     internal var onRefreshMonitor: () -> Unit = {}
     internal var onDialogClear: () -> Unit = {}
     internal var onOpenProject: () -> Unit = {}
+    internal var onActiveChanged: (replace: Boolean) -> Unit = {}
 
     fun notify(text: String) {
         message = text
@@ -312,6 +313,7 @@ class ProjectRepository(
         )
         onDialogClear()
         refresh()
+        onActiveChanged(true)
         persist(durable = true)
     }
 
@@ -380,6 +382,7 @@ class ProjectRepository(
         recoveryRevision = saved.revision
         storageProblem = ""
         refresh()
+        onActiveChanged(true)
         persist(durable = true)
     }
 
@@ -453,6 +456,7 @@ class ProjectRepository(
         )
         onDialogClear()
         refresh()
+        onActiveChanged(false)
         persist(durable = true)
         message = text.localCopies.replaceFirstChar { it.uppercase() } + " combined"
     }

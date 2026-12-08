@@ -402,4 +402,63 @@ class EditorParityTest {
         assertEquals("forbidden", session.sync.sessionInfo!!.string("state"))
         assertEquals("", session.sync.sessionProblem)
     }
+
+    @Test
+    fun footerStatusesReportAllConnectionsWithAccurateStates() = runTest {
+        val platform = MemoryPlatform()
+        val session = FoundrySession(engine, platform, this)
+        session.start()
+        session.repo.openSnapshot(exampleSnapshot())
+        val baseProject = session.repo.project!!
+
+        // Local-only draft: Local, Cloud, GitHub, Figma shown (no Folder until attached)
+        val localOnly = computeFooterStatuses(session, baseProject, now = 1_000L)
+        assertEquals(listOf("local", "cloud", "github", "figma"), localOnly.map { it.kind })
+        assertEquals("pending", localOnly.first { it.kind == "local" }.dotState)
+        assertEquals("bad", localOnly.first { it.kind == "cloud" }.dotState)
+        assertEquals("bad", localOnly.first { it.kind == "github" }.dotState)
+        assertEquals("bad", localOnly.first { it.kind == "figma" }.dotState)
+
+        // Connected folder + cloud + linked up-to-date Figma device
+        val linkedProject = baseProject.copy(
+            destination = "tokens-dir",
+            cloud = obj(
+                "id" to "ws-1".j(),
+                "draft" to obj("revision" to "rev-1".j()),
+                "documents" to JsonArray(
+                    listOf(
+                        obj(
+                            "id" to "doc-1".j(),
+                            "name" to "Design".j(),
+                            "connections" to JsonArray(
+                                listOf(
+                                    obj(
+                                        "id" to "grant-1".j(),
+                                        "expires" to JsonPrimitive(10_000L),
+                                        "acknowledged" to JsonPrimitive(true),
+                                        "baseline" to "rev-1".j(),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+                "incoming" to JsonArray(emptyList()),
+            ),
+        )
+        val connected = computeFooterStatuses(session, linkedProject, now = 1_000L)
+        assertEquals(listOf("local", "folder", "cloud", "github", "figma"), connected.map { it.kind })
+        assertEquals("good", connected.first { it.kind == "figma" }.dotState)
+        assertEquals("Up to date", connected.first { it.kind == "figma" }.message)
+
+        // Pending incoming changes from Figma surface as pending
+        val withIncoming = linkedProject.copy(
+            cloud = JsonObject(
+                linkedProject.cloud.orEmpty() + ("incoming" to JsonArray(listOf(obj("document" to "doc-1".j())))),
+            ),
+        )
+        val incomingStatuses = computeFooterStatuses(session, withIncoming, now = 1_000L)
+        assertEquals("pending", incomingStatuses.first { it.kind == "figma" }.dotState)
+        assertEquals("Changes need review", incomingStatuses.first { it.kind == "figma" }.message)
+    }
 }

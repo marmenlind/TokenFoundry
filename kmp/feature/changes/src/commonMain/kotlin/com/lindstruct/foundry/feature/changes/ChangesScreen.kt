@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import com.lindstruct.foundry.designsystem.ActionButton
 import com.lindstruct.foundry.designsystem.LocalCodeFont
 import com.lindstruct.foundry.designsystem.ManagementPage
+import com.lindstruct.foundry.designsystem.ManagementPageHeader
 import com.lindstruct.foundry.designsystem.MaterialActionList
 import com.lindstruct.foundry.designsystem.MaterialLazyActionList
 import com.lindstruct.foundry.designsystem.MaterialListDetails
@@ -57,10 +58,9 @@ import com.lindstruct.foundry.model.FormDraft
 import com.lindstruct.foundry.model.TokenChangeSummary
 import com.lindstruct.foundry.model.string
 import com.lindstruct.foundry.model.text
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 
 @Composable
 fun ChangesScreen(session: FoundrySession, modifier: Modifier = Modifier) {
@@ -84,15 +84,10 @@ fun ChangesScreen(session: FoundrySession, modifier: Modifier = Modifier) {
     }
 
     ManagementPage(modifier) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Changes", style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+        ManagementPageHeader(
+            title = "Changes",
+            subtitle = subtitle,
+        ) {
             ActionButton(
                 label = "Discard changes",
                 outlined = true,
@@ -100,7 +95,6 @@ fun ChangesScreen(session: FoundrySession, modifier: Modifier = Modifier) {
                 enabled = changes.isNotEmpty() && !busy,
                 action = { session.showDialog(DialogState.DiscardChanges) },
             )
-            Spacer(Modifier.width(8.dp))
             ActionButton(
                 label = reviewLabel,
                 filled = true,
@@ -114,11 +108,7 @@ fun ChangesScreen(session: FoundrySession, modifier: Modifier = Modifier) {
         SectionCard(
             title = "Share changes",
             supporting = "Import change proposals or export a diff to share with teammates.",
-        ) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            actions = {
                 ActionButton(
                     label = "Import changes",
                     icon = "file_open",
@@ -147,8 +137,8 @@ fun ChangesScreen(session: FoundrySession, modifier: Modifier = Modifier) {
                         ),
                     ),
                 )
-            }
-        }
+            },
+        )
 
         if (session.repo.recovery.pendingProposal != null) {
             SectionCard(
@@ -161,7 +151,6 @@ fun ChangesScreen(session: FoundrySession, modifier: Modifier = Modifier) {
                         enabled = !busy,
                         action = { session.showDialog(DialogState.DiscardProposal) },
                     )
-                    Spacer(Modifier.width(8.dp))
                     ActionButton(
                         label = "Review proposal",
                         filled = true,
@@ -224,14 +213,14 @@ fun ChangesScreen(session: FoundrySession, modifier: Modifier = Modifier) {
         }
 
         val incoming = remember(project?.cloud) {
-            project?.cloud?.get("incoming")?.jsonArray?.mapNotNull { it as? JsonObject }.orEmpty()
+            (project?.cloud?.get("incoming") as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
         }
         if (incoming.isNotEmpty()) {
             SectionCard("Figma changes needing review") {
                 MaterialActionList("Figma changes needing review", rowCount = incoming.size) {
                     incoming.forEach { entry ->
                         val doc = entry.string("document")
-                        val count = entry["proposal"]?.jsonObject?.get("changes")?.jsonArray?.size ?: 0
+                        val count = ((entry["proposal"] as? JsonObject)?.get("changes") as? JsonArray)?.size ?: 0
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text("$doc · $count token changes", Modifier.weight(1f))
                             ActionButton(
@@ -379,9 +368,11 @@ private fun FileChangePreview(file: FileChange) {
 @Composable
 fun UnfinishedInput(session: FoundrySession) {
     val forms = session.repo.project?.forms.orEmpty()
+    val ignoredKeys = remember { setOf("newProject", "renameProject", "settings", "pair", "invite", "gitHubOpen") }
     val drafts = remember(forms) {
         forms.filter { (key, draft) ->
             draft.edited &&
+                key !in ignoredKeys &&
                 !key.startsWith("conflict:") &&
                 !key.startsWith("incoming:") &&
                 !key.startsWith("sourceRenames:")

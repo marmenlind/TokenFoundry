@@ -4,15 +4,47 @@ import kotlinx.serialization.Serializable
 
 enum class WorkspaceRoute(
     val routeKey: String,
+    val pathSegment: String,
     val label: String,
     val icon: String,
     val keyTip: String,
 ) {
-    Tokens("Tokens", "Tokens", "token", "T"),
-    Variants("Variants", "Variants", "tune", "V"),
-    Workspace("Workspace", "Project", "desktop_cloud", "W"),
-    Changes("Changes", "Changes", "compare_arrows", "4"),
-    Figma("Figma", "Figma", "figma", "5"),
+    Tokens("Tokens", "tokens", "Tokens", "token", "T"),
+    Variants("Variants", "variants", "Variants", "tune", "V"),
+    Workspace("Workspace", "project", "Project", "desktop_cloud", "W"),
+    Changes("Changes", "changes", "Changes", "compare_arrows", "4"),
+    Figma("Figma", "figma", "Figma", "figma", "5"),
+}
+
+fun workspaceRouteFromPathSegment(segment: String): WorkspaceRoute? =
+    WorkspaceRoute.entries.find {
+        it.pathSegment.equals(segment, ignoreCase = true) ||
+            it.routeKey.equals(segment, ignoreCase = true)
+    }
+
+sealed interface AppLocation {
+    data object Projects : AppLocation
+    data class Project(val projectId: String, val route: WorkspaceRoute = WorkspaceRoute.Tokens) : AppLocation
+}
+
+fun formatAppPath(location: AppLocation): String = when (location) {
+    AppLocation.Projects -> "/"
+    is AppLocation.Project -> "/projects/${location.projectId}/${location.route.pathSegment}"
+}
+
+fun parseAppPath(pathname: String): AppLocation? {
+    val clean = pathname.substringBefore('?').substringBefore('#').trim('/')
+    if (clean.isEmpty() || clean == "index.html") return AppLocation.Projects
+    val parts = clean.split('/').filter { it.isNotEmpty() }
+    if (parts.firstOrNull() != "projects" || parts.size < 2 || parts.size > 3) return null
+    val projectId = parts[1]
+    if (projectId.isEmpty()) return null
+    val route = if (parts.size == 2) {
+        WorkspaceRoute.Tokens
+    } else {
+        workspaceRouteFromPathSegment(parts[2]) ?: WorkspaceRoute.Tokens
+    }
+    return AppLocation.Project(projectId, route)
 }
 
 @Serializable
@@ -53,6 +85,7 @@ sealed interface DialogState {
     data object CombineCopies : DialogState
     data object WorkspaceIssues : DialogState
     data object Shortcuts : DialogState
+    data object Settings : DialogState
     data object TokenContextMenu : DialogState
     data object DisconnectFolder : DialogState
     data object DiscardChanges : DialogState

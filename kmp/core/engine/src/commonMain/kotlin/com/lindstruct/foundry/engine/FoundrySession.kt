@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.lindstruct.foundry.model.AppLocation
 import com.lindstruct.foundry.model.Column
 import com.lindstruct.foundry.model.DialogState
 import com.lindstruct.foundry.model.FormDraft
@@ -18,6 +19,8 @@ import com.lindstruct.foundry.model.TokenDetails
 import com.lindstruct.foundry.model.TokenSummary
 import com.lindstruct.foundry.model.WorkspaceChanges
 import com.lindstruct.foundry.model.WorkspaceRoute
+import com.lindstruct.foundry.model.formatAppPath
+import com.lindstruct.foundry.model.parseAppPath
 import com.lindstruct.foundry.model.afterEdit
 import com.lindstruct.foundry.model.applyReviewed
 import com.lindstruct.foundry.model.detachedRecoverySession
@@ -51,12 +54,21 @@ class FoundrySession(
     val sync = SyncCoordinator(repo)
     val reviews = ReviewCoordinator(repo, sync)
 
-    var route by mutableStateOf(WorkspaceRoute.Tokens)
+    private var routeState by mutableStateOf(WorkspaceRoute.Tokens)
+    private var applyingLocation = false
+
+    var route: WorkspaceRoute
+        get() = routeState
+        set(value) {
+            navigate(value)
+        }
+
     var dialog by mutableStateOf<DialogState?>(null)
     var inline by mutableStateOf<FormDraft?>(null)
         internal set
 
     var focusTarget by mutableStateOf<String?>(null)
+    var gridFocused: Boolean = false
     var focusEpoch by mutableIntStateOf(0)
         internal set
     var focusAfterDialog by mutableStateOf(false)
@@ -134,12 +146,17 @@ class FoundrySession(
         }
         repo.onDialogClear = { dialog = null }
         repo.onOpenProject = {
-            route = WorkspaceRoute.Tokens
+            routeState = WorkspaceRoute.Tokens
             dialog = null
             inline = null
             reviews.resetTransient()
             sync.incomingReview = null
             returnToGrid(afterDialog = true)
+            if (repo.ready) syncLocation(replace = false)
+        }
+        repo.onActiveChanged = { replace ->
+            if (repo.project == null) routeState = WorkspaceRoute.Tokens
+            if (repo.ready) syncLocation(replace = replace)
         }
         sync.isUiBusyForSync = {
             dialog != null || reviews.pending != null || reviews.conflict != null ||
@@ -289,6 +306,8 @@ class FoundrySession(
 
     suspend fun start() {
         platform.bindPaste(::pasteText)
+        platform.bindLocationChanges(::applyLocation)
+        var launch = obj()
         try {
             repo.preferences = platform.loadPreferences()
             val stored = platform.loadRecovery()
@@ -306,37 +325,73 @@ class FoundrySession(
             }
             repo.refresh()
             restoreProjectUi()
+            launch = platform.takeLaunchInput()
+            launch["proposal"]?.takeUnless { it == JsonNull }?.let {
+                repo.recovery = repo.recovery.copy(pendingProposal = it.text())
+                repo.persist()
+            }
+            val initialWorkspace = launch.string("workspace")
+            val initialPairing = launch.string("pairing")
+            val currentPath = platform.currentLocation()
+            if (currentPath != null && !initialWorkspace.matches(Regex("[a-f0-9]{64}"))) {
+                when (val parsed = parseAppPath(currentPath)) {
+                    is AppLocation.Project -> {
+                        val found = repo.recovery.projects.find {
+                            it.id == parsed.projectId || it.cloud?.string("id") == parsed.projectId
+                        }
+                        if (found != null) {
+                            repo.recovery = repo.recovery.copy(activeId = found.id)
+                            routeState = parsed.route
+                            repo.refresh()
+                            restoreProjectUi()
+                        } else {
+                            repo.recovery = repo.recovery.copy(activeId = null)
+                            routeState = WorkspaceRoute.Tokens
+                            repo.refresh()
+                        }
+                    }
+                    AppLocation.Projects, null -> {
+                        if (initialPairing.isEmpty() && launch["proposal"] == null && repo.recovery.activeId != null) {
+                            repo.recovery = repo.recovery.copy(activeId = null)
+                            routeState = WorkspaceRoute.Tokens
+                            repo.refresh()
+                        }
+                    }
+                }
+                syncLocation(replace = true)
+            }
         } catch (error: Exception) {
             repo.storageProblem = error.message.orEmpty()
         }
         repo.ready = true
         sync.restartFolderMonitor()
         try {
-            val launch = platform.takeLaunchInput()
-            launch["proposal"]?.takeUnless { it == JsonNull }?.let {
-                repo.recovery = repo.recovery.copy(pendingProposal = it.text())
-                repo.persist()
-            }
             val workspace = launch.string("workspace")
             val pairing = launch.string("pairing")
             if (workspace.matches(Regex("[a-f0-9]{64}"))) {
                 val cloud = sync.api("/git/workspaces/$workspace")
                 val draft = cloud.getValue("draft").jsonObject
                 val baseline = cloud.getValue("baseline").jsonObject
-                repo.openSnapshot(
-                    Snapshot(
-                        cloud.string("name"),
-                        wireJson.decodeFromJsonElement(draft.getValue("files")),
-                        wireJson.decodeFromJsonElement(baseline.getValue("files")),
-                    ),
-                )
-                repo.updateProject {
-                    it.copy(
-                        cloud = cloud,
-                        repository = cloud["repository"]?.jsonObject,
-                        sharedBasis = wireJson.decodeFromJsonElement(draft.getValue("files")),
+                applyingLocation = true
+                try {
+                    repo.openSnapshot(
+                        Snapshot(
+                            cloud.string("name"),
+                            wireJson.decodeFromJsonElement(draft.getValue("files")),
+                            wireJson.decodeFromJsonElement(baseline.getValue("files")),
+                        ),
                     )
+                    repo.updateProject {
+                        it.copy(
+                            cloud = cloud,
+                            repository = cloud["repository"]?.jsonObject,
+                            sharedBasis = wireJson.decodeFromJsonElement(draft.getValue("files")),
+                        )
+                    }
+                } finally {
+                    applyingLocation = false
                 }
+                syncLocation(replace = true)
             }
             if (pairing.isNotEmpty()) {
                 showDialog(DialogState.PairFigma, mapOf("pairing" to pairing))
@@ -359,8 +414,63 @@ class FoundrySession(
         focusEpoch++
     }
 
-    fun activate(id: String?) {
+    fun navigate(next: WorkspaceRoute) {
+        if (routeState == next) return
         if (inline != null) storeInline()
+        routeState = next
+        if (repo.ready && repo.project != null) {
+            syncLocation(replace = false)
+        }
+    }
+
+    private fun syncLocation(replace: Boolean = false) {
+        if (applyingLocation) return
+        val activeProject = repo.project
+        val location = if (activeProject == null) {
+            AppLocation.Projects
+        } else {
+            AppLocation.Project(activeProject.id, routeState)
+        }
+        platform.navigateLocation(formatAppPath(location), replace)
+    }
+
+    private fun applyLocation(pathname: String) {
+        applyingLocation = true
+        try {
+            when (val parsed = parseAppPath(pathname)) {
+                AppLocation.Projects, null -> {
+                    if (repo.project != null) {
+                        activate(null, syncHistory = false)
+                    } else {
+                        routeState = WorkspaceRoute.Tokens
+                    }
+                    if (parsed == null) platform.navigateLocation("/", replace = true)
+                }
+                is AppLocation.Project -> {
+                    val found = repo.recovery.projects.find {
+                        it.id == parsed.projectId || it.cloud?.string("id") == parsed.projectId
+                    }
+                    if (found != null) {
+                        if (repo.recovery.activeId != found.id) {
+                            activate(found.id, syncHistory = false, targetRoute = parsed.route)
+                        } else if (routeState != parsed.route) {
+                            if (inline != null) storeInline()
+                            routeState = parsed.route
+                        }
+                    } else {
+                        if (repo.project != null) activate(null, syncHistory = false)
+                        platform.navigateLocation("/", replace = true)
+                    }
+                }
+            }
+        } finally {
+            applyingLocation = false
+        }
+    }
+
+    fun activate(id: String?, syncHistory: Boolean = true, targetRoute: WorkspaceRoute? = null) {
+        if (inline != null) storeInline()
+        routeState = if (id != null) (targetRoute ?: WorkspaceRoute.Tokens) else WorkspaceRoute.Tokens
         repo.recovery = repo.recovery.copy(activeId = id)
         reviews.resetTransient()
         dialog = null
@@ -372,6 +482,7 @@ class FoundrySession(
         restoreProjectUi()
         returnToGrid()
         repo.persist()
+        if (syncHistory && repo.ready) syncLocation(replace = false)
     }
 
     fun reopenFolder(destination: String) = repo.perform {
@@ -446,8 +557,10 @@ class FoundrySession(
                         projects = repo.recovery.projects + projects,
                         activeId = projects.firstOrNull()?.id,
                     )
+                    routeState = WorkspaceRoute.Tokens
                     repo.refresh()
                     repo.persist()
+                    if (repo.ready) syncLocation(replace = false)
                 }
                 else -> {
                     val relevant = files.filter { file ->
@@ -849,6 +962,7 @@ fun dialogFormKey(state: DialogState): String = when (state) {
     DialogState.CombineCopies -> "combineCopies"
     DialogState.WorkspaceIssues -> "issues"
     DialogState.Shortcuts -> "shortcuts"
+    DialogState.Settings -> "settings"
     DialogState.TokenContextMenu -> "context"
     DialogState.DisconnectFolder -> "disconnectFolder"
     DialogState.DiscardChanges -> "discard"
@@ -894,6 +1008,7 @@ fun dialogFromFormKey(key: String): DialogState = when {
         "combineCopies" -> DialogState.CombineCopies
         "issues" -> DialogState.WorkspaceIssues
         "shortcuts" -> DialogState.Shortcuts
+        "settings" -> DialogState.Settings
         "context" -> DialogState.TokenContextMenu
         "disconnectFolder" -> DialogState.DisconnectFolder
         "discard" -> DialogState.DiscardChanges

@@ -2,6 +2,7 @@ package com.lindstruct.foundry.feature.tokens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -353,45 +354,56 @@ fun ValueEditor(
         }
     }
 
-    Row(
+    FlowRow(
         Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("Value", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-        ActionButton("Link token", "link", modifier = Modifier.focusRequester(linkFocus)) {
-            openValueReference(session, owner, type)
-        }
-        ActionButton(
-            label = if (json) "Use fields" else "Edit as JSON",
-            modifier = Modifier.testTag("value-format-toggle"),
+        Text(
+            "Value",
+            style = MaterialTheme.typography.titleMedium,
+            maxLines = 1,
+            softWrap = false,
+        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (!json) {
-                session.repo.setField(owner, "valueMode", "json", edited = false)
-                invalid.remove("json")
-                if (currentParsed != null) {
-                    session.repo.setField(
-                        owner,
-                        "value",
-                        prettyJson.encodeToString(JsonElement.serializer(), currentParsed),
-                        edited = false,
-                    )
-                }
-            } else {
-                val parsedJson = runCatching {
-                    com.lindstruct.foundry.model.wireJson.parseToJsonElement(text)
-                }.getOrNull() ?: currentParsed
-                session.repo.setField(owner, "valueMode", "fields", edited = false)
-                invalid.remove("json")
-                if (parsedJson != null && parsedJson != JsonNull) {
-                    val formatted = runCatching {
-                        session.engine.call(
-                            operation = "displayValue",
-                            args = obj("type" to type.j(), "value" to parsedJson),
-                        ).text()
-                    }.getOrNull()
-                    if (formatted != null) {
-                        session.repo.setField(owner, "value", formatted, edited = false)
+            ActionButton("Link token", "link", modifier = Modifier.focusRequester(linkFocus)) {
+                openValueReference(session, owner, type)
+            }
+            ActionButton(
+                label = if (json) "Use fields" else "Edit as JSON",
+                modifier = Modifier.testTag("value-format-toggle"),
+            ) {
+                if (!json) {
+                    session.repo.setField(owner, "valueMode", "json", edited = false)
+                    invalid.remove("json")
+                    if (currentParsed != null) {
+                        session.repo.setField(
+                            owner,
+                            "value",
+                            prettyJson.encodeToString(JsonElement.serializer(), currentParsed),
+                            edited = false,
+                        )
+                    }
+                } else {
+                    val parsedJson = runCatching {
+                        com.lindstruct.foundry.model.wireJson.parseToJsonElement(text)
+                    }.getOrNull() ?: currentParsed
+                    session.repo.setField(owner, "valueMode", "fields", edited = false)
+                    invalid.remove("json")
+                    if (parsedJson != null && parsedJson != JsonNull) {
+                        val formatted = runCatching {
+                            session.engine.call(
+                                operation = "displayValue",
+                                args = obj("type" to type.j(), "value" to parsedJson),
+                            ).text()
+                        }.getOrNull()
+                        if (formatted != null) {
+                            session.repo.setField(owner, "value", formatted, edited = false)
+                        }
                     }
                 }
             }
@@ -448,6 +460,7 @@ fun ValueEditor(
                 value = text,
                 change = write,
                 modifier = Modifier.fillMaxWidth().testTag("token-value"),
+                linkHighlight = true,
                 trailing = {
                     ActionIcon("link", "Change linked token") {
                         openValueReference(session, owner, type)

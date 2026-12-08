@@ -1,4 +1,5 @@
-import { el, figmaIcon, iconDesktopCloud, type Child } from './dom.ts';
+import { figmaIcon, iconDesktopCloud } from './icons.ts';
+import { el, type Child } from './primitives.ts';
 
 function indicator(
   service: string,

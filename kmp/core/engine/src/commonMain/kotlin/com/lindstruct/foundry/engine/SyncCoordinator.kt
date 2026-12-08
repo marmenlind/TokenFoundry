@@ -518,20 +518,22 @@ class SyncCoordinator(
         }
     }
 
-    fun syncCloud() = repo.perform { syncShared() }
+    fun syncCloud() = repo.perform { syncShared(background = false) }
 
-    fun pollCloud() {
-        if (repo.project?.cloud != null && !repo.busy && !isUiBusyForSync()) {
-            syncCloud()
-        }
+    suspend fun pollCloud(): Boolean {
+        if (repo.project?.cloud == null || syncing || repo.busy || isUiBusyForSync()) return true
+        if (!platform.online || !platform.isForeground) return true
+        return syncShared(background = true)
     }
 
-    private suspend fun syncShared() {
-        val p = repo.project ?: return
-        if (syncing) return
+    private suspend fun syncShared(background: Boolean = false): Boolean {
+        val p = repo.project ?: return true
+        if (syncing) return true
         syncing = true
-        cloudPhaseProject = p.id
-        cloudPhase = "saving"
+        if (!background) {
+            cloudPhaseProject = p.id
+            cloudPhase = "saving"
+        }
         try {
             val before = p.history.current
             var cloud = p.cloud?.let { api("/git/workspaces/" + it.string("id")) }
@@ -577,18 +579,20 @@ class SyncCoordinator(
                             renames = wireJson.decodeFromJsonElement(failure.renames),
                         ),
                     )
+                    cloudPhaseProject = p.id
                     cloudPhase = "conflict"
                     cloudStatus = "Review concurrent edits before syncing"
-                    return
+                    return true
                 }
                 if (repo.project?.id != p.id ||
                     repo.project?.history?.current != before ||
                     isInlineOpen() ||
                     isDialogOpen()
                 ) {
+                    cloudPhaseProject = p.id
                     cloudPhase = "updates"
                     cloudStatus = "Remote updates available. Finish the current edit, then sync."
-                    return
+                    return true
                 }
                 val repository = if (localCheckpointChanged) {
                     p.repository
@@ -608,10 +612,12 @@ class SyncCoordinator(
                     ),
                 )
                 val remoteFiles: List<Source> = wireJson.decodeFromJsonElement(remote.getValue("files"))
-                if (merged.history.current.files != remoteFiles ||
+                val needsUpload = merged.history.current.files != remoteFiles ||
                     merged.history.current.baseline != remoteCheckpoint ||
                     repositoryPin(merged.repository) != remoteRepository
-                ) {
+                if (needsUpload) {
+                    cloudPhaseProject = p.id
+                    cloudPhase = "saving"
                     cloud = api(
                         "/git/workspaces/" + cloud.string("id"),
                         "PUT",
@@ -631,22 +637,36 @@ class SyncCoordinator(
                     cloud.getValue("baseline").jsonObject.getValue("files"),
                 )
                 val pin = cloud["repository"]?.jsonObject
-                repo.replaceProject(p.id) { current ->
-                    val nextRepo = pin?.let { remote ->
-                        val baseRepo = current.repository.orEmpty().filterKeys { k ->
-                            k != "branch" && k != "pullRequest"
-                        }
-                        JsonObject(baseRepo + remote)
-                    }
-                    current.copy(
-                        history = current.history.copy(current = before.copy(files = draft, baseline = checkpoint)),
-                        repository = nextRepo,
-                        cloud = cloud,
-                        sharedBasis = draft,
-                        sharedCheckpoint = checkpoint,
-                        sharedRepository = pin,
-                    )
+                val expectedRepo = pin?.let { remotePin ->
+                    val baseRepo = p.repository.orEmpty().filterKeys { k -> k != "branch" && k != "pullRequest" }
+                    JsonObject(baseRepo + remotePin)
                 }
+                val unchanged = p.cloud == cloud &&
+                    before.files == draft &&
+                    before.baseline == checkpoint &&
+                    p.repository == expectedRepo &&
+                    p.sharedBasis == draft &&
+                    p.sharedCheckpoint == checkpoint &&
+                    p.sharedRepository == pin
+                if (!unchanged) {
+                    repo.replaceProject(p.id) { current ->
+                        val nextRepo = pin?.let { remote ->
+                            val baseRepo = current.repository.orEmpty().filterKeys { k ->
+                                k != "branch" && k != "pullRequest"
+                            }
+                            JsonObject(baseRepo + remote)
+                        }
+                        current.copy(
+                            history = current.history.copy(current = before.copy(files = draft, baseline = checkpoint)),
+                            repository = nextRepo,
+                            cloud = cloud,
+                            sharedBasis = draft,
+                            sharedCheckpoint = checkpoint,
+                            sharedRepository = pin,
+                        )
+                    }
+                }
+                cloudPhaseProject = p.id
                 cloudPhase = "saved"
                 cloudStatus = "Cloud draft saved"
             } else {
@@ -658,13 +678,17 @@ class SyncCoordinator(
                         sharedRepository = repositoryPin(p.repository),
                     )
                 }
+                cloudPhaseProject = p.id
                 cloudPhase = "updates"
                 cloudStatus = "The response belongs to an earlier draft. Sync again to review updates."
             }
+            return true
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
+            cloudPhaseProject = p.id
             cloudPhase = "offline"
+            if (background) return false
             throw error
         } finally {
             syncing = false
@@ -683,6 +707,57 @@ class SyncCoordinator(
         ),
         "repository" to repositoryPin(p.repository),
     )
+
+    suspend fun inspectPairingSeed(pair: String, secret: String): JsonObject? {
+        val result = api("/git/workspaces/pairing-seed", "POST", obj("pair" to pair.j(), "secret" to secret.j()))
+        return if (result["hasSeed"]?.jsonPrimitive?.boolean == true) result else null
+    }
+
+    fun createProjectFromFigmaPairing(
+        pair: String,
+        secret: String,
+        document: String,
+        name: String,
+        role: String,
+        projectName: String,
+    ) = repo.perform {
+        val seed = inspectPairingSeed(pair, secret)
+            ?: throw IllegalStateException(
+                "The Figma snapshot for this pairing link expired. Start pairing again from the plugin.",
+            )
+        val files: List<Source> = wireJson.decodeFromJsonElement(seed.getValue("files"))
+        val resolvedName = projectName.trim().ifEmpty { seed.string("name").ifEmpty { name } }
+        repo.openSnapshot(Snapshot(resolvedName, files, files))
+        val created = repo.project ?: return@perform
+        val cloud = api(
+            "/git/workspaces",
+            "POST",
+            obj("client" to created.id.j(), "snapshot" to sharedSnapshot(created)),
+        )
+        val workspaceId = cloud.string("id")
+        val result = api(
+            "/git/workspaces/$workspaceId/pair",
+            "POST",
+            obj(
+                "pair" to pair.j(),
+                "secret" to secret.j(),
+                "document" to document.j(),
+                "name" to name.j(),
+                "role" to role.j(),
+            ),
+        )
+        val nextCloud = result["workspace"]?.jsonObject ?: result
+        repo.updateProject {
+            it.copy(
+                cloud = nextCloud,
+                sharedBasis = created.history.current.files,
+                sharedCheckpoint = created.history.current.baseline,
+            )
+        }
+        listCloud()
+        onDismissDialog()
+        repo.message = "Created $resolvedName from Figma and connected"
+    }
 
     fun pairFigma(pair: String, secret: String, document: String, name: String, role: String) = repo.perform {
         if (repo.project?.cloud == null) syncShared()

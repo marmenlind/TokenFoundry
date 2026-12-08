@@ -1,6 +1,6 @@
 import { isRecord, isUnknownArray } from '../lib/json.ts';
 import { isPullChoice } from '../integrations/figma/merge.ts';
-import { isTokenProposal, sameSourceValue } from '../integrations/figma/contract.ts';
+import { isTokenProposal, sameSourceValue, sourceSnapshot } from '../integrations/figma/contract.ts';
 import { acknowledgeSource, createWorkspace, disconnectDocument, inspectIncoming, isIdentity, isSharedWorkspace, isWorkspaceInput, offerWorkspace, pairDocument, receiveChanges, renameWorkspace, saveReviewDrafts, saveWorkspace, workspaceView } from '../integrations/workspace/model.ts';
 import { isConflictDraft } from '../integrations/figma/recovery.ts';
 import { SourceSnapshotUnavailable } from '../integrations/workspace/model.ts';
@@ -503,16 +503,48 @@ export class WorkspaceRegistry {
   constructor(state: State) { this.state = state; }
   fetch(request: Request): Promise<Response> {
     return this.state.blockConcurrencyWhile(async () => {
-      if (new URL(request.url).pathname === '/pairings') {
+      const pathname = new URL(request.url).pathname;
+      if (pathname === '/pairings' || pathname === '/pairings/seed' || pathname === '/pairings/read-seed') {
         const stored = await readWorkspaceRecord(this.state.storage);
         const entries = isRecord(stored) && isUnknownArray(stored['pairings']) ? stored['pairings'].filter(isRecord).filter(entry => typeof entry['expires'] === 'number' && entry['expires'] > Date.now()) : [];
+        if (pathname === '/pairings/seed') {
+          if (request.method !== 'POST') return json({ message: 'Route not found.' }, 404);
+          const id = new URL(request.url).searchParams.get('id');
+          const secret = request.headers.get('Authorization')?.replace(/^Bearer /u, '') ?? '';
+          if (!isIdentity(id) || !isIdentity(secret)) return json({ message: 'The pairing request is invalid.' }, 400);
+          let body: unknown;
+          try { body = JSON.parse(await limitedText(request, maxWorkspacePayloadBytes)); }
+          catch (error) { return json({ message: error instanceof HttpError ? error.message : 'The pairing seed is invalid JSON.' }, error instanceof HttpError ? error.status : 400); }
+          if (!sourceSnapshot(body) || !body.name.trim()) return json({ message: 'The pairing source snapshot is incomplete.' }, 400);
+          if (entries.some(item => item['id'] === id)) return json({ message: 'This pairing request is already registered. Open a new pairing request from the plugin.' }, 409);
+          if (entries.filter(item => item['seed'] !== undefined).length >= 16 || entries.length >= 128) {
+            return json({ message: 'Pairing is busy. Try again after the current requests expire.' }, 503);
+          }
+          await writeWorkspaceRecord(this.state.storage, {
+            pairings: [...entries, { id, hash: await digest(secret), seed: { name: body.name.trim(), files: body.files }, ready: false, expires: Date.now() + 10 * 60 * 1000 }],
+          });
+          return json({ seeded: true });
+        }
+        if (pathname === '/pairings/read-seed') {
+          if (request.method !== 'POST' || !request.headers.get('X-Foundry-Subject')) return json({ message: 'Sign in to inspect pairing data.' }, 403);
+          let body: unknown;
+          try { body = JSON.parse(await limitedText(request, 16_000)); }
+          catch { return json({ message: 'The pairing request is invalid.' }, 400); }
+          if (!isRecord(body) || !isIdentity(body['id']) || !isIdentity(body['secret'])) return json({ message: 'The pairing request is invalid.' }, 400);
+          const entry = entries.find(item => item['id'] === body['id']);
+          if (!entry) return json({ hasSeed: false });
+          if (await digest(body['secret']) !== entry['hash']) return json({ message: 'The pairing secret is invalid.' }, 403);
+          const seed = entry['seed'];
+          if (!sourceSnapshot(seed)) return json({ hasSeed: false });
+          return json({ hasSeed: true, name: seed.name, files: seed.files });
+        }
         const id = new URL(request.url).searchParams.get('id');
         if (request.method === 'GET') {
           const entry = entries.find(item => item['id'] === id);
           if (!entry) return json({ pending: true });
           const secret = request.headers.get('Authorization')?.replace(/^Bearer /u, '') ?? '';
           if (!isIdentity(secret) || await digest(secret) !== entry['hash']) return json({ message: 'The pairing secret is invalid.' }, 403);
-          if (entry['ready'] === false) return json({ pending: true });
+          if (entry['ready'] === false || typeof entry['connection'] !== 'string') return json({ pending: true });
           return json({ connection: entry['connection'], expires: entry['expires'] });
         }
         if (request.method !== 'POST' || !request.headers.get('X-Foundry-Subject')) return json({ message: 'Approve this connection in Foundry.' }, 403);
@@ -520,8 +552,10 @@ export class WorkspaceRegistry {
         if (!isRecord(body) || !isIdentity(body['id']) || !isIdentity(body['secret']) || typeof body['connection'] !== 'string') return json({ message: 'The pairing request is invalid.' }, 400);
         const previous = entries.find(item => item['id'] === body['id']);
         const hash = await digest(body['secret']);
-        if (previous && (previous['hash'] !== hash || previous['connection'] !== body['connection'] || previous['binding'] !== body['binding'])) return json({ message: 'This pairing request already belongs to another file or workspace. Open a new pairing request from the plugin.' }, 409);
-        if (previous && (body['reserve'] === true || previous['ready'] !== false)) return json({ reserved: true, approved: previous['ready'] !== false });
+        if (previous && (previous['hash'] !== hash || (previous['connection'] !== undefined && (previous['connection'] !== body['connection'] || previous['binding'] !== body['binding'])))) {
+          return json({ message: 'This pairing request already belongs to another file or workspace. Open a new pairing request from the plugin.' }, 409);
+        }
+        if (previous && previous['connection'] !== undefined && (body['reserve'] === true || previous['ready'] !== false)) return json({ reserved: true, approved: previous['ready'] !== false });
         if (entries.length >= 128 && !previous) return json({ message: 'Pairing is busy. Try again after the current requests expire.' }, 503);
         await writeWorkspaceRecord(this.state.storage, { pairings: [...entries.filter(item => item['id'] !== body['id']), { id: body['id'], hash, connection: body['connection'], ...(body['binding'] === undefined ? {} : { binding: body['binding'] }), ready: body['reserve'] !== true, expires: previous?.['expires'] ?? Date.now() + 10 * 60 * 1000 }] });
         return json({ reserved: true, approved: body['reserve'] !== true });

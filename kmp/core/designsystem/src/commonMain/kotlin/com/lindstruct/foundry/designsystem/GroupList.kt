@@ -1,7 +1,7 @@
 package com.lindstruct.foundry.designsystem
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -10,12 +10,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -70,50 +70,48 @@ fun GroupList(
                 val children = path in parentSet
                 val checked = selected == path
                 val choose = { select(path) }
-                Surface(
-                    modifier = Modifier
+                val indent = if (path.isEmpty()) 0 else path.count { it == '.' } * 12
+                val iconName = when {
+                    path.isEmpty() -> "newsstand"
+                    children && path !in collapsed -> "folder_open"
+                    else -> "folder"
+                }
+                Box(
+                    Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp, vertical = 1.dp)
-                        .testTag("$tagPrefix-row-$path"),
-                    shape = RoundedCornerShape(16.dp),
-                    color = if (checked) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                        .testTag("$tagPrefix-row-$path")
+                        .onPreviewKeyEvent { actionKey(path, it) },
                 ) {
-                    Row(
-                        Modifier
+                    ListItem(
+                        selected = checked,
+                        onClick = choose,
+                        modifier = Modifier
                             .fillMaxWidth()
-                            .onPreviewKeyEvent { actionKey(path, it) },
-                        verticalAlignment = Alignment.CenterVertically,
+                            .clip(RoundedCornerShape(16.dp))
+                            .materialListAction(selected = checked, onActivate = choose)
+                            .testTag("$tagPrefix-$path"),
+                        colors = ListItemDefaults.colors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0f),
+                            selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        ),
+                        contentPadding = PaddingValues(start = (16 + indent).dp, end = if (children) 44.dp else 12.dp),
+                        leadingContent = { Symbol(iconName) },
                     ) {
-                        val indent = if (path.isEmpty()) 0 else path.count { it == '.' } * 12
-                        val iconName = when {
-                            path.isEmpty() -> "newsstand"
-                            children && path !in collapsed -> "folder_open"
-                            else -> "folder"
-                        }
-                        ListItem(
-                            selected = checked,
-                            onClick = choose,
-                            modifier = Modifier
-                                .weight(1f)
-                                .materialListAction(selected = checked, onActivate = choose)
-                                .testTag("$tagPrefix-$path"),
-                            colors = ListItemDefaults.colors(
-                                containerColor = Color.Transparent,
-                                selectedContainerColor = Color.Transparent,
-                            ),
-                            contentPadding = PaddingValues(start = (16 + indent).dp, end = 12.dp),
-                            leadingContent = { Symbol(iconName) },
+                        Text(path.substringAfterLast('.').ifEmpty { rootLabel })
+                    }
+                    if (children) {
+                        val icon = if (path in collapsed) "chevron_right" else "expand_more"
+                        val desc = if (path in collapsed) "Expand $path" else "Collapse $path"
+                        Box(
+                            Modifier
+                                .align(Alignment.CenterEnd)
+                                .padding(end = 8.dp),
                         ) {
-                            Text(path.substringAfterLast('.').ifEmpty { rootLabel })
-                        }
-                        if (children) {
-                            val icon = if (path in collapsed) "chevron_right" else "expand_more"
-                            val desc = if (path in collapsed) "Expand $path" else "Collapse $path"
                             ActionIcon(
                                 name = icon,
                                 label = desc,
                                 modifier = Modifier
-                                    .padding(end = 8.dp)
                                     .testTag("$tagPrefix-toggle-$path")
                                     .semantics {
                                         stateDescription = if (path in collapsed) "Collapsed" else "Expanded"

@@ -134,6 +134,7 @@ data class PairingInfo(
     val document: String,
     val name: String,
     val role: String = "library",
+    val seed: Boolean = false,
 )
 
 fun parsePairingUrl(text: String): PairingInfo {
@@ -155,6 +156,7 @@ fun parsePairingUrl(text: String): PairingInfo {
         document = document,
         name = name,
         role = values["role"]?.takeIf { it.isNotBlank() } ?: "library",
+        seed = values["seed"] == "1",
     )
 }
 

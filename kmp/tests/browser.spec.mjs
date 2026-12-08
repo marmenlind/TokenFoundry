@@ -72,7 +72,7 @@ async function editValue(page, path, text, key = 'Enter') {
 }
 
 test('web assets serve the bundled text and code fonts without substitution', async ({ request }) => {
-  for (const name of ['roboto', 'roboto_mono']) {
+  for (const name of ['roboto', 'noto_sans_mono']) {
     const response = await request.get(`/composeResources/com.lindstruct.foundry.designsystem.resources/font/${name}.ttf`);
     expect(response.status()).toBe(200);
     expect(await response.body()).toEqual(
@@ -120,8 +120,8 @@ test('file import preserves UTF-8 BOM, CRLF and metadata and rejects invalid enc
     const project = (parsed.recovery ?? parsed).projects[0];
     return project.history.current.files.find(file => file.path === 'tokens.json')?.text;
   }).toBe(original.replace('"$value":1', '"$value":2'));
-  await click(page.getByRole('tab', { name: 'Project', exact: true }));
-  await click(page.getByRole('button', { name: 'Back to projects', exact: true }));
+  await click(page.getByRole('button', { name: 'File', exact: true }));
+  await click(page.getByText('Close project', { exact: true }));
   picker = page.waitForEvent('filechooser');
   await openFilesMenu(page);
   await (await picker).setFiles({ name: 'invalid.json', mimeType: 'application/json', buffer: Buffer.from([0xff, 0xfe, 0x7b]) });

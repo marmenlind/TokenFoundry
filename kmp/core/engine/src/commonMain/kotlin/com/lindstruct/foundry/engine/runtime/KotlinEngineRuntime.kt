@@ -209,7 +209,6 @@ class KotlinEngineRuntime : EngineRuntime {
             val valStr = str(token.value)
             val isAlias = valStr != null && valStr.startsWith('{')
             val isStructuredRef = token.value is JsonObject && token.value.containsKey("\$ref")
-            val showResolved = isAlias || isStructuredRef || composed != null
             val issueParts = listOfNotNull(graph.issues[path]) + (graph.validation[path] ?: emptyList())
             val swatchList = if (token.type == "color") {
                 ColorMath.swatch(resolvedVal).map { toJsonNumber(it) }
@@ -226,9 +225,7 @@ class KotlinEngineRuntime : EngineRuntime {
                     "input" to JsonPrimitive(input),
                     "resolvedInput" to JsonPrimitive(resolvedInput),
                     "displayValue" to JsonPrimitive(singleLineDisplay(input)),
-                    "displayResolved" to JsonPrimitive(
-                        if (showResolved) singleLineDisplay(resolvedInput) else "",
-                    ),
+                    "displayResolved" to JsonPrimitive(singleLineDisplay(resolvedInput)),
                     "description" to JsonPrimitive(str(token.node["\$description"]).orEmpty()),
                     "inherited" to JsonPrimitive(token.inheritedFrom != null),
                     "issue" to JsonPrimitive(issueParts.filter { it.isNotEmpty() }.joinToString("\n")),

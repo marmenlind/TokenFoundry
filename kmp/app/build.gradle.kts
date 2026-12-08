@@ -77,7 +77,10 @@ compose.desktop {
             providers.gradleProperty("foundry.packageOutput").orNull?.let { outputBaseDir.set(file(it)) }
             targetFormats(TargetFormat.Msi, TargetFormat.Dmg, TargetFormat.Deb)
             packageName = "TokenFoundry"
-            packageVersion = "0.1.0"
+            packageVersion = providers.gradleProperty("foundry.version").orElse("0.1.0").get()
+            description = "DTCG design token editor with Figma and GitHub sync"
+            vendor = "Lindstruct"
+            licenseFile.set(rootProject.file("../LICENSE"))
             modules(
                 "java.net.http",
                 "jdk.httpserver",
@@ -86,6 +89,21 @@ compose.desktop {
                 "jdk.unsupported",
                 "java.management",
             )
+            windows {
+                upgradeUuid = "9a3c7e41-6b2d-4f88-a1e5-7c4d2b9e3f10"
+                menuGroup = "TokenFoundry"
+                perUserInstall = true
+                shortcut = true
+                dirChooser = true
+                iconFile.set(project.file("src/desktopMain/resources/icons/icon.ico"))
+            }
+            macOS {
+                bundleID = "com.lindstruct.foundry"
+                iconFile.set(project.file("src/desktopMain/resources/icons/icon.icns"))
+            }
+            linux {
+                iconFile.set(project.file("src/desktopMain/resources/icons/icon.png"))
+            }
         }
     }
 }

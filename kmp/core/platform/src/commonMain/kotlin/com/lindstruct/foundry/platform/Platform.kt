@@ -38,6 +38,7 @@ data class ApiResponse(
 
 interface Platform {
     val online: Boolean get() = true
+    val isForeground: Boolean get() = true
     val isWeb: Boolean
     val monitorsFolders: Boolean get() = false
     val revealsFolders: Boolean get() = false
@@ -80,6 +81,9 @@ interface Platform {
     suspend fun loadSession(base: String): String? = null
     suspend fun saveSession(base: String, token: String?) {}
     suspend fun takeLaunchInput(): JsonObject = obj()
+    fun currentLocation(): String? = null
+    fun navigateLocation(path: String, replace: Boolean = false) {}
+    fun bindLocationChanges(handler: (String) -> Unit) {}
     fun bindKeyTips(handler: () -> Unit, key: (String, Boolean, Boolean) -> Boolean) {}
     fun bindListKeys(handler: (String, Boolean, Boolean, Boolean, Boolean) -> Boolean) {}
     fun bindPaste(handler: (String) -> Unit) {}

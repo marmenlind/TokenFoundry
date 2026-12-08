@@ -1,18 +1,20 @@
 import {
-  clear,
-  createButton,
-  createCard,
-  createDialog,
-  createIconButton,
-  createList,
-  createListItem,
-  el,
   iconArrowRightLeft,
   iconDesktopCloud,
   iconDownload,
   iconPencil,
   iconTrash2,
-} from './dom.ts';
+} from './icons.ts';
+import { createDialog } from './overlays.ts';
+import {
+  clear,
+  createButton,
+  createCard,
+  createIconButton,
+  createList,
+  createListItem,
+  el,
+} from './primitives.ts';
 
 export interface SourceSwitchViewProps {
   current: string;

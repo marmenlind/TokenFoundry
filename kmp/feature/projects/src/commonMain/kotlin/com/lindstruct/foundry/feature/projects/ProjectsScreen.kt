@@ -40,6 +40,7 @@ import com.lindstruct.foundry.designsystem.SectionCard
 import com.lindstruct.foundry.designsystem.StatusDot
 import com.lindstruct.foundry.designsystem.Symbol
 import com.lindstruct.foundry.engine.FoundrySession
+import com.lindstruct.foundry.model.DialogState
 import com.lindstruct.foundry.model.ProjectSession
 import com.lindstruct.foundry.model.RecentFolder
 
@@ -77,6 +78,20 @@ fun ProjectsScreen(session: FoundrySession, modifier: Modifier = Modifier) {
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Projects", Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge)
+                if (!session.platform.isWeb) {
+                    ActionIcon(
+                        name = "settings",
+                        label = "Settings",
+                        modifier = Modifier.testTag("home-settings"),
+                        action = {
+                            session.showDialog(
+                                DialogState.Settings,
+                                mapOf("apiBase" to session.repo.recovery.apiBase),
+                            )
+                        },
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
                 ActionButton(
                     label = "Open example",
                     icon = "token",

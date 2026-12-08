@@ -1,4 +1,5 @@
-import { append, clear, createButton, createDisclosure, createIconButton, el, iconArrowRight, type Child } from './dom.ts';
+import { iconArrowRight } from './icons.ts';
+import { append, clear, createButton, createDisclosure, createIconButton, el, type Child } from './primitives.ts';
 import { renderTokenValue } from './preview-value.ts';
 import { referenceConsumers, referenceProblems } from '../../lib/document.ts';
 import type { DocumentGraph } from '../../lib/document.ts';

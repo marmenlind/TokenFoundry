@@ -118,11 +118,12 @@ export async function workspaceBrowser(
   const session = typeof subjectOrSession === 'string' ? { subject: subjectOrSession, transport: 'cookie' as const } : subjectOrSession;
   const { subject, legacySubject, transport = 'cookie' } = session;
   const url = new URL(request.url);
+  const pairingSeed = url.pathname === '/git/workspaces/pairing-seed';
   const match = /^\/git\/workspaces(?:\/([a-f0-9]{64})(?:\/(name|documents|pair|invites|revoke|unlink|resolve|review|cancel-save))?)?$/u.exec(url.pathname);
-  if (!match) return undefined;
+  if (!match && !pairingSeed) return undefined;
   if (!config.WORKSPACES || !config.WORKSPACE_INDEX) fail(503, 'Shared workspaces are unavailable. Your local draft is retained.');
   if (!['GET', 'POST', 'PUT', 'DELETE'].includes(request.method)) return json({ message: 'Route not found.' }, 404);
-  if (request.method === 'DELETE' && (!match[1] || match[2])) return json({ message: 'Route not found.' }, 404);
+  if (request.method === 'DELETE' && (!match?.[1] || match[2])) return json({ message: 'Route not found.' }, 404);
   let body: unknown;
   if (request.method !== 'GET') {
     if (transport !== 'bearer' && request.headers.get('Origin') !== config.EDITOR_ORIGIN) fail(403, 'Use Foundry to update the workspace.');
@@ -138,6 +139,16 @@ export async function workspaceBrowser(
     'X-Foundry-Subject': subject,
     ...(legacySubject ? { 'X-Foundry-Legacy-Subject': legacySubject } : {}),
   };
+  if (pairingSeed) {
+    if (request.method !== 'POST') return json({ message: 'Route not found.' }, 404);
+    if (!isRecord(body) || !isIdentity(body['pair']) || !isIdentity(body['secret'])) return json({ message: 'The pairing request is invalid.' }, 400);
+    return config.WORKSPACE_INDEX.get(config.WORKSPACE_INDEX.idFromName('figma-pairings')).fetch(new Request('https://index/pairings/read-seed', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Foundry-Subject': subject },
+      body: JSON.stringify({ id: body['pair'], secret: body['secret'] }),
+    }));
+  }
+  if (!match) return undefined;
   if (!match[1] && request.method === 'GET') {
     const repository = url.searchParams.get('repository');
     if (!repository) {
