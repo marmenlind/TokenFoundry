@@ -38,6 +38,7 @@ import com.lindstruct.foundry.designsystem.Disclosure
 import com.lindstruct.foundry.designsystem.LocalCodeFont
 import com.lindstruct.foundry.designsystem.MaterialActionList
 import com.lindstruct.foundry.designsystem.Modal
+import com.lindstruct.foundry.designsystem.Symbol
 import com.lindstruct.foundry.engine.FoundrySession
 import com.lindstruct.foundry.engine.runtime.ColorMath
 import com.lindstruct.foundry.engine.runtime.formatCompactValue
@@ -104,12 +105,36 @@ fun ReviewDialog(session: FoundrySession, pending: PendingReview) {
             )
         }
         structure?.paths.orEmpty().forEach { pathChange ->
-            val target = pathChange.to?.takeIf { it.isNotBlank() }?.let { " → $it" }.orEmpty()
-            Text(
-                "${pathChange.from}$target",
-                fontFamily = LocalCodeFont.current,
-                style = MaterialTheme.typography.bodySmall,
-            )
+            val target = pathChange.to?.takeIf { it.isNotBlank() }
+            if (target != null) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        pathChange.from,
+                        fontFamily = LocalCodeFont.current,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Symbol(
+                        "arrow_forward",
+                        Modifier.size(14.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        target,
+                        fontFamily = LocalCodeFont.current,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            } else {
+                Text(
+                    pathChange.from,
+                    fontFamily = LocalCodeFont.current,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
         }
         if (records.isNotEmpty()) {
             ReviewValues(records)
@@ -299,9 +324,9 @@ private fun ReviewValues(records: List<ReviewImpactItem>) {
                             } else if (row.before !is JsonNull) {
                                 ReviewValueChip(row.before, removed = true, dark = dark)
                             }
-                            Text(
-                                "→",
-                                style = MaterialTheme.typography.bodySmall,
+                            Symbol(
+                                "arrow_forward",
+                                Modifier.size(14.dp),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             val afterProblem = row.afterProblem
@@ -337,9 +362,9 @@ private fun ReviewValues(records: List<ReviewImpactItem>) {
                                     ReviewValueChip(diff.before, removed = true, dark = dark)
                                 }
                                 if (diff.before !is JsonNull && diff.after !is JsonNull) {
-                                    Text(
-                                        "→",
-                                        style = MaterialTheme.typography.bodySmall,
+                                    Symbol(
+                                        "arrow_forward",
+                                        Modifier.size(14.dp),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
@@ -358,9 +383,9 @@ private fun ReviewValues(records: List<ReviewImpactItem>) {
                                 ReviewValueChip(row.before, removed = true, dark = dark)
                             }
                             if (row.before !is JsonNull && row.after !is JsonNull) {
-                                Text(
-                                    "→",
-                                    style = MaterialTheme.typography.bodySmall,
+                                Symbol(
+                                    "arrow_forward",
+                                    Modifier.size(14.dp),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }

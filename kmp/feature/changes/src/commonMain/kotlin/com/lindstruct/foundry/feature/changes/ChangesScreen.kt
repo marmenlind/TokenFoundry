@@ -51,6 +51,7 @@ import com.lindstruct.foundry.designsystem.MaterialListRowScope
 import com.lindstruct.foundry.designsystem.PortCommand
 import com.lindstruct.foundry.designsystem.ReferenceMenu
 import com.lindstruct.foundry.designsystem.SectionCard
+import com.lindstruct.foundry.designsystem.Symbol
 import com.lindstruct.foundry.engine.FoundrySession
 import com.lindstruct.foundry.model.DialogState
 import com.lindstruct.foundry.model.FileChange
@@ -458,6 +459,7 @@ private fun TokenChangeRow(
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 when (kind) {
                     "added" -> ChangeValueChip(
@@ -477,9 +479,9 @@ private fun TokenChangeRow(
                             swatch = token.beforeSwatch,
                             muted = true,
                         )
-                        Text(
-                            "→",
-                            style = MaterialTheme.typography.bodyMedium,
+                        Symbol(
+                            "arrow_forward",
+                            Modifier.size(16.dp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         ChangeValueChip(
