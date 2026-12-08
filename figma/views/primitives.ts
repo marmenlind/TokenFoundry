@@ -1,4 +1,5 @@
 import { iconChevronDown, svgEl } from './icons.ts';
+import type { DocumentLockState } from '../plugin-state.ts';
 
 let uniqueCounter = 0;
 
@@ -116,6 +117,39 @@ export interface ButtonOptions {
   onClick?: (event: MouseEvent) => void;
 }
 
+export function createSpinner(label = 'Working', size = 18): HTMLSpanElement {
+  return el(
+    'span',
+    {
+      class: 'plugin-spinner',
+      role: 'progressbar',
+      'aria-label': label,
+    },
+    svgEl(
+      'svg',
+      { viewBox: '0 0 24 24', width: size, height: size, 'aria-hidden': 'true' },
+      svgEl('circle', {
+        class: 'plugin-spinner-track',
+        cx: 12,
+        cy: 12,
+        r: 9,
+        fill: 'none',
+        'stroke-width': 2.5,
+      }),
+      svgEl('circle', {
+        class: 'plugin-spinner-arc',
+        cx: 12,
+        cy: 12,
+        r: 9,
+        fill: 'none',
+        'stroke-width': 2.5,
+        'stroke-linecap': 'round',
+        'stroke-dasharray': '36 56',
+      }),
+    ),
+  );
+}
+
 export function createButton(options: ButtonOptions): HTMLButtonElement {
   const variant = options.variant ?? 'filled';
   const button = el(
@@ -134,7 +168,7 @@ export function createButton(options: ButtonOptions): HTMLButtonElement {
       ...(options.ariaLabel ? { 'aria-label': options.ariaLabel } : {}),
       ...(options.ariaHasPopup ? { 'aria-haspopup': options.ariaHasPopup } : {}),
     },
-    options.loading ? createLoading(options.label ?? 'Working', 0.45) : options.icon,
+    options.loading ? createSpinner(options.label ?? 'Working', 16) : options.icon,
     options.label ? el('span', undefined, options.label) : undefined,
   );
   if (options.onClick) {
@@ -151,38 +185,58 @@ export interface LoadingButtonHandle {
 
 export function createLoadingButton(options: Omit<ButtonOptions, 'loading'> & { loading?: boolean }): LoadingButtonHandle {
   const variant = options.variant ?? 'filled';
+  const isInitialLoading = options.loading === true;
   const labelWrap = el(
     'span',
     { 'data-button-label': '' },
     options.icon,
     options.label ? el('span', undefined, options.label) : undefined,
   );
-  const disk = el(
+  const spinner = el(
     'span',
     {
-      class: 'md-loading md-button-loading-disk',
-      'data-variant': 'uncontained',
-      'data-control': options.loading ? 'indeterminate' : 'determinate',
+      class: 'plugin-button-spinner',
       'aria-hidden': 'true',
     },
     svgEl(
       'svg',
-      { width: 38, height: 38, viewBox: '0 0 1 1', 'aria-hidden': 'true' },
-      svgEl('g', { transform: 'rotate(90 .5 .5)' }, svgEl('path', { d: INITIAL_LOADING_PATH })),
+      { viewBox: '0 0 24 24', width: 18, height: 18, 'aria-hidden': 'true' },
+      svgEl('circle', {
+        class: 'plugin-spinner-track',
+        cx: 12,
+        cy: 12,
+        r: 9,
+        fill: 'none',
+        'stroke-width': 2.5,
+      }),
+      svgEl('circle', {
+        class: 'plugin-spinner-arc',
+        cx: 12,
+        cy: 12,
+        r: 9,
+        fill: 'none',
+        'stroke-width': 2.5,
+        'stroke-linecap': 'round',
+        'stroke-dasharray': '36 56',
+      }),
     ),
   );
   const button = el(
     'button',
     {
       type: options.type ?? 'button',
-      class: options.className
-        ? `md-button md-${variant}-button md-loading-button ${options.className}`
-        : `md-button md-${variant}-button md-loading-button`,
+      class: [
+        `md-button md-${variant}-button plugin-loading-button`,
+        isInitialLoading ? 'is-loading' : '',
+        options.className ?? '',
+      ]
+        .filter(Boolean)
+        .join(' '),
       'data-size': options.size ?? 'small',
       'data-shape': 'round',
       ...(options.color ? { 'data-color': options.color } : {}),
-      ...(options.disabled || options.loading ? { disabled: true } : {}),
-      ...(options.loading ? { 'aria-busy': 'true' } : {}),
+      ...(options.disabled || isInitialLoading ? { disabled: true } : {}),
+      ...(isInitialLoading ? { 'aria-busy': 'true' } : {}),
       ...(options.form ? { form: options.form } : {}),
       ...(options.pressed !== undefined ? { 'aria-pressed': String(options.pressed) } : {}),
       ...(options.title ? { title: options.title } : {}),
@@ -190,7 +244,7 @@ export function createLoadingButton(options: Omit<ButtonOptions, 'loading'> & { 
       ...(options.ariaHasPopup ? { 'aria-haspopup': options.ariaHasPopup } : {}),
     },
     labelWrap,
-    disk,
+    spinner,
   );
   if (options.onClick) {
     button.addEventListener('click', options.onClick);
@@ -200,6 +254,13 @@ export function createLoadingButton(options: Omit<ButtonOptions, 'loading'> & { 
     element: slot,
     button,
     setLoading(loading: boolean, disabled = false) {
+      if (loading && !button.classList.contains('is-loading')) {
+        const width = button.getBoundingClientRect().width;
+        if (width > 0) slot.style.minInlineSize = `${width}px`;
+      } else if (!loading) {
+        slot.style.minInlineSize = '';
+      }
+      button.classList.toggle('is-loading', loading);
       button.disabled = loading || disabled;
       if (loading) button.setAttribute('aria-busy', 'true');
       else button.removeAttribute('aria-busy');
@@ -246,7 +307,7 @@ export function createIconButton(options: IconButtonOptions): HTMLButtonElement 
       ...(options.ariaHasPopup ? { 'aria-haspopup': options.ariaHasPopup } : {}),
       ...(options.ariaDescription ? { 'aria-description': options.ariaDescription } : {}),
     },
-    options.loading ? createLoading(options.label, 0.45) : options.icon,
+    options.loading ? createSpinner(options.label, 16) : options.icon,
   );
   if (options.onClick) {
     button.addEventListener('click', options.onClick);
@@ -459,6 +520,108 @@ export function createSegmentedGroup(options: {
 
 export function createDivider(): HTMLHRElement {
   return el('hr', { class: 'md-divider', 'data-inset': 'full' });
+}
+
+export interface OperationBannerHandle {
+  element: HTMLElement;
+  update: (lock: DocumentLockState | undefined, onCancel?: () => void) => void;
+  setProgress: (phase: string, done?: number, total?: number) => void;
+}
+
+export function createOperationBanner(): OperationBannerHandle {
+  const titleEl = el('span', { class: 'copy-small copy-emphasis plugin-operation-title' });
+  const countEl = el('span', { class: 'copy-small tone-supporting code-text plugin-operation-count', hidden: true });
+  const cancelBtn = createButton({
+    variant: 'text',
+    size: 'xsmall',
+    label: 'Cancel',
+    className: 'plugin-operation-cancel',
+  });
+  cancelBtn.hidden = true;
+  let activeCancel: (() => void) | undefined;
+  cancelBtn.addEventListener('click', () => activeCancel?.());
+
+  const fillEl = el('span', { class: 'plugin-operation-bar-fill' });
+  const barEl = el(
+    'div',
+    {
+      class: 'plugin-operation-bar',
+      role: 'progressbar',
+      'aria-label': 'Operation progress',
+      'aria-valuemin': 0,
+      'aria-valuemax': 100,
+    },
+    fillEl,
+  );
+  const phaseEl = el('span', { class: 'plugin-operation-phase' });
+  const reasonEl = el('span', { class: 'plugin-operation-reason' });
+  const captionEl = el('p', { class: 'copy-small tone-supporting plugin-operation-caption' }, phaseEl, reasonEl);
+
+  const root = el(
+    'section',
+    {
+      class: 'plugin-operation-banner',
+      role: 'status',
+      'aria-live': 'polite',
+      hidden: true,
+    },
+    el(
+      'div',
+      { class: 'plugin-operation-header' },
+      titleEl,
+      el('span', { class: 'plugin-operation-meta' }, countEl, cancelBtn),
+    ),
+    barEl,
+    captionEl,
+  );
+
+  let currentReason = '';
+
+  function applyProgress(phase: string | undefined, done?: number, total?: number) {
+    const pct =
+      done !== undefined && total !== undefined && total > 0
+        ? Math.max(0, Math.min(100, Math.round((done / total) * 100)))
+        : undefined;
+    if (pct === undefined) {
+      barEl.setAttribute('data-indeterminate', 'true');
+      barEl.removeAttribute('aria-valuenow');
+      fillEl.style.transform = '';
+      countEl.hidden = true;
+      countEl.textContent = '';
+    } else {
+      barEl.removeAttribute('data-indeterminate');
+      barEl.setAttribute('aria-valuenow', String(pct));
+      fillEl.style.transform = `scaleX(${pct / 100})`;
+      countEl.textContent = total && done !== undefined ? `${done} / ${total}` : `${pct}%`;
+      countEl.hidden = false;
+    }
+    const cleanPhase = phase?.trim() ?? '';
+    phaseEl.textContent = cleanPhase && currentReason ? `${cleanPhase} · ` : cleanPhase;
+    reasonEl.textContent = currentReason;
+  }
+
+  return {
+    element: root,
+    update(lock: DocumentLockState | undefined, onCancel?: () => void) {
+      if (!lock) {
+        root.hidden = true;
+        activeCancel = undefined;
+        cancelBtn.hidden = true;
+        return;
+      }
+      root.hidden = false;
+      titleEl.textContent = lock.title;
+      barEl.setAttribute('aria-label', lock.title);
+      currentReason = lock.reason;
+      activeCancel = lock.cancellable ? onCancel : undefined;
+      cancelBtn.hidden = !(lock.cancellable && onCancel);
+      applyProgress(lock.phase, lock.done, lock.total);
+    },
+    setProgress(phase: string, done?: number, total?: number) {
+      if (root.hidden) return;
+      applyProgress(phase, done, total);
+    },
+  };
 }
 
 export function createProgressBar(value: number | undefined, label: string): HTMLDivElement {

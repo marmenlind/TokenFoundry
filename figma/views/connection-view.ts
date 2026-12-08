@@ -20,6 +20,7 @@ export interface ConnectionViewProps {
   foundryOrigin: string;
   onFoundryOriginChange: (origin: string) => void;
   busy: boolean;
+  locked?: boolean;
   activeAction?: string | undefined;
   nativeBusy: boolean;
   sourceConnectionPending?: boolean;
@@ -59,14 +60,14 @@ export function createConnectionView(initial: ConnectionViewProps): ConnectionVi
 
   const codeField = createTextField({
     label: 'Foundry connection code',
-    disabled: initial.nativeBusy,
+    disabled: initial.locked === true || initial.nativeBusy,
     value: initial.connectionText,
     supporting: 'Paste a code from Foundry → Figma.',
     onChange: value => latest.onConnectionCodeChange(value),
   });
   const originField = createTextField({
     label: 'Foundry URL',
-    disabled: initial.pairing || initial.nativeBusy,
+    disabled: initial.pairing || initial.locked === true || initial.nativeBusy,
     value: initial.foundryOrigin,
     onChange: value => latest.onFoundryOriginChange(value),
   });
@@ -119,8 +120,9 @@ export function createConnectionView(initial: ConnectionViewProps): ConnectionVi
 
   function update(props: ConnectionViewProps) {
     latest = props;
+    const isLocked = props.locked === true || props.busy;
     const canOpenSnapshot =
-      !props.busy &&
+      !isLocked &&
       !props.recovery &&
       !props.unitConflictCount &&
       !props.savedConcept &&
@@ -193,7 +195,7 @@ export function createConnectionView(initial: ConnectionViewProps): ConnectionVi
             })
           : createButton({
               label: props.savedConnection || props.workspace ? 'Reconnect' : 'Connect',
-              disabled: !props.fileContext.id || props.nativeBusy,
+              disabled: !props.fileContext.id || isLocked,
               onClick: () => latest.onStartPairing(),
             })
         : undefined,
@@ -209,7 +211,7 @@ export function createConnectionView(initial: ConnectionViewProps): ConnectionVi
             variant: 'text',
             color: 'error',
             label: 'Forget this device',
-            disabled: props.nativeBusy,
+            disabled: isLocked,
             onClick: () => latest.onForgetConnection(),
           })
         : undefined,
@@ -237,14 +239,14 @@ export function createConnectionView(initial: ConnectionViewProps): ConnectionVi
     if (codeField.input.value !== props.connectionText) {
       codeField.input.value = props.connectionText;
     }
-    codeField.input.disabled = props.nativeBusy;
-    if (props.nativeBusy) codeField.root.setAttribute('data-disabled', '');
+    codeField.input.disabled = isLocked;
+    if (isLocked) codeField.root.setAttribute('data-disabled', '');
     else codeField.root.removeAttribute('data-disabled');
 
     if (originField.input.value !== props.foundryOrigin) {
       originField.input.value = props.foundryOrigin;
     }
-    const originDisabled = props.pairing || props.nativeBusy;
+    const originDisabled = props.pairing || isLocked;
     originField.input.disabled = originDisabled;
     if (originDisabled) originField.root.setAttribute('data-disabled', '');
     else originField.root.removeAttribute('data-disabled');
@@ -253,9 +255,9 @@ export function createConnectionView(initial: ConnectionViewProps): ConnectionVi
     codeActions.appendChild(
       createButton({
         label: !props.connected && props.savedConnection ? 'Reconnect' : 'Connect',
-        loading: props.nativeBusy && props.activeAction === 'connect',
+        loading: isLocked && props.activeAction === 'connect',
         disabled:
-          props.nativeBusy ||
+          isLocked ||
           props.recovery ||
           Boolean(props.unitConflictCount) ||
           !props.connectionText,

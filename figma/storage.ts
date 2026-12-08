@@ -29,6 +29,43 @@ export function writeStored(storage: PluginStorage, key: string, value: unknown)
   storage.setPluginData(key, JSON.stringify({ bank, count, generation: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) }));
 }
 
+async function writeRangeAsync(start: number, end: number, write: (index: number) => void): Promise<void> {
+  const sliceStart = Date.now();
+  let index = start;
+  while (index < end) {
+    write(index);
+    index++;
+    if (index < end && Date.now() - sliceStart >= 8) break;
+  }
+  if (index < end) {
+    await new Promise<void>(resolve => { setTimeout(resolve, 0); });
+    return writeRangeAsync(index, end, write);
+  }
+}
+
+export async function writeStoredAsync(storage: PluginStorage, key: string, value: unknown): Promise<void> {
+  const head = readHead(storage.getPluginData(key));
+  const bank = head?.bank === 'a' ? 'b' : 'a';
+  const text = JSON.stringify(value);
+  const count = Math.ceil(text.length / chunkSize);
+  if (!count || count > maximumChunks) throw new Error('The plugin snapshot exceeds the storage limit.');
+  const prefix = key + '-' + bank + '-';
+  const oldCount = Number(storage.getPluginData(prefix + 'count'));
+  await writeRangeAsync(0, count, index => {
+    storage.setPluginData(prefix + index, text.slice(index * chunkSize, (index + 1) * chunkSize));
+  });
+  const clearEnd = Math.min(oldCount, maximumChunks);
+  if (count < clearEnd) {
+    await writeRangeAsync(count, clearEnd, index => {
+      storage.setPluginData(prefix + index, '');
+    });
+  }
+  storage.setPluginData(prefix + 'count', String(count));
+  // Distinguish consecutive commits even when two bank flips restore the same
+  // bank/count pair. Other open controllers can then notice the new generation.
+  storage.setPluginData(key, JSON.stringify({ bank, count, generation: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) }));
+}
+
 export function readStored<T>(storage: PluginStorage, key: string, valid: (value: unknown) => value is T): T | undefined {
   const head = readHead(storage.getPluginData(key));
   if (!head) return undefined;

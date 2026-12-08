@@ -407,7 +407,6 @@ export function createChangesView(initial: ChangesViewProps): ChangesViewHandle 
                   content: el('span', { class: 'code-text token-name' }, form.target.path || form.target.file),
                   leading: iconPencil(18),
                   supporting: form.target.file,
-                  disabled: props.busy,
                   onClick: () => latest.onOpenForm(form),
                   actions: createButton({
                     variant: 'text',
@@ -468,7 +467,6 @@ export function createChangesView(initial: ChangesViewProps): ChangesViewHandle 
                 const unit = unitByPath.get(change.path);
                 return createListItem({
                   content: el('span', { class: 'code-text token-name' }, change.path),
-                  disabled: props.busy,
                   supporting: el(
                     'span',
                     { class: 'token-change-summary' },

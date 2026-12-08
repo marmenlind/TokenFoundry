@@ -12,7 +12,7 @@ import { acknowledgedPull, changedValues, importedValue, isAcknowledgement, isLo
 import type { FigmaAcknowledgement, LocalValue, PullChoice } from '../integrations/figma/merge.ts';
 import { isRecord, isUnknownArray } from '../lib/json.ts';
 import { libraryAdapter } from './library-adapter.ts';
-import { readStored, writeStored } from './storage.ts';
+import { readStored, writeStoredAsync } from './storage.ts';
 import { nativeScale, nativeUnitConflict, resolveNativeUnit, sourceDuration, sourceNumeric, sourceNumber, writeNative } from './native-values.ts';
 import { forgetConnection, rememberConnection, restoreConnection } from './connection.ts';
 import { identifySubmission, isOlderReceipt } from '../integrations/figma/submission.ts';
@@ -44,6 +44,8 @@ function assertNativeRoundTrip(row: VariableRow, value: LocalValue, source: Figm
 }
 let queue = Promise.resolve();
 let currentRequest: { type: string; serial?: number; client?: string } | undefined;
+const deltaClients = new Set<string>();
+const lastSentState = new Map<string, { bundle?: FigmaBundle; sourceBase?: FigmaBundle }>();
 function post(message: unknown, options?: { origin: string }) {
   figma.ui.postMessage(isRecord(message) && currentRequest ? { ...message, request: currentRequest.type,
     ...(currentRequest.serial === undefined ? {} : { serial: currentRequest.serial }), ...(currentRequest.client ? { client: currentRequest.client } : {}) } : message, options);
@@ -87,8 +89,8 @@ function readBundle(): FigmaBundle | undefined {
   return value;
 }
 
-function saveBundle(next: FigmaBundle, receipt = lastReceipt, authoredBase?: FigmaBundle) {
-  writeStored(figma.root, 'foundry-snapshot-head', { bundle: next, ...(authoredBase ? { sourceBase: authoredBase } : {}), receipt, ...(workspaceId ? { workspace: workspaceId } : {}) });
+async function saveBundleAsync(next: FigmaBundle, receipt = lastReceipt, authoredBase?: FigmaBundle) {
+  await writeStoredAsync(figma.root, 'foundry-snapshot-head', { bundle: next, ...(authoredBase ? { sourceBase: authoredBase } : {}), receipt, ...(workspaceId ? { workspace: workspaceId } : {}) });
   snapshotHead = figma.root.getPluginData('foundry-snapshot-head');
   lastReceipt = receipt;
   snapshotWorkspace = workspaceId;
@@ -140,12 +142,13 @@ function nativeValue(variable: Variable, mode: string, paths: ReadonlyMap<string
   throw new Error('This variable value cannot be represented by the source.');
 }
 
-function localValues(rows: ReadonlyMap<string, Variable>, mode: string, motionSource?: FigmaBundle): Map<string, LocalValue> {
+function localValues(rows: ReadonlyMap<string, Variable>, mode: string, motionSource?: FigmaBundle, cellCache?: Map<string, Record<string, string> | undefined>): Map<string, LocalValue> {
+  const cache = cellCache ?? new Map<string, Record<string, string> | undefined>();
   const paths = new Map([...rows].map(([path, variable]) => [variable.id, path]));
   const mappedModeByPath = new Map<string, string | undefined>();
   const pathsByMode = new Map<string, Map<string, string>>();
   for (const [key, item] of rows) {
-    const mapped = mappedMode(item, key);
+    const mapped = mappedMode(item, key, cache);
     mappedModeByPath.set(key, mapped);
     if (mapped) {
       let modePaths = pathsByMode.get(mapped);
@@ -196,7 +199,7 @@ async function finishMapped(next: FigmaBundle, review: MappingReview, choices: M
   next = journal.next;
   activateWorkspace(workspace);
   if (receipt && !authoredBase && (sourceBase || await readSourceAcknowledgement(figma, workspaceId))) await saveSourceAcknowledgement(figma, { bundle: next, receipt: receipt.id, workspace: workspaceId });
-  saveBundle(next, receipt?.id, authoredBase); consumedHere = !!receipt;
+  await saveBundleAsync(next, receipt?.id, authoredBase); consumedHere = !!receipt;
   finishMapping(); pendingMapping = undefined; sourceEditing = false; libraryPull = false; conceptFile = false;
   figma.commitUndo(); await inspect();
   post({ type: journal.sourceEdit ? 'source-edited' : 'pulled', revision: next.revision, count: next.variables.length }, { origin: '*' });
@@ -206,7 +209,14 @@ async function pull(next: FigmaBundle, choices?: readonly PullChoice[], expected
   const pendingSourceBase = journal?.sourceBase ?? authoredBase;
   if (startupError) throw new Error(startupError);
   const existingVariables = await figma.variables.getLocalVariablesAsync();
-  if (next.variables.some(row => existingVariables.some(variable => variable.name === row.name && !variable.getPluginData(owner))) || switchingSource || hasMappedVariables() || next.nativeOptions && !sameSourceValue(next.nativeOptions, bundle?.nativeOptions) || next.variables.some(row => row.target) || next.variables.some(row => existingVariables.some(variable => variable.getPluginData(owner) === row.path && variable.resolvedType !== row.type))) {
+  const unownedNames = new Set<string>();
+  const ownedTypeByPath = new Map<string, VariableRow['type']>();
+  for (const variable of existingVariables) {
+    const ownedPath = variable.getPluginData(owner);
+    if (!ownedPath) unownedNames.add(variable.name);
+    else ownedTypeByPath.set(ownedPath, variable.resolvedType);
+  }
+  if (next.variables.some(row => unownedNames.has(row.name)) || switchingSource || hasMappedVariables() || next.nativeOptions && !sameSourceValue(next.nativeOptions, bundle?.nativeOptions) || next.variables.some(row => row.target) || next.variables.some(row => { const existingType = ownedTypeByPath.get(row.path); return existingType !== undefined && existingType !== row.type; })) {
     const review = await prepareMapping(next);
     const current = bundle ? await mappedRows(bundle) : undefined;
     const mappingMatches = current && bundle && await sameNativeConfiguration(bundle.nativeOptions, next.nativeOptions) &&
@@ -327,7 +337,7 @@ async function pull(next: FigmaBundle, choices?: readonly PullChoice[], expected
     const previous = rows.get(row.path);
     if (previous && previous.resolvedType !== row.type) throw new Error('Variable type changed: ' + row.path + '. Migrate this binding explicitly.');
   }
-  writeStored(figma.root, 'foundry-operation-head', { next, ...(pendingSourceBase ? { sourceBase: pendingSourceBase } : {}), beforeRevision: bundle?.revision ?? '', local: storedValues(local), desired: storedValues(desired), ...(receipt ? { receipt } : {}), ...(targetWorkspace ? { workspace: targetWorkspace } : {}) });
+  await writeStoredAsync(figma.root, 'foundry-operation-head', { next, ...(pendingSourceBase ? { sourceBase: pendingSourceBase } : {}), beforeRevision: bundle?.revision ?? '', local: storedValues(local), desired: storedValues(desired), ...(receipt ? { receipt } : {}), ...(targetWorkspace ? { workspace: targetWorkspace } : {}) });
   const collection = existing ?? figma.variables.createVariableCollection(next.name + ' · Tokens');
   collection.setPluginData(collectionOwner, '1');
   collection.name = next.name + ' · Tokens';
@@ -335,55 +345,72 @@ async function pull(next: FigmaBundle, choices?: readonly PullChoice[], expected
   if (!existing) collection.renameMode(mode, 'Source');
   const previous = new Map(bundle?.variables.map(row => [row.path, row]) ?? []);
   const totalSteps = next.variables.length * 2;
-  const createBatch = async (batch: VariableRow[], offset: number) => {
-  for (const row of batch) {
-    const previousVariable = rows.get(row.path);
-    const variable = previousVariable ?? figma.variables.createVariable(row.name, collection, row.type);
-    const expectedDescription = row.description + '\nSource: ' + row.file + ' · ' + row.path;
-    if (metadataCurrent && sameSourceValue(previous.get(row.path), row) && variable.name === row.name && variable.description === expectedDescription) continue;
-    variable.setPluginData(owner, row.path);
-    if (!previousVariable) {
-      const raw = variable.valuesByMode[mode];
-      const initial = typeof raw === 'object' && 'r' in raw ? { ...raw, a: 'a' in raw ? raw.a : 1 } : raw;
-      if (isFigmaValue(initial)) variable.setPluginData(initialOwner, JSON.stringify({ revision: next.revision, value: initial }));
+  const batchSize = 25;
+  let progressAt = Date.now();
+  const runInBatches = async (step: (batch: VariableRow[], done: number) => void, start = 0): Promise<void> => {
+    const sliceStart = Date.now();
+    let index = start;
+    while (index < next.variables.length) {
+      const batch = next.variables.slice(index, index + batchSize);
+      index = Math.min(index + batch.length, next.variables.length);
+      step(batch, index);
+      if (index < next.variables.length && Date.now() - sliceStart >= 8) break;
     }
-    variable.name = row.name;
-    variable.description = expectedDescription;
-    // Motion variables reject the scopes setter, including an empty array.
-    if (row.type !== 'TIMING' && row.type !== 'EASING') variable.scopes = scopes(row);
-    variable.hiddenFromPublishing = !isCuratedFigmaVariable(row.path);
-    rows.set(row.path, variable);
-  }
-  const prepared = Math.min(offset + batch.length, next.variables.length);
-  post({ type: 'progress', message: `Preparing variables: ${prepared} / ${next.variables.length}`, done: prepared, total: totalSteps }, { origin: '*' });
-  await new Promise<void>(resolve => { setTimeout(resolve, 0); });
+    if (index < next.variables.length) {
+      await new Promise<void>(resolve => { setTimeout(resolve, 0); });
+      return runInBatches(step, index);
+    }
   };
-  const batches = Array.from({ length: Math.ceil(next.variables.length / 25) }, (_, index) => ({ rows: next.variables.slice(index * 25, index * 25 + 25), offset: index * 25 }));
-  await batches.reduce(async (previousBatch, batch) => { await previousBatch; await createBatch(batch.rows, batch.offset); }, Promise.resolve());
+  await runInBatches((batch, prepared) => {
+    for (const row of batch) {
+      const previousVariable = rows.get(row.path);
+      const variable = previousVariable ?? figma.variables.createVariable(row.name, collection, row.type);
+      const expectedDescription = row.description + '\nSource: ' + row.file + ' · ' + row.path;
+      if (metadataCurrent && sameSourceValue(previous.get(row.path), row) && variable.name === row.name && variable.description === expectedDescription) continue;
+      variable.setPluginData(owner, row.path);
+      if (!previousVariable) {
+        const raw = variable.valuesByMode[mode];
+        const initial = typeof raw === 'object' && 'r' in raw ? { ...raw, a: 'a' in raw ? raw.a : 1 } : raw;
+        if (isFigmaValue(initial)) variable.setPluginData(initialOwner, JSON.stringify({ revision: next.revision, value: initial }));
+      }
+      variable.name = row.name;
+      variable.description = expectedDescription;
+      // Motion variables reject the scopes setter, including an empty array.
+      if (row.type !== 'TIMING' && row.type !== 'EASING') variable.scopes = scopes(row);
+      variable.hiddenFromPublishing = !isCuratedFigmaVariable(row.path);
+      rows.set(row.path, variable);
+    }
+    const now = Date.now();
+    if (prepared === next.variables.length || now - progressAt >= 80) {
+      post({ type: 'progress', message: `Preparing variables: ${prepared} / ${next.variables.length}`, done: prepared, total: totalSteps }, { origin: '*' });
+      progressAt = now;
+    }
+  });
   const current = localValues(rows, mode, journal ? next : undefined);
   if ([...local].some(([path, value]) => !sameLocalValue(current.get(path), value))) throw new Error('Figma values changed during the pull. Pull again to review the current values.');
-  const applyBatch = async (batch: VariableRow[], offset: number) => {
-  for (const row of batch) {
-    const variable = rows.get(row.path);
-    if (!variable) throw new Error('Variable missing: ' + row.path);
-    const value = desired.get(row.path);
-    if (value === undefined) throw new Error('The pull value is missing: ' + row.path);
-    if (!sameLocalValue(current.get(row.path), value) || nativeScale(variable, mode) !== numberScale(row.path, next) || variable.getPluginData('foundry-value-scale-pending')) {
-      const alias = typeof value === 'object' && 'alias' in value ? value.alias : undefined;
-      const target = alias ? rows.get(alias) : undefined;
-      if (alias && !target) throw new Error('Alias target missing: ' + alias);
-      if (target) writeNative(variable, mode, figma.variables.createVariableAlias(target), numberScale(row.path, next));
-      else if (isFigmaValue(value)) writeNative(variable, mode, value, numberScale(row.path, next));
-      else throw new Error('The pull alias is missing: ' + row.path);
+  await runInBatches((batch, applied) => {
+    for (const row of batch) {
+      const variable = rows.get(row.path);
+      if (!variable) throw new Error('Variable missing: ' + row.path);
+      const value = desired.get(row.path);
+      if (value === undefined) throw new Error('The pull value is missing: ' + row.path);
+      if (!sameLocalValue(current.get(row.path), value) || nativeScale(variable, mode) !== numberScale(row.path, next) || variable.getPluginData('foundry-value-scale-pending')) {
+        const alias = typeof value === 'object' && 'alias' in value ? value.alias : undefined;
+        const target = alias ? rows.get(alias) : undefined;
+        if (alias && !target) throw new Error('Alias target missing: ' + alias);
+        if (target) writeNative(variable, mode, figma.variables.createVariableAlias(target), numberScale(row.path, next));
+        else if (isFigmaValue(value)) writeNative(variable, mode, value, numberScale(row.path, next));
+        else throw new Error('The pull alias is missing: ' + row.path);
+      }
+      variable.hiddenFromPublishing = !isCuratedFigmaVariable(row.path);
+      if (variable.getPluginData(initialOwner)) variable.setPluginData(initialOwner, '');
     }
-    variable.hiddenFromPublishing = !isCuratedFigmaVariable(row.path);
-    if (variable.getPluginData(initialOwner)) variable.setPluginData(initialOwner, '');
-  }
-  const applied = Math.min(offset + batch.length, next.variables.length);
-  post({ type: 'progress', message: `Applying values: ${applied} / ${next.variables.length}`, done: next.variables.length + applied, total: totalSteps }, { origin: '*' });
-  await new Promise<void>(resolve => { setTimeout(resolve, 0); });
-  };
-  await batches.reduce(async (previousBatch, batch) => { await previousBatch; await applyBatch(batch.rows, batch.offset); }, Promise.resolve());
+    const now = Date.now();
+    if (applied === next.variables.length || now - progressAt >= 80) {
+      post({ type: 'progress', message: `Applying values: ${applied} / ${next.variables.length}`, done: next.variables.length + applied, total: totalSteps }, { origin: '*' });
+      progressAt = now;
+    }
+  });
   for (const [path, variable] of rows) {
     if (incoming.has(path)) continue;
     variable.description = 'Removed from source. Kept to preserve existing component bindings.\n' + variable.description;
@@ -392,7 +419,7 @@ async function pull(next: FigmaBundle, choices?: readonly PullChoice[], expected
   collection.setPluginData('foundry-mapping-version', mappingVersion);
   if (targetWorkspace !== undefined) activateWorkspace(targetWorkspace);
   if (receipt && !pendingSourceBase && (sourceBase || await readSourceAcknowledgement(figma, workspaceId))) await saveSourceAcknowledgement(figma, { bundle: next, receipt: receipt.id, workspace: workspaceId });
-  saveBundle(next, receipt?.id, pendingSourceBase);
+  await saveBundleAsync(next, receipt?.id, pendingSourceBase);
   conceptFile = false; libraryPull = false;
   pullWorkspace = undefined;
   consumedHere = !!receipt;
@@ -430,12 +457,13 @@ async function inspect() {
   }
   await inspectSelection();
   const management = await managed(), { collection, rows } = management;
+  const cellCache = new Map<string, Record<string, string> | undefined>();
   const sourceRows = new Map(bundle?.variables.map(row => [row.path, row]) ?? []);
   const unitConflicts = collection ? [...rows].flatMap(([path, variable]) => {
-    const conflict = nativeUnitConflict(variable, mappedMode(variable, path) ?? collection.defaultModeId, sourceRows.get(path));
+    const conflict = nativeUnitConflict(variable, mappedMode(variable, path, cellCache) ?? collection.defaultModeId, sourceRows.get(path));
     return conflict ? [{ path, ...conflict }] : [];
   }) : [];
-  const local = collection && !unitConflicts.length ? localValues(rows, collection.defaultModeId) : new Map<string, LocalValue>();
+  const local = collection && !unitConflicts.length ? localValues(rows, collection.defaultModeId, undefined, cellCache) : new Map<string, LocalValue>();
   let changed = 0;
   let issue = startupError || ('mappingIssue' in management ? management.mappingIssue : '') || (collection && collection.modes.length !== 1 && !hasMappedVariables() ? 'Additional Figma modes require an explicit source mapping. Changes cannot be sent until those modes are mapped.' : '');
   try { changed = bundle ? changedValues(bundle, local).changes.length : 0;
@@ -450,9 +478,20 @@ if (sourceBase && bundle) changed += sourceBase.files.filter(file => bundle?.fil
     } catch (error) { issue = error instanceof Error ? error.message : 'Native submission recovery could not be saved on this device.'; }
   }
   if (unitConflicts.length) issue = 'A value changed during native unit conversion. Choose its units before resuming the pull.';
-  post({ type: 'state', bundle, ...(sourceBase ? { sourceBase } : {}), changed, acknowledgedReceipt: lastReceipt, intentId, intentSequence,
+  const clientId = currentRequest?.client;
+  const useDelta = !!clientId && deltaClients.has(clientId);
+  const prevState = useDelta ? lastSentState.get(clientId) : undefined;
+  const bundleUnchanged = useDelta && !!bundle && prevState?.bundle === bundle;
+  const sourceBaseUnchanged = useDelta && !!sourceBase && prevState?.sourceBase === sourceBase;
+  if (useDelta) {
+    lastSentState.set(clientId, {
+      ...(bundle ? { bundle } : {}),
+      ...(sourceBase ? { sourceBase } : {}),
+    });
+  }
+  post({ type: 'state', ...(bundleUnchanged ? { bundleUnchanged: true } : { bundle }), ...(sourceBase ? (sourceBaseUnchanged ? { sourceBaseUnchanged: true } : { sourceBase }) : {}), changed, acknowledgedReceipt: lastReceipt, intentId, intentSequence,
     local: [...local].map(([path, value]) => ({ path, value })), collectionId: collection?.id,
-    unmappedModes: await unmappedModes(rows), recovery: !!mappingJournal() || !!readJournal() || figma.root.getPluginData('foundry-operation') !== '', unitConflicts, ...(issue ? { issue } : {}) }, { origin: '*' });
+    unmappedModes: await unmappedModes(rows, cellCache), recovery: !!mappingJournal() || !!readJournal() || figma.root.getPluginData('foundry-operation') !== '', unitConflicts, ...(issue ? { issue } : {}) }, { origin: '*' });
   post({ type: 'native-collections', collections: (await figma.variables.getLocalVariableCollectionsAsync()).map(item => ({ id: item.id, name: item.name, modes: item.modes, variableCount: management.all.filter(variable => !variable.remote && variable.variableCollectionId === item.id).length })) }, { origin: '*' });
   const sourcePaths = new Set(bundle?.variables.map(row => row.path));
   post({ type: 'library-available', name: libraryAdapter?.name ?? '', compatible: !!bundle && !!libraryAdapter && (libraryAdapter.required ?? []).every(path => sourcePaths.has(path)) }, { origin: '*' });
@@ -549,7 +588,7 @@ async function handle(message: { type?: string; bundle?: FigmaBundle; path?: str
     // Authored work is saved even when a native type needs separate migration.
     if (('mappingIssue' in management || collection && collection.modes.length !== 1 && !hasMappedVariables()) && !message.bundle.variables.some(row => row.target)) {
       figma.commitUndo();
-      saveBundle({ ...message.bundle, variables: bundle.variables }, lastReceipt, before);
+      await saveBundleAsync({ ...message.bundle, variables: bundle.variables }, lastReceipt, before);
       await inspect();
       post({ type: 'source-edited' }, { origin: '*' });
       return;
@@ -684,8 +723,10 @@ const receive: MessageEventHandler = (message: unknown) => {
     ...(typeof message['revision'] === 'string' ? { revision: message['revision'] } : {}),
     ...(typeof message['primaryCollectionId'] === 'string' ? { primaryCollectionId: message['primaryCollectionId'] } : {}),
     ...(isRecord(message['variableByGroup']) && Object.values(message['variableByGroup']).every(value => typeof value === 'string') ? { variableByGroup: Object.fromEntries(Object.entries(message['variableByGroup']).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) } : {}),
+    ...(message['acceptDelta'] === true ? { acceptDelta: true } : {}),
     ...(typeof message['expectedNative'] === 'number' && Number.isFinite(message['expectedNative']) ? { expectedNative: message['expectedNative'] } : {}) };
   queue = queue.then(async () => {
+    if (input.acceptDelta && input.client) deltaClients.add(input.client);
     currentRequest = input;
     try { await handle(input); return undefined; }
     catch (error) {

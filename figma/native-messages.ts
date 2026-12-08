@@ -23,6 +23,7 @@ export interface MessageHandlerDeps {
   bridge: NativeBridge;
   remote: RemoteSession;
   render: () => void;
+  onProgress?: () => void;
   closeSourceReview: () => void;
   clearSourceViewReview: () => void;
   onNativeVariablesSnapshot: (data: Record<string, unknown>) => void;
@@ -47,6 +48,7 @@ export function createMessageHandler({
   bridge,
   remote,
   render,
+  onProgress,
   closeSourceReview,
   clearSourceViewReview,
   onNativeVariablesSnapshot,
@@ -179,10 +181,22 @@ export function createMessageHandler({
             : [],
         );
     }
+    const nextBundle: FigmaBundle | undefined =
+      data['bundleUnchanged'] === true
+        ? state.bundle
+        : isBundle(data['bundle'])
+          ? data['bundle']
+          : undefined;
+    const nextSourceBase: FigmaBundle | undefined =
+      data['sourceBaseUnchanged'] === true
+        ? state.sourceBase
+        : isBundle(data['sourceBase'])
+          ? data['sourceBase']
+          : undefined;
     const previousNative = state.nativeSnapshot;
     state.nativeSnapshot = {
-      ...(isBundle(data['bundle']) ? { bundle: data['bundle'] } : {}),
-      ...(isBundle(data['sourceBase']) ? { sourceBase: data['sourceBase'] } : {}),
+      ...(nextBundle ? { bundle: nextBundle } : {}),
+      ...(nextSourceBase ? { sourceBase: nextSourceBase } : {}),
       changed: Number(data['changed']),
       recovery: data['recovery'] === true,
       ...(typeof data['intentId'] === 'string' ? { intentId: data['intentId'] } : {}),
@@ -200,19 +214,18 @@ export function createMessageHandler({
     };
     state.nativeIssue = typeof data['issue'] === 'string' ? data['issue'] : '';
     if (state.workspace?.role === 'concept') {
-      if (!state.syncing && !state.nativeOperation) bridge.setBusy(false);
+      if (!state.syncing && !state.nativeOperation && !state.localAction && !state.documentLock) bridge.setBusy(false);
       render();
       return true;
     }
-    const nextBundle: FigmaBundle | undefined = isBundle(data['bundle']) ? data['bundle'] : undefined;
-    const nextSourceBase: FigmaBundle | undefined = isBundle(data['sourceBase']) ? data['sourceBase'] : undefined;
     if (
       !(
         state.bundle &&
         nextBundle &&
-        state.bundle.revision === nextBundle.revision &&
-        sameSourceValue(state.bundle.nativeOptions, nextBundle.nativeOptions) &&
-        sameSourceValue(state.bundle.files, nextBundle.files)
+        (nextBundle === state.bundle ||
+          (state.bundle.revision === nextBundle.revision &&
+            sameSourceValue(state.bundle.nativeOptions, nextBundle.nativeOptions) &&
+            sameSourceValue(state.bundle.files, nextBundle.files)))
       )
     ) {
       state.bundle = nextBundle;
@@ -221,8 +234,9 @@ export function createMessageHandler({
       !(
         state.sourceBase &&
         nextSourceBase &&
-        state.sourceBase.revision === nextSourceBase.revision &&
-        sameSourceValue(state.sourceBase.files, nextSourceBase.files)
+        (nextSourceBase === state.sourceBase ||
+          (state.sourceBase.revision === nextSourceBase.revision &&
+            sameSourceValue(state.sourceBase.files, nextSourceBase.files)))
       )
     ) {
       state.sourceBase = nextSourceBase;
@@ -259,7 +273,9 @@ export function createMessageHandler({
         state.local = nextLocal;
       }
     }
-    if (!state.nativeOperation && !state.proposalIntent && state.activeAction !== 'apply-source') bridge.setBusy(false);
+    if (!state.nativeOperation && !state.proposalIntent && !state.localAction && !state.documentLock) {
+      bridge.setBusy(false);
+    }
     if (
       state.connection &&
       state.workspace?.role === 'library' &&
@@ -297,7 +313,7 @@ export function createMessageHandler({
     state.mappingReview = undefined;
     state.syncing = false;
     state.message = 'Source edits saved in this Figma file.';
-    remote.maybeAutoSync(state.connection, state.workspace, { switched: hadSwitch });
+    remote.scheduleAutoSync(state.connection, state.workspace, { switched: hadSwitch });
     return false;
   }
 
@@ -319,7 +335,7 @@ export function createMessageHandler({
     state.syncing = false;
     state.sourceReviewNeeded = false;
     if (state.nativeSnapshot.sourceBase) {
-      remote.maybeAutoSync(activeConnection, activeWorkspace, { switched: hadSwitch });
+      remote.scheduleAutoSync(activeConnection, activeWorkspace, { switched: hadSwitch });
       render();
       return true;
     }
@@ -335,8 +351,7 @@ export function createMessageHandler({
             await remote.pullRemote(`${target.url}#${target.secret}`, state.resumeRequired, true);
           } else {
             state.syncing = false;
-            if (!state.nativeOperation && state.activeAction !== 'apply-source') bridge.setBusy(false);
-            bridge.send({ type: 'inspect' });
+            if (!state.nativeOperation && !state.localAction && !state.documentLock) bridge.setBusy(false);
             render();
           }
           return undefined;
@@ -345,7 +360,7 @@ export function createMessageHandler({
           if (!state.syncOrder.active(generation) || error instanceof ObsoleteSync) return;
           remote.connectionFailure(error);
           state.syncing = false;
-          if (!state.nativeOperation && state.activeAction !== 'apply-source') bridge.setBusy(false);
+          if (!state.nativeOperation && !state.localAction && !state.documentLock) bridge.setBusy(false);
           render();
         });
     }
@@ -524,18 +539,12 @@ export function createMessageHandler({
       state.syncing = false;
     } else if (data['type'] === 'progress' && typeof data['message'] === 'string') {
       if (data['serial'] === undefined || data['serial'] === state.nativeOperation?.serial) {
-        state.message = data['message'];
         const done = typeof data['done'] === 'number' ? data['done'] : undefined;
         const total = typeof data['total'] === 'number' ? data['total'] : undefined;
-        const progressValue =
-          done !== undefined && total && total > 0
-            ? Math.max(0, Math.min(100, Math.round((done / total) * 100)))
-            : undefined;
-        state.progressDetail = {
-          message: data['message'],
-          ...(progressValue !== undefined ? { value: progressValue } : {}),
-        };
+        bridge.updateProgress(data['message'], done, total);
+        onProgress?.();
       }
+      return;
     } else if (data['type'] === 'library-available' && typeof data['name'] === 'string') {
       state.library = data['name'];
       state.libraryCompatible = data['compatible'] === true;

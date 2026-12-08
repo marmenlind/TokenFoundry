@@ -6,10 +6,11 @@ import type { ConflictDraft } from '../integrations/figma/recovery.ts';
 import { sourceChanges } from '../integrations/figma/source-changes.ts';
 import type { parseConnection } from '../integrations/figma/transport.ts';
 import type { RepositoryConflict } from '../lib/repository-conflict.ts';
-import { openWorkspace, type Workspace } from '../lib/workspace.ts';
+import { openWorkspace, type FileChange, type Workspace } from '../lib/workspace.ts';
 import type { NativeUnitConflict } from './native-values.ts';
-import { sourceWorkspace } from './source-editing.ts';
+import { sourceTokens, sourceWorkspace, type SourceToken } from './source-editing.ts';
 import type { SourceForm } from './source-forms.ts';
+import { authoredChanges, type SourceChange } from './source-review.ts';
 import { SyncOrder } from './sync-order.ts';
 import {
   DEFAULT_FOUNDRY_ORIGIN,
@@ -23,6 +24,37 @@ import {
 } from './ui-types.ts';
 
 export type ParsedConnection = ReturnType<typeof parseConnection>;
+
+export interface LocalActionState {
+  id: string;
+  label: string;
+  phase?: string | undefined;
+  done?: number | undefined;
+  total?: number | undefined;
+}
+
+export interface DocumentLockState {
+  action: string;
+  title: string;
+  reason: string;
+  phase?: string | undefined;
+  done?: number | undefined;
+  total?: number | undefined;
+  cancellable?: boolean | undefined;
+}
+
+export interface AuthoredState {
+  work?: Workspace;
+  issue?: string;
+  values?: ReadonlyMap<string, LocalValue>;
+}
+
+export interface SourceChangesSummary {
+  tokens: SourceChange[];
+  files: FileChange[];
+}
+
+export const EMPTY_LOCAL_VALUES: ReadonlyMap<string, LocalValue> = new Map<string, LocalValue>();
 
 export interface PluginState {
   syncOrder: SyncOrder;
@@ -54,6 +86,7 @@ export interface PluginState {
   pairing: { id: string; secret: string; started: number } | undefined;
   serverReview: ServerConflictReview | undefined;
   reviewWrites: Promise<void>;
+  polling: boolean;
   syncing: boolean;
   resumeRequired: boolean;
   retry: { failures: number; after: number };
@@ -73,8 +106,15 @@ export interface PluginState {
   busy: boolean;
   nativeBusy: boolean;
   refreshing: boolean;
+  localAction: LocalActionState | undefined;
+  documentLock: DocumentLockState | undefined;
   activeAction: string | undefined;
   progressDetail: { message: string; value?: number } | undefined;
+  derivedCache: {
+    authored?: { bundle: FigmaBundle; local: Map<string, unknown>; result: AuthoredState };
+    sourceTokens?: { work: Workspace; tokens: SourceToken[] };
+    sourceChanges?: { baseline: Pick<FigmaBundle, 'files' | 'name'>; work: Workspace; result: SourceChangesSummary };
+  };
   recovery: boolean;
   unitConflicts: NativeUnitConflict[];
   connectionText: string;
@@ -134,6 +174,7 @@ export function createPluginState(): PluginState {
     pairing: undefined,
     serverReview: undefined,
     reviewWrites: Promise.resolve(),
+    polling: false,
     syncing: false,
     resumeRequired: false,
     retry: { failures: 0, after: 0 },
@@ -159,8 +200,11 @@ export function createPluginState(): PluginState {
     busy: false,
     nativeBusy: false,
     refreshing: false,
+    localAction: undefined,
+    documentLock: undefined,
     activeAction: undefined,
     progressDetail: undefined,
+    derivedCache: {},
     recovery: false,
     unitConflicts: [],
     connectionText: '',
@@ -189,6 +233,19 @@ export const nextFrame = () =>
     requestAnimationFrame(() => resolve());
   });
 
+/** Wait for one visual paint + macrotask so loading buttons morph before heavy work begins. */
+export const paintFrame = () =>
+  new Promise<void>(resolve => {
+    requestAnimationFrame(() => {
+      setTimeout(resolve, 0);
+    });
+  });
+
+export const yieldUiSlice = () =>
+  new Promise<void>(resolve => {
+    setTimeout(resolve, 0);
+  });
+
 export const cleanFoundryOrigin = (state: PluginState): string =>
   (state.foundryOrigin.trim() || DEFAULT_FOUNDRY_ORIGIN).replace(/\/+$/u, '');
 
@@ -202,18 +259,47 @@ export function pendingProposal(native: NativeSnapshot) {
     : changedValues(native.bundle, values);
 }
 
-export function getAuthored(state: PluginState): { work?: Workspace; issue?: string; values?: Map<string, LocalValue> } {
+export function getAuthored(state: PluginState): AuthoredState {
   if (!state.bundle) return {};
-  const values = new Map<string, LocalValue>(
+  const cached = state.derivedCache.authored;
+  if (cached && cached.bundle === state.bundle && cached.local === state.local) {
+    return cached.result;
+  }
+  const values: ReadonlyMap<string, LocalValue> = new Map<string, LocalValue>(
     [...state.local].flatMap(([path, val]) => (isLocalValue(val) ? [[path, val] as const] : [])),
   );
+  let result: AuthoredState;
   try {
-    return { work: sourceWorkspace(state.bundle, values), values };
+    result = { work: sourceWorkspace(state.bundle, values), values };
   } catch (error) {
-    return {
+    result = {
       work: openWorkspace(state.bundle.name, state.bundle.files),
       issue: error instanceof Error ? error.message : String(error),
       values,
     };
   }
+  state.derivedCache.authored = { bundle: state.bundle, local: state.local, result };
+  return result;
+}
+
+export function getSourceTokens(state: PluginState, work: Workspace | undefined): SourceToken[] {
+  if (!work) return [];
+  const cached = state.derivedCache.sourceTokens;
+  if (cached && cached.work === work) return cached.tokens;
+  const tokens = sourceTokens(work);
+  state.derivedCache.sourceTokens = { work, tokens };
+  return tokens;
+}
+
+export function getSourceChanges(
+  state: PluginState,
+  baseline: Pick<FigmaBundle, 'files' | 'name'> | undefined,
+  work: Workspace | undefined,
+): SourceChangesSummary | undefined {
+  if (!baseline || !work) return undefined;
+  const cached = state.derivedCache.sourceChanges;
+  if (cached && cached.baseline === baseline && cached.work === work) return cached.result;
+  const result = authoredChanges(baseline, work);
+  state.derivedCache.sourceChanges = { baseline, work, result };
+  return result;
 }

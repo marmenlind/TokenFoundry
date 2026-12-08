@@ -337,8 +337,157 @@
 .plugin-sync-status[data-status="good"] .plugin-status-light { background: light-dark(#2e7d32, #81c784); }
 .plugin-sync-status[data-status="pending"] .plugin-status-light { background: light-dark(#806000, #f9cf58); }
 
-.plugin-progress-slot {
-  min-block-size: 4px;
+.plugin-progress-slot:empty {
+  display: none;
+}
+
+.plugin-operation-banner {
+  display: grid;
+  gap: var(--md-sys-measurement-space75);
+  padding: var(--md-sys-measurement-space100) var(--md-sys-measurement-space200);
+  background: var(--md-sys-color-surface-container-low);
+  border-block-end: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.plugin-operation-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--md-sys-measurement-space100);
+  min-inline-size: 0;
+}
+
+.plugin-operation-title {
+  color: var(--md-sys-color-on-surface);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plugin-operation-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--md-sys-measurement-space75);
+  flex: none;
+}
+
+.plugin-operation-bar {
+  position: relative;
+  inline-size: 100%;
+  block-size: 4px;
+  border-radius: var(--md-sys-shape-corner-full);
+  background: var(--md-sys-color-secondary-container);
+  overflow: hidden;
+}
+
+.plugin-operation-bar-fill {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--md-sys-color-primary);
+  transform-origin: left center;
+  transform: scaleX(0);
+  transition: transform 100ms linear;
+}
+
+.plugin-operation-bar[data-indeterminate="true"] > .plugin-operation-bar-fill {
+  inline-size: 42%;
+  transition: none;
+  animation: plugin-bar-indeterminate 1.25s ease-in-out infinite;
+}
+
+.plugin-operation-caption {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.plugin-loading-button {
+  position: relative;
+  min-inline-size: 0;
+}
+
+.plugin-loading-button > [data-button-label] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: inherit;
+  white-space: nowrap;
+  transition: opacity 90ms ease;
+}
+
+.plugin-button-spinner {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  display: grid;
+  place-items: center;
+  inline-size: 18px;
+  block-size: 18px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 90ms ease;
+}
+
+.plugin-button-spinner > svg {
+  display: block;
+}
+
+.plugin-spinner-track {
+  stroke: currentColor;
+  opacity: 0.25;
+}
+
+.plugin-spinner-arc {
+  stroke: currentColor;
+}
+
+.plugin-loading-button.is-loading > [data-button-label] {
+  opacity: 0;
+}
+
+.plugin-loading-button.is-loading > .plugin-button-spinner {
+  opacity: 1;
+}
+
+.plugin-spinner {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
+
+.plugin-spinner > svg {
+  display: block;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .plugin-spinner > svg,
+  .plugin-loading-button.is-loading > .plugin-button-spinner > svg {
+    animation: plugin-spin 0.75s linear infinite;
+  }
+}
+
+@keyframes plugin-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes plugin-bar-indeterminate {
+  0% {
+    transform: translateX(-105%);
+  }
+  100% {
+    transform: translateX(250%);
+  }
+}
+
+.plugin-review-dialog-progress {
+  display: flex;
+  align-items: center;
+  gap: var(--md-sys-measurement-space100);
+  margin-inline-end: auto;
+  min-inline-size: 0;
+  color: var(--md-sys-color-on-surface-variant);
 }
 
 .plugin-progress {

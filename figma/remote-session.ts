@@ -7,7 +7,13 @@ import { parseConnection, parseInviteCode } from '../integrations/figma/transpor
 import { isRecord, isUnknownArray } from '../lib/json.ts';
 import { openWorkspace } from '../lib/workspace.ts';
 import type { NativeBridge } from './native-bridge.ts';
-import { cleanFoundryOrigin, pendingProposal, type ParsedConnection, type PluginState } from './plugin-state.ts';
+import {
+  cleanFoundryOrigin,
+  pendingProposal,
+  yieldUiSlice,
+  type ParsedConnection,
+  type PluginState,
+} from './plugin-state.ts';
 import { sourceTokens } from './source-editing.ts';
 import { ObsoleteSync, StaleWorkspace } from './sync-order.ts';
 import {
@@ -25,11 +31,17 @@ export interface RemoteSessionDeps {
   state: PluginState;
   bridge: NativeBridge;
   render: () => void;
+  flushRender?: () => void;
 }
 
 export interface RemoteSession {
   request: (target: ParsedConnection, method: string, body: unknown, generation: number) => Promise<unknown>;
   maybeAutoSync: (
+    activeConnection: ParsedConnection | undefined,
+    activeWorkspace: PluginWorkspace | undefined,
+    options?: { switched?: boolean },
+  ) => void;
+  scheduleAutoSync: (
     activeConnection: ParsedConnection | undefined,
     activeWorkspace: PluginWorkspace | undefined,
     options?: { switched?: boolean },
@@ -57,7 +69,16 @@ export interface RemoteSession {
   applyServerChoices: (choices: PullChoice[]) => void;
 }
 
-export function createRemoteSession({ state, bridge, render }: RemoteSessionDeps): RemoteSession {
+export function createRemoteSession({ state, bridge, render, flushRender }: RemoteSessionDeps): RemoteSession {
+  let autoSyncTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function clearAutoSyncTimer() {
+    if (autoSyncTimer !== undefined) {
+      clearTimeout(autoSyncTimer);
+      autoSyncTimer = undefined;
+    }
+  }
+
   async function request(target: ParsedConnection, method: string, body: unknown, generation: number) {
     state.syncOrder.assert(generation);
     let result: unknown;
@@ -123,12 +144,28 @@ export function createRemoteSession({ state, bridge, render }: RemoteSessionDeps
       !state.serverReview &&
       !state.pullReview &&
       !state.mappingReview &&
+      !state.localAction &&
+      !state.documentLock &&
       (options?.switched || !state.sourceConnection) &&
       !state.sourceReviewNeeded
     ) {
       state.syncing = true;
       requestProposal('send');
     }
+  }
+
+  function scheduleAutoSync(
+    activeConnection: ParsedConnection | undefined,
+    activeWorkspace: PluginWorkspace | undefined,
+    options?: { switched?: boolean },
+  ) {
+    clearAutoSyncTimer();
+    const generation = state.syncOrder.current();
+    autoSyncTimer = setTimeout(() => {
+      autoSyncTimer = undefined;
+      if (!state.syncOrder.active(generation)) return;
+      maybeAutoSync(activeConnection, activeWorkspace, options);
+    }, 400);
   }
 
   function connectionFailure(error: unknown) {
@@ -191,8 +228,13 @@ export function createRemoteSession({ state, bridge, render }: RemoteSessionDeps
     state.syncOrder.begin();
     bridge.releaseNativeWaiters();
     state.retryConnection = undefined;
-    bridge.setBusy(true);
-    render();
+    bridge.setDocumentLock({
+      action: 'cancel-switch',
+      title: 'Cancelling source switch',
+      reason: 'Editing is paused while restoring the previous connection.',
+    });
+    if (flushRender) flushRender();
+    else render();
     try {
       if (target && (target.url !== state.connection?.url || target.secret !== state.connection.secret)) {
         try {
@@ -251,8 +293,9 @@ export function createRemoteSession({ state, bridge, render }: RemoteSessionDeps
     const role = identity?.role ?? 'library';
     const differentProject = identity && (state.workspace?.id ?? state.restoredWorkspace) !== identity.id;
     const next = await readBundle(
-      JSON.stringify(data),
+      data,
       differentProject ? undefined : state.nativeSnapshot.bundle?.nativeOptions,
+      { yieldSlice: yieldUiSlice },
     );
     await bridge.waitForNative(generation);
     state.syncOrder.accept(generation, identity);
@@ -408,7 +451,14 @@ export function createRemoteSession({ state, bridge, render }: RemoteSessionDeps
       render();
       return;
     }
-    if (!background) bridge.setBusy(true);
+    if (!background) {
+      bridge.setDocumentLock({
+        action: state.activeAction ?? 'connect',
+        title: `Syncing ${next.name}`,
+        reason: 'Editing is paused while Figma variables update.',
+        phase: `Applying ${next.variables.length} tokens…`,
+      });
+    }
     state.syncing = true;
     state.sourceConnection = state.savingSwitch;
     bridge.mutateNative(
@@ -419,20 +469,42 @@ export function createRemoteSession({ state, bridge, render }: RemoteSessionDeps
         ...(identity ? { workspace: identity.id } : {}),
         ...(isAcknowledgement(data['acknowledgement']) ? { acknowledgement: data['acknowledgement'] } : {}),
       },
-      { background },
+      {
+        background,
+        ...(background
+          ? {}
+          : {
+              lock: {
+                action: state.activeAction ?? 'connect',
+                title: `Syncing ${next.name}`,
+                reason: 'Editing is paused while Figma variables update.',
+                phase: `Applying ${next.variables.length} tokens…`,
+              },
+            }),
+      },
     );
     render();
   }
 
   async function pullRemote(code = state.connectionText, resume = false, background = false) {
+    clearAutoSyncTimer();
     const generation = state.syncOrder.begin();
     state.proposalIntent = undefined;
     bridge.releaseNativeWaiters();
     state.resumeRequired = false;
-    if (!background) bridge.setBusy(true, 'connect');
+    if (!background) {
+      bridge.setDocumentLock({
+        action: 'connect',
+        title: 'Connecting to Foundry',
+        reason: 'Editing is paused while fetching project tokens.',
+        phase: 'Fetching project snapshot…',
+        cancellable: true,
+      });
+    }
     state.syncing = true;
     state.retryConnection = { code, resume };
-    render();
+    if (!background && flushRender) flushRender();
+    else render();
     try {
       let resolvedCode = code;
       if (!resume && resolvedCode.includes('/invites/')) {
@@ -496,7 +568,9 @@ export function createRemoteSession({ state, bridge, render }: RemoteSessionDeps
   }
 
   function pulse() {
-    if (document.hidden || Date.now() < state.retry.after || state.syncing || state.nativeOperation) return;
+    if (document.hidden || Date.now() < state.retry.after || state.polling || state.syncing || state.nativeOperation) {
+      return;
+    }
     if (
       state.resumeRequired &&
       state.connection &&
@@ -558,7 +632,8 @@ export function createRemoteSession({ state, bridge, render }: RemoteSessionDeps
     } else if (
       state.connection &&
       state.workspace &&
-      !state.busy &&
+      !state.documentLock &&
+      !state.localAction &&
       !state.recovery &&
       !state.pullReview &&
       !state.unitConflicts.length &&
@@ -571,8 +646,7 @@ export function createRemoteSession({ state, bridge, render }: RemoteSessionDeps
         requestProposal('send');
         render();
       } else {
-        state.syncing = true;
-        render();
+        state.polling = true;
         const generation = state.syncOrder.current();
         const target = state.connection;
         const activeWorkspace = state.workspace;
@@ -583,17 +657,22 @@ export function createRemoteSession({ state, bridge, render }: RemoteSessionDeps
         void request(queryTarget, 'GET', undefined, generation)
           .then(async result => {
             if (!isRecord(result) || result['unchanged'] !== true) {
+              state.polling = false;
+              state.syncing = true;
+              render();
               await acceptRemote(result, target, generation, false, false, true);
             } else {
               const identity = workspaceIdentity(result['workspace'], state.documentIdentity);
               if (identity && identity.id !== activeWorkspace.id) {
                 throw new Error('The project response belongs to another draft.');
               }
-              if (identity && !sameSourceValue(state.workspace, identity)) {
+              const hadIssue = state.offline || Boolean(state.alertMessage);
+              const workspaceChanged = Boolean(identity && !sameSourceValue(state.workspace, identity));
+              if (workspaceChanged && identity) {
                 state.workspace = identity;
-                render();
               }
               connectionSucceeded();
+              if (workspaceChanged || hadIssue) render();
             }
             return undefined;
           })
@@ -606,8 +685,11 @@ export function createRemoteSession({ state, bridge, render }: RemoteSessionDeps
           })
           .finally(() => {
             if (state.syncOrder.active(generation)) {
-              state.syncing = false;
-              render();
+              state.polling = false;
+              if (state.syncing && !state.nativeOperation) {
+                state.syncing = false;
+                render();
+              }
             }
           });
       }
@@ -679,8 +761,15 @@ export function createRemoteSession({ state, bridge, render }: RemoteSessionDeps
     if (!state.connection) return;
     const target = state.connection;
     const generation = state.syncOrder.begin();
-    bridge.setBusy(true, 'review-source');
-    render();
+    bridge.setDocumentLock({
+      action: 'review-source',
+      title: 'Reviewing source updates',
+      reason: 'Editing is paused while fetching updated project tokens.',
+      phase: 'Fetching source updates…',
+      cancellable: true,
+    });
+    if (flushRender) flushRender();
+    else render();
     void request(target, 'GET', undefined, generation)
       .then(data => acceptRemote(data, target, generation, true, true))
       .catch((error: unknown) => {
@@ -718,9 +807,15 @@ export function createRemoteSession({ state, bridge, render }: RemoteSessionDeps
   function applyServerChoices(choices: PullChoice[]) {
     if (!state.connection || !state.serverReview) return;
     const activeServer = state.serverReview;
-    bridge.setBusy(true, 'apply-server-choices');
+    bridge.setDocumentLock({
+      action: 'apply-server-choices',
+      title: 'Resolving conflicts',
+      reason: 'Editing is paused while Figma variables update.',
+      phase: 'Sending conflict choices…',
+    });
     state.syncing = true;
-    render();
+    if (flushRender) flushRender();
+    else render();
     const target = state.connection;
     const generation = state.syncOrder.current();
     void state.reviewWrites
@@ -752,6 +847,7 @@ export function createRemoteSession({ state, bridge, render }: RemoteSessionDeps
   return {
     request,
     maybeAutoSync,
+    scheduleAutoSync,
     requestProposal,
     connectionFailure,
     connectionSucceeded,

@@ -10,6 +10,7 @@ import {
 } from './primitives.ts';
 import type { NativeCollectionInfo, NativeMapping, NativeOptions } from '../../integrations/figma/native-mapping.ts';
 import { figmaBundle } from '../../integrations/figma/projection.ts';
+import { yieldUiSlice } from '../plugin-state.ts';
 import { errorMessage, randomUuid } from '../../lib/json.ts';
 import { compileResolver, isResolverFile } from '../../lib/resolver.ts';
 import type { Workspace } from '../../lib/workspace.ts';
@@ -126,7 +127,7 @@ export function createMappingSettings(initial: MappingSettingsProps): MappingSet
                 error = '';
                 reviewing = true;
                 render();
-                void figmaBundle(latest.work, options)
+                void figmaBundle(latest.work, options, { yieldSlice: yieldUiSlice })
                   .then(() => {
                     latest.review(options);
                     return undefined;

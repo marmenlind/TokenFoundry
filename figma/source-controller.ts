@@ -15,7 +15,13 @@ import { isRecord, isUnknownArray } from '../lib/json.ts';
 import { RepositoryConflicts } from '../lib/repository-merge.ts';
 import { openWorkspace, type FileChange, type Review } from '../lib/workspace.ts';
 import type { NativeBridge } from './native-bridge.ts';
-import { getAuthored, nextFrame, pendingProposal, type PluginState } from './plugin-state.ts';
+import {
+  getAuthored,
+  paintFrame,
+  pendingProposal,
+  yieldUiSlice,
+  type PluginState,
+} from './plugin-state.ts';
 import type { RemoteSession } from './remote-session.ts';
 import { sourceTokens, sourceWorkspace } from './source-editing.ts';
 import type { SourceForm, SourceOpenRequest } from './source-forms.ts';
@@ -30,6 +36,9 @@ export interface SourceControllerDeps {
   bridge: NativeBridge;
   remote: Pick<RemoteSession, 'request' | 'retainReview' | 'acceptRemote'>;
   render: () => void;
+  flushRender?: () => void;
+  onProgress?: () => void;
+  flushSourceForms?: () => void;
   openInSourceView: (request: Omit<SourceOpenRequest, 'id'>) => void;
 }
 
@@ -80,15 +89,31 @@ export function createSourceController({
   bridge,
   remote,
   render,
+  flushRender,
+  onProgress,
+  flushSourceForms,
   openInSourceView,
 }: SourceControllerDeps): SourceController {
+  const flush = () => (flushRender ? flushRender() : render());
+  const reportProjectionProgress = (message: string) => (done: number, total: number) => {
+    bridge.updateProgress(message, done, total);
+    onProgress?.();
+  };
+
   async function switchSource(mode: 'save' | 'carry' | 'discard', choices?: readonly PullChoice[]) {
     const prompt = state.sourceConnection;
     if (!prompt) return;
+    flushSourceForms?.();
     const generation = prompt.generation;
-    bridge.setBusy(true, 'switch-source');
-    render();
+    bridge.setDocumentLock({
+      action: 'switch-source',
+      title: 'Switching token source',
+      reason: 'Editing is paused while Figma variables update.',
+      phase: mode === 'save' ? 'Saving current project edits…' : 'Preparing source tokens…',
+    });
+    flush();
     try {
+      await paintFrame();
       state.syncOrder.assert(generation);
       let native = state.nativeSnapshot;
       if (!native.bundle) throw new Error('The current source is unavailable. Reopen the plugin.');
@@ -180,21 +205,31 @@ export function createSourceController({
       };
       state.switchConflicts = [];
       state.switchDrafts = [];
-      bridge.mutateNative({
-        type: 'pull',
-        bundle: prepared.bundle,
-        ...('sourceBase' in prepared && prepared.sourceBase ? { sourceBase: prepared.sourceBase } : {}),
-        workspace:
-          prompt.target && isRecord(prompt.data)
-            ? workspaceIdentity(prompt.data['workspace'], state.documentIdentity)?.id ?? ''
-            : '',
-        concept: false,
-        switch: {
-          revision: native.bundle.revision,
-          ...(native.sourceBase ? { sourceRevision: native.sourceBase.revision } : {}),
-          nativeValues: [...native.local].map(([path, value]) => ({ path, value })),
+      bridge.mutateNative(
+        {
+          type: 'pull',
+          bundle: prepared.bundle,
+          ...('sourceBase' in prepared && prepared.sourceBase ? { sourceBase: prepared.sourceBase } : {}),
+          workspace:
+            prompt.target && isRecord(prompt.data)
+              ? workspaceIdentity(prompt.data['workspace'], state.documentIdentity)?.id ?? ''
+              : '',
+          concept: false,
+          switch: {
+            revision: native.bundle.revision,
+            ...(native.sourceBase ? { sourceRevision: native.sourceBase.revision } : {}),
+            nativeValues: [...native.local].map(([path, value]) => ({ path, value })),
+          },
         },
-      });
+        {
+          lock: {
+            action: 'switch-source',
+            title: 'Switching token source',
+            reason: 'Editing is paused while Figma variables update.',
+            phase: `Applying ${prepared.bundle.variables.length} tokens…`,
+          },
+        },
+      );
     } catch (error) {
       if (error instanceof ObsoleteSync) return;
       if (error instanceof RepositoryConflicts) {
@@ -223,7 +258,17 @@ export function createSourceController({
       render();
       return;
     }
-    bridge.mutateNative({ type: 'pull', bundle: incoming });
+    bridge.mutateNative(
+      { type: 'pull', bundle: incoming },
+      {
+        lock: {
+          action: state.activeAction ?? 'open-snapshot',
+          title: `Loading ${incoming.name}`,
+          reason: 'Editing is paused while Figma variables update.',
+          phase: `Importing ${incoming.variables.length} tokens…`,
+        },
+      },
+    );
     render();
   }
 
@@ -238,16 +283,25 @@ export function createSourceController({
       render();
       return;
     }
+    flushSourceForms?.();
     const generation = state.syncOrder.begin();
     state.proposalIntent = undefined;
-    bridge.setBusy(true, 'open-snapshot');
+    bridge.setDocumentLock({
+      action: 'open-snapshot',
+      title: 'Opening snapshot',
+      reason: 'Editing is paused while reading snapshot tokens.',
+      phase: 'Reading source snapshot…',
+    });
     state.message = 'Reading source snapshot…';
-    render();
+    flush();
     void file
       .text()
       .then(async text => {
-        await nextFrame();
-        return readBundle(text);
+        await paintFrame();
+        return readBundle(text, undefined, {
+          yieldSlice: yieldUiSlice,
+          onProgress: reportProjectionProgress('Preparing source snapshot…'),
+        });
       })
       .then(snapshot => {
         state.syncOrder.assert(generation);
@@ -284,7 +338,10 @@ export function createSourceController({
     const native = state.nativeSnapshot;
     const value = native.local.get(path);
     if (!native.bundle || !isLocalValue(value)) return;
-    bridge.mutateNative({ type: 'restore-preview', path, revision: native.bundle.revision, expected: value });
+    bridge.mutateNative(
+      { type: 'restore-preview', path, revision: native.bundle.revision, expected: value },
+      { local: true, action: 'restore-preview' },
+    );
     render();
   }
 
@@ -296,20 +353,27 @@ export function createSourceController({
       render();
       return;
     }
+    flushSourceForms?.();
     const generation = state.syncOrder.current();
     state.pendingSourceForm = form;
-    bridge.setBusy(true, 'apply-source');
-    render();
+    bridge.setLocalAction({
+      id: 'apply-source',
+      label: 'Applying source changes',
+      phase: 'Preparing source tokens…',
+    });
+    flush();
     try {
-      await nextFrame();
-      await nextFrame();
+      await paintFrame();
       state.syncOrder.assert(generation);
       if (state.nativeOperation) {
         await bridge.waitForNative(generation);
       }
       const activeNative = state.nativeSnapshot;
       if (!activeNative.bundle) return;
-      const next = await figmaBundle(review.next, activeNative.bundle.nativeOptions);
+      const next = await figmaBundle(review.next, activeNative.bundle.nativeOptions, {
+        yieldSlice: yieldUiSlice,
+        onProgress: reportProjectionProgress('Preparing source tokens…'),
+      });
       state.syncOrder.assert(generation);
       const current = state.nativeSnapshot;
       bridge.mutateNative(
@@ -320,12 +384,12 @@ export function createSourceController({
           ...(current.sourceBase ? { sourceRevision: current.sourceBase.revision } : {}),
           nativeValues: [...current.local].map(([path, value]) => ({ path, value })),
         },
-        { action: 'apply-source' },
+        { local: true, action: 'apply-source' },
       );
       render();
     } catch (error: unknown) {
       state.pendingSourceForm = undefined;
-      if (!state.nativeOperation) bridge.setBusy(false);
+      if (!state.nativeOperation) bridge.setLocalAction(undefined);
       if (error instanceof ObsoleteSync) return;
       state.alertMessage = error instanceof Error ? error.message : String(error);
       render();
@@ -362,23 +426,43 @@ export function createSourceController({
     const nativeBundle = native.bundle ?? state.bundle;
     if (!nativeBundle) return;
     const generation = state.syncOrder.current();
-    bridge.setBusy(true);
-    render();
+    bridge.setDocumentLock({
+      action: 'configure-mapping',
+      title: 'Updating variable mappings',
+      reason: 'Editing is paused while Figma variables update.',
+      phase: 'Preparing mapped tokens…',
+    });
+    flush();
     const values = new Map(
       [...state.local].flatMap(([path, val]) => (isLocalValue(val) ? [[path, val] as const] : [])),
     );
-    void nextFrame()
-      .then(() => figmaBundle(sourceWorkspace(nativeBundle, values), options))
+    void paintFrame()
+      .then(() =>
+        figmaBundle(sourceWorkspace(nativeBundle, values), options, {
+          yieldSlice: yieldUiSlice,
+          onProgress: reportProjectionProgress('Preparing mapped tokens…'),
+        }),
+      )
       .then(next => {
         state.syncOrder.assert(generation);
         const current = state.nativeSnapshot;
-        bridge.mutateNative({
-          type: 'edit-source',
-          bundle: next,
-          revision: current.bundle?.revision,
-          ...(current.sourceBase ? { sourceRevision: current.sourceBase.revision } : {}),
-          nativeValues: [...current.local].map(([path, localValue]) => ({ path, value: localValue })),
-        });
+        bridge.mutateNative(
+          {
+            type: 'edit-source',
+            bundle: next,
+            revision: current.bundle?.revision,
+            ...(current.sourceBase ? { sourceRevision: current.sourceBase.revision } : {}),
+            nativeValues: [...current.local].map(([path, localValue]) => ({ path, value: localValue })),
+          },
+          {
+            lock: {
+              action: 'configure-mapping',
+              title: 'Updating variable mappings',
+              reason: 'Editing is paused while Figma variables update.',
+              phase: `Updating ${next.variables.length} mappings…`,
+            },
+          },
+        );
         render();
         return undefined;
       })
@@ -401,12 +485,18 @@ export function createSourceController({
       render();
       return;
     }
+    flushSourceForms?.();
     const generation = state.syncOrder.begin();
     state.proposalIntent = undefined;
-    bridge.setBusy(true, 'load-example');
+    bridge.setDocumentLock({
+      action: 'load-example',
+      title: 'Loading example tokens',
+      reason: 'Editing is paused while Figma variables update.',
+      phase: 'Loading example tokens…',
+    });
     state.message = 'Loading example tokens…';
-    render();
-    void nextFrame()
+    flush();
+    void paintFrame()
       .then(() =>
         figmaBundle(
           openWorkspace('Example', [
@@ -414,6 +504,11 @@ export function createSourceController({
             { path: 'system.tokens.json', text: `${JSON.stringify(systemExample, null, 2)}\n` },
             { path: 'component.tokens.json', text: `${JSON.stringify(componentExample, null, 2)}\n` },
           ]),
+          undefined,
+          {
+            yieldSlice: yieldUiSlice,
+            onProgress: reportProjectionProgress('Preparing example tokens…'),
+          },
         ),
       )
       .then(snapshot => {
@@ -442,11 +537,23 @@ export function createSourceController({
       render();
       return;
     }
+    flushSourceForms?.();
     state.syncOrder.begin();
     state.proposalIntent = undefined;
     state.message = 'Reading Figma variables…';
-    bridge.mutateNative({ type: 'read-native-variables' }, { action: 'import-figma' });
-    render();
+    bridge.mutateNative(
+      { type: 'read-native-variables' },
+      {
+        action: 'import-figma',
+        lock: {
+          action: 'import-figma',
+          title: 'Importing Figma variables',
+          reason: 'Editing is paused while Figma variables are read and mapped.',
+          phase: 'Reading Figma variables…',
+        },
+      },
+    );
+    flush();
   }
 
   async function processNativeVariablesSnapshot(data: Record<string, unknown>) {
@@ -455,10 +562,13 @@ export function createSourceController({
     const rawVariables = isUnknownArray(data['variables']) ? data['variables'].filter(isRawVariable) : [];
     const projectName = typeof data['name'] === 'string' ? data['name'] : state.fileContext.name || 'Figma tokens';
     try {
-      await nextFrame();
+      await paintFrame();
       state.syncOrder.assert(generation);
       const imported = importNativeVariables(projectName, rawCollections, rawVariables);
-      const next = await figmaBundle(openWorkspace(imported.name, imported.files), imported.nativeOptions);
+      const next = await figmaBundle(openWorkspace(imported.name, imported.files), imported.nativeOptions, {
+        yieldSlice: yieldUiSlice,
+        onProgress: reportProjectionProgress(`Preparing ${imported.importedCount} variables…`),
+      });
       state.syncOrder.assert(generation);
       state.message = `Importing ${imported.importedCount} Figma variables…`;
       state.view = 'tokens';
@@ -469,7 +579,15 @@ export function createSourceController({
           variableByGroup: imported.variableByGroup,
           ...(imported.primaryCollectionId ? { primaryCollectionId: imported.primaryCollectionId } : {}),
         },
-        { action: 'import-figma' },
+        {
+          action: 'import-figma',
+          lock: {
+            action: 'import-figma',
+            title: 'Importing Figma variables',
+            reason: 'Editing is paused while adopting Figma variables.',
+            phase: `Importing ${imported.importedCount} Figma variables…`,
+          },
+        },
       );
       if (imported.skippedCount > 0) {
         state.notice = `Imported ${imported.importedCount} variables (${imported.skippedCount} unsupported skipped).`;

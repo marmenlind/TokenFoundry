@@ -47,7 +47,12 @@ function project(type: string, value: JsonValue, rootFontSize?: number): { type:
   return undefined;
 }
 
-export async function figmaBundle(workspace: Workspace, options?: FigmaBundle['nativeOptions']): Promise<FigmaBundle> {
+export interface FigmaProjectionRuntime {
+  yieldSlice?: (() => Promise<void>) | undefined;
+  onProgress?: ((done: number, total: number) => void) | undefined;
+}
+
+export async function figmaBundle(workspace: Workspace, options?: FigmaBundle['nativeOptions'], runtime?: FigmaProjectionRuntime): Promise<FigmaBundle> {
   if (options && !isNativeOptions(options)) throw new Error('Choose valid Figma destinations and a positive root font size.');
   const identities = sourceIdentities(workspace.files);
   const nativeOptions = options?.mappings ? { ...options, mappings: options.mappings.map(mapping => {
@@ -62,39 +67,108 @@ export async function figmaBundle(workspace: Workspace, options?: FigmaBundle['n
   const variables: VariableRow[] = [];
   const unsupported: FigmaBundle['unsupported'] = [];
   for (const file of workspace.files) if (file.parseIssue) unsupported.push({ path: file.path, reason: file.parseIssue.message });
+  type GraphToken = Workspace['graph']['tokens'] extends Map<string, infer T> ? T : never;
+  const appendToken = (logicalPath: string, token: GraphToken, graph: Workspace['graph'], names: Set<string>, mapping?: NativeMapping, origin?: (path: string) => { file: string; parts: string[] } | undefined) => {
+    const path = mapping ? nativeCellPath(mapping.id, logicalPath) : logicalPath;
+    const resolved = graph.resolved.get(logicalPath);
+    const reason = contextual && !mapping ? 'Choose a source context in the native mapping configuration.' : graph.issues.get(logicalPath) ?? graph.validation.get(logicalPath)?.join('; ');
+    const projected = token.type && resolved !== undefined && !reason ? project(token.type, resolved, mapping?.rootFontSize ?? options?.rootFontSize) : undefined;
+    if (!projected) { unsupported.push({ path, reason: reason || 'Source only. No native Figma mapping for ' + (token.type ?? 'this type') + '.' }); return; }
+    const name = logicalPath.split('.').map(part => part === '$root' ? 'root-value' : part).join('/');
+    if (names.has(name)) throw new Error('Figma variable name collision: ' + name);
+    names.add(name);
+    const reference = typeof token.value === 'string' ? /^\{([^{}]+)\}$/u.exec(token.value)?.[1] : undefined;
+    const alias = reference && mapping ? nativeCellPath(mapping.id, reference) : reference;
+    const direct = token.node.$ref === undefined && !token.inheritedFrom && !token.overrides;
+    const origins = (graph.definitions.get(logicalPath) ?? [token]).map(definition => definition.file);
+    const source = origin?.(logicalPath) ?? (!mapping?.resolver ? { file: token.inheritedFrom?.file ?? token.file, parts: (token.inheritedFrom?.path ?? logicalPath).split('.') } : undefined);
+    variables.push({ path, name, file: source?.file ?? token.file, ...(origins.length > 1 ? { files: origins } : {}),
+      description: token.node.$description ?? '', sourceType: token.type ?? '', before: token.value, ...(resolved !== undefined && !sameSourceValue(token.value, resolved) ? { resolvedSource: resolved } : {}), ...projected, ...(alias ? { alias } : {}),
+      editable: !mapping && direct && projected.projection !== 'approximate',
+      ...(mapping ? { target: { mapping: mapping.id, token: logicalPath, collection: mapping.collection, mode: mapping.mode, ...(source ? { origin: source } : {}) } } : {}) });
+  };
+  const yieldSlice = runtime?.yieldSlice;
+  const onProgress = runtime?.onProgress;
+  const estimatedTotal = nativeOptions?.mappings?.length ? workspace.graph.tokens.size * nativeOptions.mappings.length : workspace.graph.tokens.size;
+  let done = 0;
+  let sliceStart = yieldSlice ? Date.now() : 0;
+  let progressAt = yieldSlice ? sliceStart : 0;
   function append(graph: Workspace['graph'], mapping?: NativeMapping, origin?: (path: string) => { file: string; parts: string[] } | undefined) {
     const names = new Set<string>();
     for (const [logicalPath, token] of graph.tokens) {
-      const path = mapping ? nativeCellPath(mapping.id, logicalPath) : logicalPath;
-      const resolved = graph.resolved.get(logicalPath);
-      const reason = contextual && !mapping ? 'Choose a source context in the native mapping configuration.' : graph.issues.get(logicalPath) ?? graph.validation.get(logicalPath)?.join('; ');
-      const projected = token.type && resolved !== undefined && !reason ? project(token.type, resolved, mapping?.rootFontSize ?? options?.rootFontSize) : undefined;
-      if (!projected) { unsupported.push({ path, reason: reason || 'Source only. No native Figma mapping for ' + (token.type ?? 'this type') + '.' }); continue; }
-      const name = logicalPath.split('.').map(part => part === '$root' ? 'root-value' : part).join('/');
-      if (names.has(name)) throw new Error('Figma variable name collision: ' + name);
-      names.add(name);
-      const reference = typeof token.value === 'string' ? /^\{([^{}]+)\}$/u.exec(token.value)?.[1] : undefined;
-      const alias = reference && mapping ? nativeCellPath(mapping.id, reference) : reference;
-      const direct = token.node.$ref === undefined && !token.inheritedFrom && !token.overrides;
-      const origins = (graph.definitions.get(logicalPath) ?? [token]).map(definition => definition.file);
-      const source = origin?.(logicalPath) ?? (!mapping?.resolver ? { file: token.inheritedFrom?.file ?? token.file, parts: (token.inheritedFrom?.path ?? logicalPath).split('.') } : undefined);
-      variables.push({ path, name, file: source?.file ?? token.file, ...(origins.length > 1 ? { files: origins } : {}),
-        description: token.node.$description ?? '', sourceType: token.type ?? '', before: token.value, ...(resolved !== undefined && !sameSourceValue(token.value, resolved) ? { resolvedSource: resolved } : {}), ...projected, ...(alias ? { alias } : {}),
-        editable: !mapping && direct && projected.projection !== 'approximate',
-        ...(mapping ? { target: { mapping: mapping.id, token: logicalPath, collection: mapping.collection, mode: mapping.mode, ...(source ? { origin: source } : {}) } } : {}) });
+      appendToken(logicalPath, token, graph, names, mapping, origin);
+      done++;
     }
+  }
+  async function appendAsync(graph: Workspace['graph'], mapping?: NativeMapping, origin?: (path: string) => { file: string; parts: string[] } | undefined): Promise<void> {
+    if (!yieldSlice) { append(graph, mapping, origin); return; }
+    const entries = [...graph.tokens];
+    const names = new Set<string>();
+    const step = async (start: number): Promise<void> => {
+      let index = start;
+      while (index < entries.length) {
+        const entry = entries[index];
+        if (entry) {
+          appendToken(entry[0], entry[1], graph, names, mapping, origin);
+          done++;
+        }
+        index++;
+        if (index < entries.length && index % 20 === 0 && Date.now() - sliceStart >= 8) break;
+      }
+      if (index < entries.length) {
+        const now = Date.now();
+        if (onProgress && now - progressAt >= 80) {
+          onProgress(done, Math.max(estimatedTotal, done));
+          progressAt = now;
+        }
+        await yieldSlice();
+        sliceStart = Date.now();
+        return step(index);
+      }
+    };
+    return step(0);
   }
   if (nativeOptions?.mappings?.length) {
     const destinations = new Set<string>();
-    for (const mapping of nativeOptions.mappings) {
+    const resolveMappingGraph = (mapping: NativeMapping) => {
       const cell = JSON.stringify([mapping.collection.id ?? mapping.collection.name, mapping.mode.id ?? mapping.mode.name]);
       if (destinations.has(cell)) throw new Error('Choose one source context for each collection mode.');
       destinations.add(cell);
-      if (!mapping.resolver) { if (contextual) throw new Error('Choose a variant configuration for ' + mapping.mode.name + '.'); append(workspace.graph, mapping); continue; }
+      if (!mapping.resolver) {
+        if (contextual) throw new Error('Choose a variant configuration for ' + mapping.mode.name + '.');
+        return { graph: workspace.graph, origin: undefined };
+      }
       const file = requireValue(workspace.files.find(item => item.path === mapping.resolver && isResolverFile(item)), 'variant configuration');
       const model = compileResolver(file, workspace.files), resolution = resolveResolver(model, mapping.inputs ?? {});
       if (resolution.errors.length || model.issues.some(issue => issue.severity === 'error')) throw new Error('Repair the variant configuration before mapping ' + mapping.mode.name + '.');
-      append(resolution.graph, mapping, path => { const source = winningOrigins(resolution, path).at(-1); return source ? { file: source.file, parts: source.parts } : undefined; });
+      const origin = (path: string) => { const source = winningOrigins(resolution, path).at(-1); return source ? { file: source.file, parts: source.parts } : undefined; };
+      return { graph: resolution.graph, origin };
+    };
+    const mappings = nativeOptions.mappings;
+    if (yieldSlice) {
+      const stepMapping = async (index: number): Promise<void> => {
+        if (index >= mappings.length) return;
+        const mapping = mappings[index];
+        if (!mapping) return stepMapping(index + 1);
+        const resolved = resolveMappingGraph(mapping);
+        await appendAsync(resolved.graph, mapping, resolved.origin);
+        if (index + 1 < mappings.length && Date.now() - sliceStart >= 8) {
+          const now = Date.now();
+          if (onProgress && now - progressAt >= 80) {
+            onProgress(done, Math.max(estimatedTotal, done));
+            progressAt = now;
+          }
+          await yieldSlice();
+          sliceStart = Date.now();
+        }
+        return stepMapping(index + 1);
+      };
+      await stepMapping(0);
+    } else {
+      for (const mapping of mappings) {
+        const resolved = resolveMappingGraph(mapping);
+        append(resolved.graph, mapping, resolved.origin);
+      }
     }
     const groups = new Map<string, VariableRow>();
     for (const row of variables) if (row.target) {
@@ -102,21 +176,33 @@ export async function figmaBundle(workspace: Workspace, options?: FigmaBundle['n
       if (previous && previous.type !== row.type) throw new Error('Figma variables have one native type. Map ' + row.target.token + ' into separate collections for its different types.');
       groups.set(group, row);
     }
-  } else append(workspace.graph);
+  } else if (yieldSlice) {
+    await appendAsync(workspace.graph);
+  } else {
+    append(workspace.graph);
+  }
   const byPath = new Map(variables.map(row => [row.path, row]));
   for (const row of variables) {
     if (row.alias && byPath.get(row.alias)?.type !== row.type) throw new Error('Figma cannot preserve the alias ' + row.path + ' → ' + row.alias + '.');
     if (typeof row.before === 'object' && row.before !== null && '$ref' in row.before) row.editable = false;
   }
+  onProgress?.(done, done);
   return { format: 'token-foundry/figma', version: 1, name: workspace.name, ...(nativeOptions ? { nativeOptions } : {}), revision: await sourceRevision(files), files, variables, unsupported };
 }
 
-export async function readBundle(text: string, options?: FigmaBundle['nativeOptions']): Promise<FigmaBundle> {
-  if (new TextEncoder().encode(text).length > maximumBytes * 2) throw new Error('The Figma snapshot is too large.');
-  const value: unknown = JSON.parse(text);
+export async function readBundleObject(value: unknown, options?: FigmaBundle['nativeOptions'], runtime?: FigmaProjectionRuntime): Promise<FigmaBundle> {
   if (!sourceSnapshot(value)) throw new Error('Choose a Foundry Figma snapshot with original source files.');
   // Never trust the flattened projection in an imported bundle. Derive it from the original sources.
-  return figmaBundle(openWorkspace(value.name, value.files), options);
+  return figmaBundle(openWorkspace(value.name, value.files), options, runtime);
+}
+
+export async function readBundle(input: unknown, options?: FigmaBundle['nativeOptions'], runtime?: FigmaProjectionRuntime): Promise<FigmaBundle> {
+  if (typeof input === 'string') {
+    if (new TextEncoder().encode(input).length > maximumBytes * 2) throw new Error('The Figma snapshot is too large.');
+    const value: unknown = JSON.parse(input);
+    return readBundleObject(value, options, runtime);
+  }
+  return readBundleObject(input, options, runtime);
 }
 
 export function proposalReview(workspace: Workspace, bundle: FigmaBundle, proposal: TokenProposal): Review {

@@ -17,18 +17,22 @@ import '../brand/color-theme.css';
 import './ui.css';
 import { createNativeBridge } from './native-bridge.ts';
 import { createMessageHandler } from './native-messages.ts';
-import { createPluginState, getAuthored } from './plugin-state.ts';
+import {
+  EMPTY_LOCAL_VALUES,
+  createPluginState,
+  getAuthored,
+  getSourceChanges,
+  getSourceTokens,
+} from './plugin-state.ts';
 import { createRemoteSession } from './remote-session.ts';
 import { createSourceController } from './source-controller.ts';
 import { sameLocalValue, type FigmaBundle } from '../integrations/figma/contract.ts';
-import { changedValues, importedValue, pullValues, type LocalValue, type PullChoice } from '../integrations/figma/merge.ts';
+import { changedValues, importedValue, pullValues, type PullChoice } from '../integrations/figma/merge.ts';
 import { proposalReview } from '../integrations/figma/projection.ts';
 import type { ConflictDraft } from '../integrations/figma/recovery.ts';
 import { sourceConflicts } from '../integrations/figma/source-changes.ts';
 import { openWorkspace } from '../lib/workspace.ts';
-import { sourceTokens } from './source-editing.ts';
 import type { SourceForm } from './source-forms.ts';
-import { authoredChanges } from './source-review.ts';
 import { sourceSwitchPending } from './source-switch.ts';
 import { syncFigmaTheme } from './ui-types.ts';
 import { createChangesView, type ChangesViewHandle } from './views/changes-view.ts';
@@ -51,7 +55,7 @@ import {
   createIconButton,
   createList,
   createListItem,
-  createProgressBar,
+  createOperationBanner,
   el,
 } from './views/primitives.ts';
 import { createSourceTokensView, type SourceTokensHandle } from './views/source-tokens-view.ts';
@@ -117,6 +121,8 @@ function mountApp(root: HTMLElement) {
   );
 
   const progressSlot = el('div', { class: 'plugin-progress-slot' });
+  const operationBanner = createOperationBanner();
+  progressSlot.appendChild(operationBanner.element);
   const mainEl = el('main', { class: 'plugin-main', 'data-view': state.view, 'data-has-source': 'false' });
   const liveMessage = el('output', { class: 'sr-only', 'aria-live': 'polite' });
   const tokensEmptySlot = el('div', { class: 'plugin-stack' });
@@ -140,15 +146,15 @@ function mountApp(root: HTMLElement) {
   navTokens.addEventListener('click', () => {
     if (state.view === 'tokens') sourceTokensHandle?.resetBrowser();
     state.view = 'tokens';
-    render();
+    flushRender();
   });
   navChanges.addEventListener('click', () => {
     state.view = 'changes';
-    render();
+    flushRender();
   });
   navWorkspace.addEventListener('click', () => {
     state.view = 'workspace';
-    render();
+    flushRender();
   });
 
   const navBar = el(
@@ -191,23 +197,87 @@ function mountApp(root: HTMLElement) {
   let workspaceSettingsListHost: HTMLUListElement | undefined;
   let lastRefreshKey = '';
   let lastSettingsKey = '';
-  let lastProgressMode: 'hidden' | 'indeterminate' | 'determinate' = 'hidden';
-  let progressBarEl: HTMLDivElement | undefined;
-  let progressCaptionEl: HTMLParagraphElement | undefined;
+  let lastSyncStatusKey = '';
+  let renderFrame = 0;
+  let pendingFormsTimer: ReturnType<typeof setTimeout> | undefined;
+  let pendingFormsPayload: SourceForm[] | undefined;
 
-  const remote = createRemoteSession({ state, bridge, render });
+  function scheduleRender() {
+    if (renderFrame) return;
+    renderFrame = requestAnimationFrame(() => {
+      renderFrame = 0;
+      render();
+    });
+  }
+
+  function flushRender() {
+    if (renderFrame) {
+      cancelAnimationFrame(renderFrame);
+      renderFrame = 0;
+    }
+    render();
+  }
+
+  function flushSourceForms() {
+    if (pendingFormsTimer !== undefined) {
+      clearTimeout(pendingFormsTimer);
+      pendingFormsTimer = undefined;
+    }
+    if (pendingFormsPayload !== undefined) {
+      const payload = pendingFormsPayload;
+      pendingFormsPayload = undefined;
+      bridge.send({ type: 'save-source-forms', sourceForms: payload });
+    }
+  }
+
+  function queueSaveForms(next: SourceForm[]) {
+    state.sourceForms = next;
+    pendingFormsPayload = next;
+    if (pendingFormsTimer !== undefined) clearTimeout(pendingFormsTimer);
+    pendingFormsTimer = setTimeout(() => {
+      pendingFormsTimer = undefined;
+      flushSourceForms();
+    }, 250);
+    scheduleRender();
+  }
+
+  function handleProgress() {
+    const detail = state.progressDetail;
+    if (!detail) return;
+    liveMessage.textContent = detail.message;
+    if (state.localAction?.id === 'apply-source') {
+      sourceTokensHandle?.updateApplyProgress(
+        state.localAction.phase ?? detail.message,
+        state.localAction.done,
+        state.localAction.total,
+      );
+    }
+    if (state.documentLock) {
+      operationBanner.setProgress(
+        state.documentLock.phase ?? detail.message,
+        state.documentLock.done,
+        state.documentLock.total,
+      );
+    }
+  }
+
+  const remote = createRemoteSession({ state, bridge, render: scheduleRender, flushRender });
   const source = createSourceController({
     state,
     bridge,
     remote,
-    render,
+    render: scheduleRender,
+    flushRender,
+    onProgress: handleProgress,
+    flushSourceForms,
     openInSourceView: request => sourceTokensHandle?.open(request),
   });
   const onMessage = createMessageHandler({
     state,
     bridge,
     remote,
-    render,
+    render: scheduleRender,
+    onProgress: handleProgress,
     closeSourceReview: () => sourceTokensHandle?.closeReview(),
     clearSourceViewReview: () => sourceTokensHandle?.clearReview(),
     onNativeVariablesSnapshot: source.handleNativeVariablesSnapshot,
@@ -222,23 +292,30 @@ function mountApp(root: HTMLElement) {
   function render() {
     const authored = getAuthored(state);
     const sourceWork = authored.work;
+    const tokens = getSourceTokens(state, sourceWork);
     const sourceChangesReview =
-      state.bundle && sourceWork ? authoredChanges(state.sourceBase ?? state.bundle, sourceWork) : undefined;
+      state.view === 'changes' || state.sourceBase
+        ? getSourceChanges(state, state.sourceBase ?? state.bundle, sourceWork)
+        : undefined;
     const localChanges =
-      state.bundle?.variables.flatMap(row => {
-        const value = authored.values?.get(row.path);
-        return (!row.editable || Boolean(authored.issue)) &&
-          value !== undefined &&
-          !sameLocalValue(value, importedValue(row))
-          ? [{ path: row.path, before: importedValue(row), after: value }]
-          : [];
-      }) ?? [];
+      state.view === 'changes'
+        ? state.bundle?.variables.flatMap(row => {
+            const value = authored.values?.get(row.path);
+            return (!row.editable || Boolean(authored.issue)) &&
+              value !== undefined &&
+              !sameLocalValue(value, importedValue(row))
+              ? [{ path: row.path, before: importedValue(row), after: value }]
+              : [];
+          }) ?? []
+        : [];
     const reviewNative = {
       rows: state.bundle?.variables ?? [],
-      values: authored.values ?? new Map<string, LocalValue>(),
+      values: authored.values ?? EMPTY_LOCAL_VALUES,
     };
+    const isLocked = Boolean(state.documentLock);
     const canOpenSnapshot =
-      !state.busy &&
+      !isLocked &&
+      !state.localAction &&
       !state.recovery &&
       !state.unitConflicts.length &&
       !state.savedConcept &&
@@ -259,7 +336,7 @@ function mountApp(root: HTMLElement) {
         : state.nativeIssue
           ? 'Needs attention'
           : '';
-    const tokenCount = sourceWork ? sourceTokens(sourceWork).length : 0;
+    const tokenCount = tokens.length;
     const subtitle = state.workspace
       ? `${state.workspace.role === 'library' ? 'Library' : 'Concept'}${state.bundle ? ` · ${tokenCount} source ${tokenCount === 1 ? 'token' : 'tokens'}` : ''}`
       : state.bundle
@@ -284,32 +361,53 @@ function mountApp(root: HTMLElement) {
     titleEl.textContent = state.workspace?.name ?? state.bundle?.name ?? 'TokenFoundry';
     subtitleEl.textContent = subtitle;
 
-    clear(syncStatusSlot);
-    syncStatusSlot.appendChild(
-      renderSyncStatus({
-        hasFigma: Boolean(state.fileContext.id || state.bundle),
-        hasSnapshot: Boolean(state.bundle),
-        connected: Boolean(state.workspace && state.connection),
-        offline: state.offline,
-        busy: state.busy || state.syncing || state.nativeBusy,
-        changed: state.changed,
-        forms: state.sourceForms.length,
-        projectionAttention: state.unmappedNative.length
-          ? `Unmapped modes: ${state.unmappedNative.flatMap(item => item.modes.map(mode => `${item.collection}.${mode}`)).join(', ')}`
-          : '',
-        nativeAttention,
-        sourceAttention: Boolean(
-          state.sourceReviewNeeded ||
-            state.sourceConnection ||
-            state.serverReview ||
-            state.conflicts.length ||
-            state.mappingReview,
-        ),
-      }),
+    const projectionAttention = state.unmappedNative.length
+      ? `Unmapped modes: ${state.unmappedNative.flatMap(item => item.modes.map(mode => `${item.collection}.${mode}`)).join(', ')}`
+      : '';
+    const nativeBusyStatus = Boolean(state.documentLock || state.localAction);
+    const remoteBusyStatus = Boolean(state.syncing || state.documentLock);
+    const sourceAttention = Boolean(
+      state.sourceReviewNeeded ||
+        state.sourceConnection ||
+        state.serverReview ||
+        state.conflicts.length ||
+        state.mappingReview,
     );
+    const nextSyncStatusKey = [
+      Boolean(state.fileContext.id || state.bundle),
+      Boolean(state.bundle),
+      Boolean(state.workspace && state.connection),
+      state.offline,
+      nativeBusyStatus,
+      remoteBusyStatus,
+      state.changed,
+      state.sourceForms.length,
+      projectionAttention,
+      nativeAttention,
+      sourceAttention,
+    ].join('|');
+    if (nextSyncStatusKey !== lastSyncStatusKey) {
+      lastSyncStatusKey = nextSyncStatusKey;
+      clear(syncStatusSlot);
+      syncStatusSlot.appendChild(
+        renderSyncStatus({
+          hasFigma: Boolean(state.fileContext.id || state.bundle),
+          hasSnapshot: Boolean(state.bundle),
+          connected: Boolean(state.workspace && state.connection),
+          offline: state.offline,
+          nativeBusy: nativeBusyStatus,
+          remoteBusy: remoteBusyStatus,
+          changed: state.changed,
+          forms: state.sourceForms.length,
+          projectionAttention,
+          nativeAttention,
+          sourceAttention,
+        }),
+      );
+    }
 
     const refreshLabel = state.view === 'changes' && state.mappingReview ? 'Refresh mapping review' : 'Refresh Figma';
-    const refreshDisabled = state.busy && state.activeAction !== 'apply-source';
+    const refreshDisabled = isLocked || state.localAction?.id === 'apply-source';
     const nextRefreshKey = `${refreshLabel}:${state.refreshing}:${refreshDisabled}`;
     if (nextRefreshKey !== lastRefreshKey) {
       lastRefreshKey = nextRefreshKey;
@@ -337,40 +435,10 @@ function mountApp(root: HTMLElement) {
     }
 
     const modalOpen = Boolean(document.querySelector('dialog[open]'));
-    const showGlobalProgress = state.busy && state.activeAction !== 'apply-source' && !modalOpen;
-    if (!showGlobalProgress) {
-      if (lastProgressMode !== 'hidden') {
-        lastProgressMode = 'hidden';
-        progressBarEl = undefined;
-        progressCaptionEl = undefined;
-        clear(progressSlot);
-      }
-    } else {
-      const value = state.progressDetail?.value;
-      const mode = value === undefined ? 'indeterminate' : 'determinate';
-      const label = state.progressDetail?.message || state.message || 'Working';
-      if (lastProgressMode !== mode || !progressBarEl) {
-        lastProgressMode = mode;
-        clear(progressSlot);
-        progressBarEl = createProgressBar(value, label);
-        progressCaptionEl = el('p', {
-          class: 'plugin-progress-caption copy-small tone-supporting',
-          'aria-hidden': 'true',
-          hidden: !state.progressDetail?.message,
-        });
-        progressSlot.append(progressBarEl, progressCaptionEl);
-      } else {
-        progressBarEl.setAttribute('aria-label', label);
-        if (value !== undefined) {
-          progressBarEl.setAttribute('aria-valuenow', String(value));
-        }
-      }
-      if (progressCaptionEl) {
-        const caption = state.progressDetail?.message ?? '';
-        progressCaptionEl.textContent = caption;
-        progressCaptionEl.hidden = !caption;
-      }
-    }
+    operationBanner.update(!modalOpen ? state.documentLock : undefined, () => {
+      bridge.invalidateSync();
+      flushRender();
+    });
 
     mainEl.setAttribute('data-view', state.view);
     mainEl.setAttribute('data-has-source', String(Boolean(state.bundle)));
@@ -381,23 +449,24 @@ function mountApp(root: HTMLElement) {
       const sourceProps = {
         hidden: state.view !== 'tokens',
         bundle: state.bundle,
+        work: sourceWork,
+        ...(authored.issue ? { workError: authored.issue } : {}),
+        tokens,
         local: reviewNative.values,
         forms: state.sourceForms,
         selection: state.fileContext.selection,
         ready: state.sourceFormsReady,
         busy: state.recovery,
-        applying: state.busy && state.activeAction === 'apply-source',
+        locked: isLocked,
+        applying: state.localAction?.id === 'apply-source',
+        applyPhase: state.localAction?.id === 'apply-source' ? state.localAction.phase : undefined,
         readOnly: state.workspace?.role === 'concept' || state.savedConcept,
-        saveForms: (next: SourceForm[]) => {
-          state.sourceForms = next;
-          bridge.send({ type: 'save-source-forms', sourceForms: next });
-          render();
-        },
+        saveForms: queueSaveForms,
         apply: source.applySource,
         onRefreshSelection: () => {
           state.refreshing = true;
           bridge.send({ type: 'inspect' });
-          render();
+          scheduleRender();
         },
       };
       if (sourceTokensHandle) {
@@ -453,8 +522,19 @@ function mountApp(root: HTMLElement) {
               ? C
               : never,
           ) => {
-            bridge.mutateNative({ type: 'apply-mappings', id: activeReview.id, mappingChoices });
-            render();
+            bridge.mutateNative(
+              { type: 'apply-mappings', id: activeReview.id, mappingChoices },
+              {
+                action: 'apply-mappings',
+                lock: {
+                  action: 'apply-mappings',
+                  title: 'Applying variable mappings',
+                  reason: 'Editing is paused while Figma variables update.',
+                  phase: `Applying ${mappingChoices.length} mappings…`,
+                },
+              },
+            );
+            flushRender();
           },
           cancel: remote.cancelReview,
         };
@@ -512,7 +592,7 @@ function mountApp(root: HTMLElement) {
           bundle: state.bundle,
           workspace: state.workspace,
           connected: Boolean(state.connection),
-          busy: state.busy,
+          busy: isLocked || Boolean(state.localAction),
           syncing: state.syncing,
           activeAction: state.activeAction,
           offline: state.offline,
@@ -530,10 +610,10 @@ function mountApp(root: HTMLElement) {
             render();
           },
           onDiscardForm: (form: SourceForm) => {
-            state.sourceForms = state.sourceForms.filter(item => item.key !== form.key);
+            queueSaveForms(state.sourceForms.filter(item => item.key !== form.key));
             sourceTokensHandle?.discardForm(form.key);
-            bridge.send({ type: 'save-source-forms', sourceForms: state.sourceForms });
-            render();
+            flushSourceForms();
+            flushRender();
           },
           onEditSource: source.editSourceChange,
           onRevertSource: source.revertAuthored,
@@ -552,19 +632,31 @@ function mountApp(root: HTMLElement) {
           },
           onOpenWorkspace: bridge.openFoundryWorkspace,
           onDownloadChanges: () => {
-            bridge.setBusy(true);
+            bridge.setLocalAction({ id: 'download-proposal', label: 'Preparing changes download' });
             remote.requestProposal('download');
-            render();
+            flushRender();
           },
           onResumePull: () => {
-            bridge.setBusy(true, 'resume-pull');
-            bridge.mutateNative({ type: 'resume-pull' });
-            render();
+            bridge.mutateNative(
+              { type: 'resume-pull' },
+              {
+                action: 'resume-pull',
+                lock: {
+                  action: 'resume-pull',
+                  title: 'Resuming interrupted pull',
+                  reason: 'Editing is paused while Figma variables update.',
+                  phase: 'Resuming pull…',
+                },
+              },
+            );
+            flushRender();
           },
           onResolveNativeUnit: (path: string, expectedNative: number, nextValue: number) => {
-            bridge.setBusy(true);
-            bridge.mutateNative({ type: 'resolve-native-unit', path, expectedNative, value: nextValue });
-            render();
+            bridge.mutateNative(
+              { type: 'resolve-native-unit', path, expectedNative, value: nextValue },
+              { local: true, action: 'resolve-native-unit' },
+            );
+            flushRender();
           },
           onConfirmSourceConnection: (mode: 'save' | 'carry' | 'discard') => {
             void source.switchSource(mode);
@@ -623,9 +715,19 @@ function mountApp(root: HTMLElement) {
                 );
                 if (checked.validationErrors?.length) throw new Error(checked.validationErrors.join('\n'));
               }
-              bridge.setBusy(true, 'apply-pull-choices');
-              bridge.mutateNative({ type: 'resolve-pull', id: state.pullReview.id, choices });
-              render();
+              bridge.mutateNative(
+                { type: 'resolve-pull', id: state.pullReview.id, choices },
+                {
+                  action: 'apply-pull-choices',
+                  lock: {
+                    action: 'apply-pull-choices',
+                    title: 'Applying conflict resolutions',
+                    reason: 'Editing is paused while Figma variables update.',
+                    phase: 'Applying conflict choices…',
+                  },
+                },
+              );
+              flushRender();
             } catch (cause) {
               state.message = cause instanceof Error ? cause.message : String(cause);
               render();
@@ -706,7 +808,8 @@ function mountApp(root: HTMLElement) {
         onFoundryOriginChange: (origin: string) => {
           state.foundryOrigin = origin;
         },
-        busy: state.busy,
+        busy: isLocked,
+        locked: isLocked,
         activeAction: state.activeAction,
         nativeBusy: state.nativeBusy || Boolean(state.sourceConnection),
         sourceConnectionPending: Boolean(state.sourceConnection),
@@ -735,7 +838,7 @@ function mountApp(root: HTMLElement) {
           bridge.invalidateSync();
           bridge.setBusy(true);
           bridge.send({ type: 'forget-connection' });
-          render();
+          flushRender();
         },
         onImportFromFigma: source.importFromFigma,
         onOpenSnapshot: () => upload.click(),
@@ -744,14 +847,24 @@ function mountApp(root: HTMLElement) {
         onOpenWorkspace: bridge.openFoundryWorkspace,
         onGoToChanges: () => {
           state.view = 'changes';
-          render();
+          flushRender();
         },
         onBuildLibrary: () => {
           state.notice = '';
-          bridge.setBusy(true, 'build-library');
           state.message = `Syncing ${state.library} foundations…`;
-          bridge.mutateNative({ type: 'build-library' });
-          render();
+          bridge.mutateNative(
+            { type: 'build-library' },
+            {
+              action: 'build-library',
+              lock: {
+                action: 'build-library',
+                title: `Syncing ${state.library} foundations`,
+                reason: 'Editing is paused while styles and modes update.',
+                phase: `Syncing ${state.library} foundations…`,
+              },
+            },
+          );
+          flushRender();
         },
       };
 

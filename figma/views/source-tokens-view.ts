@@ -65,17 +65,23 @@ export interface SourceTokensHandle {
   resetBrowser: () => void;
   closeReview: () => void;
   clearReview: () => void;
+  updateApplyProgress: (phase?: string, done?: number, total?: number) => void;
   update: (props: SourceTokensViewProps) => void;
 }
 
 export interface SourceTokensViewProps {
   bundle: FigmaBundle;
+  work?: Workspace | undefined;
+  workError?: string | undefined;
+  tokens?: readonly SourceToken[] | undefined;
   local: ReadonlyMap<string, LocalValue>;
   forms: SourceForm[];
   selection: FileContext['selection'];
   ready: boolean;
   busy: boolean;
+  locked?: boolean;
   applying?: boolean;
+  applyPhase?: string | undefined;
   readOnly: boolean;
   hidden?: boolean;
   saveForms: (forms: SourceForm[]) => void;
@@ -103,6 +109,7 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
   let reviewDialog: DialogHandle | undefined;
   let reviewCancelBtn: HTMLButtonElement | undefined;
   let reviewApplyBtn: LoadingButtonHandle | undefined;
+  let reviewProgressEl: HTMLSpanElement | undefined;
 
   const root = el('section', { class: 'plugin-source-view is-browsing', hidden: initial.hidden === true });
   const editorHeaderHost = el('div');
@@ -138,12 +145,19 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
         browseMode: 'all' | 'selection';
         ready: boolean;
         busy: boolean;
+        locked: boolean;
         readOnly: boolean;
         error: string;
       }
     | undefined;
 
   function computeWork(): { value?: Workspace; error?: string } {
+    if (latest.work || latest.workError) {
+      return {
+        ...(latest.work ? { value: latest.work } : {}),
+        ...(latest.workError ? { error: latest.workError } : {}),
+      };
+    }
     if (cachedWork && cachedBundle === latest.bundle && cachedLocal === latest.local) {
       return cachedWork;
     }
@@ -157,7 +171,8 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
     return cachedWork;
   }
 
-  function computeTokens(work: Workspace): SourceToken[] {
+  function computeTokens(work: Workspace): readonly SourceToken[] {
+    if (latest.tokens && latest.work === work) return latest.tokens;
     if (cachedTokensWork === work) return cachedTokens;
     cachedTokensWork = work;
     cachedTokens = sourceTokens(work);
@@ -361,7 +376,7 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
       compactActions: true,
       valueOnly: Boolean(activeSelection.target.parts && !activeSelection.target.definition),
       referenceFile: activeSelection.target.file,
-      busy: latest.busy || latest.readOnly || !latest.ready || stale,
+      busy: latest.busy || latest.locked === true || latest.readOnly || !latest.ready || stale,
       reviewBusy: latest.applying === true,
       error,
       onDraftChange: (draft: Draft) => {
@@ -458,11 +473,22 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
 
     if (review) {
       const currentReview = review;
-      const reviewBusy = latest.applying === true || latest.busy;
+      const reviewBusy = latest.applying === true || latest.busy || latest.locked === true;
+      const syncProgressText = (phase?: string, done?: number, total?: number) => {
+        if (!reviewProgressEl) return;
+        const raw = phase ?? latest.applyPhase ?? (reviewBusy ? 'Applying changes…' : '');
+        const text =
+          raw && done !== undefined && total !== undefined && total > 0 && !/\d+\s*\/\s*\d+/u.test(raw)
+            ? `${raw} (${done} / ${total})`
+            : raw;
+        reviewProgressEl.textContent = text;
+        reviewProgressEl.hidden = !reviewBusy || !text;
+      };
       const syncReviewDialog = (dlg: DialogHandle) => {
         dlg.setBusy(reviewBusy);
         if (reviewCancelBtn) reviewCancelBtn.disabled = reviewBusy;
-        reviewApplyBtn?.setLoading(reviewBusy, latest.readOnly);
+        reviewApplyBtn?.setLoading(latest.applying === true, latest.readOnly || latest.locked === true);
+        syncProgressText();
       };
 
       if (!reviewDialog) {
@@ -479,6 +505,12 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
           );
         }
 
+        const progressEl = el('span', {
+          class: 'copy-small plugin-review-dialog-progress',
+          role: 'status',
+          'aria-live': 'polite',
+          hidden: true,
+        });
         const cancelBtn = createButton({
           variant: 'text',
           label: 'Cancel',
@@ -491,14 +523,21 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
         const applyBtn = createLoadingButton({
           icon: iconPencil(16),
           label: 'Apply',
-          loading: reviewBusy,
+          loading: latest.applying === true,
           disabled: reviewBusy || latest.readOnly,
           onClick: () => {
-            if (review) latest.apply(review, selection);
+            if (!review) return;
+            applyBtn.setLoading(true);
+            cancelBtn.disabled = true;
+            reviewDialog?.setBusy(true);
+            progressEl.textContent = 'Preparing source tokens…';
+            progressEl.hidden = false;
+            latest.apply(review, selection);
           },
         });
         reviewCancelBtn = cancelBtn;
         reviewApplyBtn = applyBtn;
+        reviewProgressEl = progressEl;
 
         reviewDialog = createDialog({
           title: 'Review source changes',
@@ -533,11 +572,12 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
                 : undefined,
             ),
           ],
-          actions: [cancelBtn, applyBtn.element],
+          actions: [progressEl, cancelBtn, applyBtn.element],
           onClose: () => {
             reviewDialog = undefined;
             reviewCancelBtn = undefined;
             reviewApplyBtn = undefined;
+            reviewProgressEl = undefined;
             review = undefined;
           },
         });
@@ -622,6 +662,7 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
       }
     };
 
+    const mutationsDisabled = latest.busy || latest.locked === true || latest.readOnly;
     const buildActions = (entry: SourceToken): Child => {
       if (latest.readOnly) return undefined;
       const native = nativeRows(entry);
@@ -689,7 +730,7 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
       return createCommandMenu({
         label: `Actions for ${entry.path}`,
         icon: iconMoreHorizontal(16),
-        disabled: latest.busy || latest.readOnly,
+        disabled: mutationsDisabled,
         sections,
       });
     };
@@ -763,7 +804,7 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
         }
       }
 
-      const editorKey = `${activeSelection.key}:${stale}:${activeSelection.action}:${Boolean(graph)}:${latest.readOnly}:${latest.ready}:${JSON.stringify(activeSelection.target.before)}`;
+      const editorKey = `${activeSelection.key}:${stale}:${activeSelection.action}:${Boolean(graph)}:${latest.readOnly}:${latest.ready}:${latest.locked === true}:${JSON.stringify(activeSelection.target.before)}`;
 
       if (editorKey !== renderedEditorKey) {
         renderedEditorKey = editorKey;
@@ -829,7 +870,7 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
             createButton({
               variant: 'text',
               label: 'Reset',
-              disabled: latest.busy,
+              disabled: latest.busy || latest.locked === true,
               onClick: () => {
                 latest.saveForms(latest.forms.filter(form => form.key !== activeSelection.key));
                 selection = undefined;
@@ -848,7 +889,7 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
             label: 'Source text',
             rows: 16,
             value: activeSelection.draft.value,
-            disabled: latest.busy || latest.readOnly,
+            disabled: mutationsDisabled,
             onChange: value => {
               if (!selection) return;
               retain({ ...selection, draft: { ...selection.draft, value } }, current);
@@ -859,7 +900,7 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
             createButton({
               icon: iconPencil(16),
               label: 'Review changes',
-              disabled: latest.busy || latest.readOnly || stale,
+              disabled: mutationsDisabled || stale,
               onClick: () => {
                 if (selection) prepare(selection.draft, current);
               },
@@ -934,6 +975,7 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
         browseSnapshot.browseMode === browseMode &&
         browseSnapshot.ready === latest.ready &&
         browseSnapshot.busy === latest.busy &&
+        browseSnapshot.locked === (latest.locked === true) &&
         browseSnapshot.readOnly === latest.readOnly &&
         browseSnapshot.error === error
       ) {
@@ -949,6 +991,7 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
         browseMode,
         ready: latest.ready,
         busy: latest.busy,
+        locked: latest.locked === true,
         readOnly: latest.readOnly,
         error,
       };
@@ -961,7 +1004,7 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
           value: browseMode,
           size: 'xsmall',
           width: 'fill',
-          disabled: latest.busy,
+          disabled: false,
           options: [
             { value: 'all', label: 'All tokens' },
             { value: 'selection', label: totalBound > 0 ? `Selection (${totalBound})` : 'Selection' },
@@ -983,7 +1026,7 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
         tokens,
         nativeRows,
         ready: latest.ready,
-        busy: latest.busy,
+        busy: latest.busy || latest.locked === true,
         hidden: browseMode !== 'selection',
         onRefreshSelection: latest.onRefreshSelection,
         onSelectEntry: (entry: SourceToken) => selectToken(entry.target, entry.token.inheritedFrom ? 'override' : 'edit', current),
@@ -1139,6 +1182,16 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
       renderedEditorKey = '';
       browseSnapshot = undefined;
       render();
+    },
+    updateApplyProgress(phase?: string, done?: number, total?: number) {
+      if (!reviewProgressEl) return;
+      const raw = phase ?? latest.applyPhase ?? '';
+      const text =
+        raw && done !== undefined && total !== undefined && total > 0 && !/\d+\s*\/\s*\d+/u.test(raw)
+          ? `${raw} (${done} / ${total})`
+          : raw;
+      reviewProgressEl.textContent = text;
+      reviewProgressEl.hidden = !review || !text;
     },
     update(props: SourceTokensViewProps) {
       latest = props;
