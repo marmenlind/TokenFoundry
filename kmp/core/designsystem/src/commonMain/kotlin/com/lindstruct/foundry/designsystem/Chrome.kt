@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.BasicAlertDialog
@@ -51,6 +52,7 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
@@ -229,11 +231,18 @@ fun ReferenceMenu(
             )
         } else if (icon == null) {
             CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 32.dp) {
-                TextButton(
+                Surface(
                     onClick = {
                         onOpen()
                         expanded = true
                     },
+                    shape = CircleShape,
+                    color = if (expanded) {
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                    } else {
+                        Color.Transparent
+                    },
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     modifier = triggerModifier
                         .materialListAction(onActivate = {
                             onOpen()
@@ -241,9 +250,10 @@ fun ReferenceMenu(
                         })
                         .height(32.dp)
                         .focusRequester(focus),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                 ) {
-                    Text(label, style = MaterialTheme.typography.bodyMedium)
+                    Box(Modifier.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
+                        Text(label, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                    }
                 }
             }
         } else {

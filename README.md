@@ -1,43 +1,30 @@
+![TokenFoundry](figma/assets/community/TokenFoundry-cover.png)
+
 # TokenFoundry
 
-TokenFoundry is a Kotlin Multiplatform editor for [DTCG 2025.10](docs/dtcg-feature-checklist.md) design tokens and Resolver documents. Built with Kotlin `2.5.0`, Compose Multiplatform `1.13.0`, and Material 3, it runs natively on **JVM Desktop** (Windows, macOS, Linux) and **Kotlin/Wasm Web** from one shared UI and pure-Kotlin domain engine.
+TokenFoundry is an editor and Figma plugin for [DTCG 2025.10](docs/dtcg-feature-checklist.md) design tokens and Resolver documents. Built with Kotlin `2.5.0`, Compose Multiplatform `1.13.0`, and Material 3, it targets **Kotlin/Wasm Web** and **JVM Desktop** from one shared UI and pure-Kotlin engine.
 
-Both targets run out of the box with no API keys or extra configuration required:
-- Offline editing, local folders, ZIP project archives, and recovery persistence work with zero external services.
-- A built-in 21-token example project (`examples/*.tokens.json`) lets you explore tokens, aliases, variants, and diffs immediately.
-- Cloud sync, GitHub pull requests, and Figma pairing connect by default to [foundry.lindstruct.com](https://foundry.lindstruct.com/).
+## Production & Release
 
-## Requirements
+- **Live web app:** [foundry.lindstruct.com](https://foundry.lindstruct.com/) — runs directly in your browser with no install, no account, and a built-in 21-token example project.
+- **GitHub Release (`v0.1.0`):** [github.com/marmenlind/TokenFoundry/releases](https://github.com/marmenlind/TokenFoundry/releases) — download `tokenfoundry-figma-plugin.zip`, unzip it, and import `manifest.json` in Figma Desktop (**Plugins → Development → Import plugin from manifest…**). The plugin connects to `https://foundry.lindstruct.com/` out of the box.
 
-- **JDK 25** with `JAVA_HOME` configured (Gradle `9.9.3` is included via `kmp/gradlew` and `kmp/gradlew.bat`).
-- **Node.js 24+** on `PATH` (Gradle runs small Node scripts to generate the brand color scheme and bundled example tokens; `npm ci` is only needed if you run the local Worker, Figma plugin build, or Playwright tests).
-- A WasmGC-capable browser (current Chrome, Edge, Firefox, or Safari) for the web target.
+## What to try
 
-On Windows, substitute `.\gradlew.bat` for `./gradlew`. On macOS and Linux, run `chmod +x kmp/gradlew` if needed.
+Everything below runs on both Web and Desktop with zero setup or API keys:
 
-## Launch on all targets
+1. **Open the example project:** Select **Create**, enter a project name, keep **Include example tokens** checked, and create the project to load 21 tokens across `reference`, `system`, and `component` tiers (`examples/*.tokens.json`).
+2. **Edit tokens, colors, and aliases:** Filter groups on the left, navigate cells with arrow keys, press `Enter` or `F2` to edit inline, and use the right inspector to switch between **Fields** and **JSON**, pick sRGB/OKLCH colors with live swatches in both **Value** and **Resolved**, and follow clickable token references and URLs.
+3. **Author multi-context variants:** Open **Variants** (`Alt+V`) to create a DTCG Resolver document, manage sets and modifiers, compare resolved contexts, and export a snapshot.
+4. **Review changes and save:** Press `Ctrl/Cmd+Z` and `Ctrl/Cmd+Shift+Z` to undo and redo, inspect token diffs in **Changes** (`Alt+4`), merge local folders at the token level, export a `.patch` or `.zip` project archive, or open a GitHub pull request in **Project** (`Alt+W`).
+5. **Pair with Figma:** Open **Figma** (`Alt+5`) to link the Figma plugin, or click **Connect** / **Start from Figma variables** inside the plugin and choose **Create project & pair** in TokenFoundry to bootstrap a new project from an existing Figma file.
+6. **Navigate cleanly:** Every project and view maps to a URL route (`/projects/<id>/<section>`) with browser Back/Forward support, and tapping `Alt` reveals keyboard key-tips across menus and tabs.
 
-### JVM Desktop (`desktop`)
+## Run locally
 
-Run directly from `kmp/`:
+Requires **JDK 25** (`JAVA_HOME` configured) and **Node.js 24+**. On Windows, use `.\gradlew.bat` instead of `./gradlew`.
 
-```sh
-cd kmp
-./gradlew :app:run
-```
-
-To build a self-contained native application image (no separate JVM needed at runtime):
-
-```sh
-cd kmp
-./gradlew :app:createDistributable
-```
-
-The packaged app image is written under `kmp/app/build/compose/binaries/main/app`. On Windows, `TokenFoundry.exe --verify-runtime` verifies headless JVM startup and DTCG token resolution without opening a window.
-
-### Kotlin/Wasm Web (`wasmJs`)
-
-Run directly with Gradle (no `npm ci` required):
+### Web (`wasmJs`)
 
 ```sh
 cd kmp
@@ -46,19 +33,23 @@ cd kmp
 
 Open `http://localhost:8081`.
 
-Or build the optimized production bundle and serve it with Node.js (requires `npm ci` at the repository root):
+### JVM Desktop (`desktop`)
 
 ```sh
-npm ci
-cd kmp && ./gradlew :app:wasmJsBrowserDistribution
-cd .. && npm run build && npm run dev
+cd kmp
+./gradlew :app:run
 ```
 
-Open `http://127.0.0.1:8081`. The live hosted web build is also available at [foundry.lindstruct.com](https://foundry.lindstruct.com/).
+Or build a self-contained native app image (no separate JVM needed at runtime):
+
+```sh
+cd kmp
+./gradlew :app:createDistributable
+```
 
 ### Optional: Local Worker & Figma plugin
 
-To run the Cloudflare Worker and Durable Objects locally alongside the Wasm editor on a single origin (`http://localhost:5173`):
+Run the Cloudflare Worker and production Wasm web bundle together on `http://localhost:5173`:
 
 ```sh
 npm ci
@@ -66,54 +57,41 @@ cd kmp && ./gradlew :app:wasmJsBrowserDistribution
 cd .. && npm run build && npm run dev:worker
 ```
 
-To build and load the TypeScript Figma plugin (`figma/dist/`):
+Build or package the TypeScript Figma plugin (`figma/dist/` or `dist/tokenfoundry-figma-plugin.zip`):
 
 ```sh
 npm run build:figma
+npm run bundle:figma
 ```
 
-Import `figma/manifest.json` in Figma Desktop (**Plugins → Development → Import plugin from manifest…**). See [Figma setup and sync guide](docs/figma.md) for local and hosted pairing details.
-
-## Try key features
-
-Everything below works immediately on both Desktop and Web with no account or API setup:
-
-1. **Open the built-in example project:** Click **Create**, enter a project name, keep **Include example tokens** checked, and create the project. This loads 21 DTCG tokens across `reference`, `system`, and `component` tiers (`examples/*.tokens.json`).
-2. **Edit tokens, colors, and aliases:** Filter by group in the left tree, move across rows with arrow keys, press `Enter` or `F2` to edit inline, or use the right inspector to edit DTCG sRGB/OKLCH colors, toggle between structured fields and raw JSON (**Edit as JSON**), and pick aliases such as `{reference.color.ocean}`. Use **New token** or **New group** to add entries, or select multiple rows (`Space`, `Shift+Up/Down`, `Ctrl/Cmd+A`) for bulk edits and moves.
-3. **Author multi-context variants (DTCG Resolver):** Switch to **Variants** (`Alt+V`), create a Resolver document, add sets and modifiers (such as themes or densities), switch active contexts, compare resolved token values, and export a resolved snapshot.
-4. **Review diffs, undo/redo, and save:** Press `Ctrl/Cmd+Z` and `Ctrl/Cmd+Shift+Z` to undo and redo edits. Open **Changes** (`Alt+4`) to inspect token diffs with color swatches, revert single tokens or files, and import or export unified patches and change proposals (`token-proposal.json`). Press `Ctrl/Cmd+S` or open **Project** (`Alt+W`) to review combined file diffs and save to a local folder, download a portable project ZIP, or open a GitHub pull request.
-5. **Sync with Figma:** Open **Figma** (`Alt+5`) to generate a one-time pairing code or approve a link from the TokenFoundry Figma plugin. Concurrent edits present a three-way conflict review (keep source, keep Figma, or enter a custom value).
-6. **Navigate with keyboard shortcuts:** Tap `Alt` to display key-tips (`F`/`E`/`I`/`K` for File/Edit/View/Help; `T`/`V`/`W`/`4`/`5` for Tokens/Variants/Project/Changes/Figma).
+Import `figma/dist/manifest.json` in Figma Desktop (**Plugins → Development → Import plugin from manifest…**). See [Figma setup and sync guide](docs/figma.md).
 
 ## Architecture
 
-- `kmp/core/model` — Pure Kotlin domain types, sealed routes/dialogs/actions, undo history, and keyboard state machines.
-- `kmp/core/platform` — Platform implementations: local folder access, file watching, OS session storage, and loopback OAuth (`desktopMain`); File System Access API, IndexedDB recovery, and browser JS bridge (`wasmJsMain`).
-- `kmp/core/engine` — Pure `commonMain` Kotlin DTCG 2025.10 parser, color math, graph validator, Resolver engine, unified diff, ZIP archives, and sync coordinators.
-- `kmp/core/designsystem` — Material 3 theme, generated brand color schemes from `brand/color-theme.css`, bundled Roboto and Roboto Mono fonts, and accessible list/chrome components.
+- `kmp/core/model` — Domain types, sealed routes/dialogs/actions, undo history, and keyboard state machines.
+- `kmp/core/platform` — Desktop filesystem/folder watcher/OS keychain/loopback OAuth (`desktopMain`) and File System Access API/IndexedDB recovery/browser bridge (`wasmJsMain`).
+- `kmp/core/engine` — Pure `commonMain` Kotlin DTCG 2025.10 parser, color math, graph validator, Resolver engine, diffs, ZIP archives, and sync coordinators.
+- `kmp/core/designsystem` — Material 3 theme, generated brand color schemes from `brand/color-theme.css`, bundled **Roboto** and **Noto Sans Mono** fonts, and accessible components.
 - `kmp/feature/*` — Feature screens, dialogs, and scoped stores (`projects`, `tokens`, `variants`, `workspace`, `changes`, `figma`).
-- `kmp/app` — Application shell and Desktop / Kotlin/Wasm entrypoints.
-- `worker/`, `figma/`, `lib/` — Cloudflare Worker and Durable Object sync/GitHub backend, TypeScript Figma plugin, and shared TypeScript utilities.
+- `kmp/app` — Application shell (`FoundryApp`) and Desktop / Kotlin/Wasm entrypoints.
+- `worker/`, `figma/`, `lib/` — Cloudflare Worker and Durable Objects backend, standalone TypeScript Figma plugin, and shared utilities.
 
-See [DTCG 2025.10 conformance](docs/dtcg-feature-checklist.md), [KMP guide](kmp/README.md), and [behavioral and keyboard contracts](kmp/docs/PARITY.md) for module details.
+More details: [KMP guide](kmp/README.md) · [Figma integration](docs/figma.md) · [DTCG 2025.10 conformance](docs/dtcg-feature-checklist.md) · [Behavioral contracts](kmp/docs/PARITY.md)
 
-## Tests and verification
+## Checks, CI & Deployment
 
-From the repository root:
+Verify code style, build the web app and Figma plugin, and run tests:
 
 ```sh
 node kmp/scripts/check-kotlin-style.mjs
 npm ci
 npm run check
 cd kmp && ./gradlew desktopTest wasmJsBrowserTest
-cd ..
-npx playwright install chromium
-npm run test:browser
 ```
 
-## Deployment
+GitHub Actions workflows live in [`.github/workflows/check.yml`](.github/workflows/check.yml) and [`.github/workflows/release.yml`](.github/workflows/release.yml) (which publishes `tokenfoundry-figma-plugin.zip` and optional desktop installers on version tags).
 
-Maintainers deploying the hosted Worker to [foundry.lindstruct.com](https://foundry.lindstruct.com/) can validate and deploy with Wrangler from a clean checkout:
+To deploy the hosted Worker to [foundry.lindstruct.com](https://foundry.lindstruct.com/):
 
 ```sh
 cd kmp && ./gradlew :app:wasmJsBrowserDistribution
@@ -122,7 +100,7 @@ npm run build:worker
 npm run deploy:public
 ```
 
-Register a public GitHub App with **Contents** and **Pull requests** (read & write) permissions and callback URL `https://foundry.lindstruct.com/git/callback`. Anonymous sessions can pair with Figma without signing in and expire after 30 days of inactivity.
+Register a public GitHub App with **Contents** and **Pull requests** (read & write) permissions and callback URL `https://foundry.lindstruct.com/git/callback`. Anonymous browser sessions expire after 30 days of inactivity.
 
 | Worker variable / secret | Value |
 | --- | --- |

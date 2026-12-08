@@ -22,12 +22,12 @@ conflict, and input-preservation guarantees.
 The Figma plugin UI port is deferred. Its protocol and the editor's Figma
 integration remain in scope.
 
-The port lives in this repository. `lib/`, the pure integration modules, and
-the Cloudflare Worker remain shared source. A small JSON adapter bundles the
-domain engine for the browser and GraalJS on JVM. There is no embedded React
-app or WebView on desktop. New UI, interaction state, platform adapters, and
-contract clients are Kotlin. This deliberately retains the tested domain
-implementation rather than claiming that those modules have been rewritten.
+The KMP client lives in this repository and runs Desktop and Kotlin/Wasm Web
+from shared `commonMain` Kotlin modules (`core/model`, `core/engine`,
+`core/platform`, `core/designsystem`, `feature/*`, and `app`) alongside the
+shared `worker/`, `figma/`, and `lib/` sources. The legacy React editor and
+GraalJS/`engine.js` bundle have been retired; all DTCG parsing, validation,
+color math, diffs, ZIP archives, and sync logic run in pure Kotlin.
 
 ## Required behavior
 

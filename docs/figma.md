@@ -2,6 +2,10 @@
 
 The TokenFoundry Figma plugin edits Figma variables mapped from a DTCG source workspace while keeping TokenFoundry as the source of truth for files, references, units, and metadata. Figma holds the rendered variable projection and a revisioned copy of the source snapshot.
 
+## Install prebuilt plugin
+
+Download `tokenfoundry-figma-plugin.zip` from [GitHub Releases](https://github.com/marmenlind/TokenFoundry/releases), extract the archive (`manifest.json`, `code.js`, `ui.html`), and import `manifest.json` in Figma Desktop (**Plugins → Development → Import plugin from manifest…**). The prebuilt plugin connects to `https://foundry.lindstruct.com`.
+
 ## Local development setup
 
 Run from the `token-foundry` root with Node.js 24 or later:
@@ -11,11 +15,13 @@ npm ci
 npm run check
 $env:FOUNDRY_FIGMA_LIBRARY = '../sevan-design-system/figma/library.ts'
 npm run build:figma
+npm run bundle:figma
 node scripts/figma-snapshot.ts ../sevan-design-system/tokens figma/dist/sevan-source.json Sevan
-npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
+npm run build
+npm run dev:worker
 ```
 
-In desktop Figma, choose **Plugins → Development → Import plugin from manifest…** and select `figma/dist/manifest.json`. Plugin output is written to `figma/dist/`, separate from the web app build in `dist/`.
+In desktop Figma, choose **Plugins → Development → Import plugin from manifest…** and select `figma/dist/manifest.json` (or `npm run bundle:figma` to write `dist/tokenfoundry-figma-plugin.zip`). Plugin output is written to `figma/dist/`, separate from the web app build in `dist/`.
 
 - **Registered plugin ID:** Keep the maintained plugin ID in `figma/dist/manifest.json`; private plugin metadata in Figma is scoped to that ID.
 - **System adapter:** `FOUNDRY_FIGMA_LIBRARY` injects a design-system component builder (for example Sevan's `figma/library.ts`). Without it, `npm run build:figma` builds the generic token-only plugin.
@@ -28,12 +34,12 @@ The plugin shell organizes work across three bottom-navigation views:
 
 - **Tokens:** Live selected-layer token strip, dynamic group filter (plus a **Modified** filter when changes exist), searchable variable list, master-detail token editor (with color picker, unit-aware numeric inputs, easing coordinates, reference picker, and **Revert to source**), and preserved source details.
 - **Changes:** Local diff list (`before → after` with per-token **Revert**), sync status, interrupted pull recovery, native unit reviews, incoming three-way conflict reviews, and proposal downloads.
-- **Workspace:** One-click workspace pairing, custom Foundry URL override, pairing/connection code input, **Build UI kit** (under **Library maintenance**), and offline snapshot/edit file controls.
+- **Project:** One-click project pairing, **Start from Figma variables** local bootstrap, custom Foundry URL override, pairing/connection code input, **Sync foundations** (under **Library maintenance**), and offline snapshot/edit file controls.
 
 ## Workspace workflow
 
-1. **Open a workspace:** In TokenFoundry, open **Workspace** to load a GitHub repository (`Choose repository`) or pick an existing draft (`Switch workspace`). Name workspaces so concurrent drafts in the same repository stay distinct.
-2. **Connect a Figma file:** Open the plugin in Figma, switch to **Workspace**, and click **Connect workspace**. TokenFoundry opens in your browser to choose or create the shared workspace, select **Library** or **Concept**, and approve the connection (or issue a one-time pairing code under **Manual connection**).
+1. **Open a project:** In TokenFoundry, open **Project** to load a GitHub repository (`Choose repository`), create a project, or open a local folder. Name projects so concurrent drafts stay distinct. Or start directly in Figma by selecting **Start from Figma variables** on an unlinked file or pairing into TokenFoundry with **Create project & pair**.
+2. **Connect a Figma file:** Open the plugin in Figma, switch to **Project**, and click **Connect**. TokenFoundry opens in your browser to create a project (**Create project & pair**) or link the shared workspace, select **Library** or **Concept**, and approve the connection (or issue a one-time pairing code under **Manual connection**).
    - **Library** files import and edit variables in the shared workspace draft.
    - **Concept** files inspect and bind against the shared library without duplicating editable token definitions locally.
 3. **Edit variables:** In the library plugin's **Tokens** view, change variable values or aliases and click **Apply in Figma**. Unchanged values perform no write. Unfinished edits are stored per token on the device so reopening the plugin resumes your draft input.

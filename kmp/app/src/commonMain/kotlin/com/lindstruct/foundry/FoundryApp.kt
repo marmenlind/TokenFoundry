@@ -475,6 +475,7 @@ private fun Header(session: FoundrySession, shortcuts: ShortcutUiState) {
 
     Row(
         Modifier.fillMaxWidth().testTag("workspace-header").height(48.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ReferenceMenu(

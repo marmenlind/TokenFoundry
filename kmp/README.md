@@ -43,7 +43,7 @@ cd kmp
 node scripts/serve.mjs
 ```
 
-Open `http://127.0.0.1:8081`. Offline editing, import/export, and IndexedDB recovery work with zero backend setup. Start `npm run dev:worker` from the repository root if you want local GitHub or Figma Worker support on port `5173`.
+Open `http://127.0.0.1:8081`. Offline editing, import/export, and IndexedDB recovery work with zero backend setup. `index.html` uses `<base href="/">` and `scripts/serve.mjs` provides an SPA fallback so path-based project routes (`/projects/<id>/<section>`) reload cleanly alongside browser Back/Forward navigation. Start `npm run dev:worker` from the repository root if you want local GitHub or Figma Worker support on port `5173`.
 
 To serve production Wasm assets and the Worker together on one origin (`http://localhost:8081`):
 
@@ -101,7 +101,7 @@ cd kmp
 ```
 
 - Wasm production assets: `kmp/app/build/dist/wasmJs/productionExecutable` (`npm run build` at the root mirrors these into `dist/`).
-- Desktop app image: `kmp/app/build/compose/binaries/main/app`.
+- Desktop app image: `kmp/app/build/compose/binaries/main/app` (`nativeDistributions` configures app icons, vendor `Lindstruct`, Windows `upgradeUuid`, and macOS `bundleID`; `.github/workflows/release.yml` can optionally run a tagged desktop matrix build).
 - Windows executable: `kmp/app/build/compose/binaries/main/app/TokenFoundry/TokenFoundry.exe` (`TokenFoundry.exe --verify-runtime` tests headless startup and token engine verification).
 
 Run development webpack and production distribution in separate Gradle invocations, as Kotlin/Wasm shares intermediate executable outputs between them.
@@ -111,6 +111,6 @@ Run development webpack and production distribution in separate Gradle invocatio
 - `core/model` — Domain types, sealed navigation/dialog/action models, undo history, and keyboard state machines. No Compose UI dependencies.
 - `core/platform` — `Platform` interface with `desktopMain` (local filesystem, atomic saves, folder monitor, OS session storage, browser sign-in), `wasmJsMain` (browser APIs, IndexedDB recovery, JS bridge), and `MemoryPlatform` test double.
 - `core/engine` — Pure `commonMain` Kotlin DTCG 2025.10 parser, color math, graph validation, Resolver engine, unified diff, ZIP archives, and sync/review coordinators.
-- `core/designsystem` — Material 3 theme, generated brand color schemes (`../brand/color-theme.css`), bundled Roboto / Roboto Mono fonts, and component primitives. See [the component audit](docs/COMPONENTS.md).
+- `core/designsystem` — Material 3 theme, generated brand color schemes (`../brand/color-theme.css`), bundled Roboto and Noto Sans Mono fonts, and component primitives. See [the component audit](docs/COMPONENTS.md).
 - `feature/*` — Feature screens, feature dialogs, and scoped stores (`projects`, `tokens`, `variants`, `workspace`, `changes`, `figma`).
 - `app` — Application shell, shortcuts, key-tips, and Desktop / Wasm entrypoints.
