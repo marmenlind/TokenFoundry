@@ -123,7 +123,6 @@ import com.lindstruct.foundry.feature.tokens.NewGroupDialog
 import com.lindstruct.foundry.feature.tokens.NewTokenDialog
 import com.lindstruct.foundry.feature.tokens.PasteTokensDialog
 import com.lindstruct.foundry.feature.tokens.ReferencePickerDialog
-import com.lindstruct.foundry.feature.tokens.TokenContextMenuDialog
 import com.lindstruct.foundry.feature.tokens.TokensScreen
 import com.lindstruct.foundry.feature.tokens.openMoveSelectionDialog
 import com.lindstruct.foundry.feature.tokens.openNewTokenDialog
@@ -740,7 +739,7 @@ private fun FoundryDialogs(session: FoundrySession) {
         DialogState.WorkspaceIssues -> WorkspaceIssuesDialog(session, close)
         DialogState.Shortcuts -> ShortcutsDialog(close)
         DialogState.Settings -> SettingsDialog(session, close)
-        DialogState.TokenContextMenu -> TokenContextMenuDialog(session, close)
+        DialogState.TokenContextMenu -> Unit
         DialogState.DisconnectFolder -> DisconnectFolderDialog(session, close)
         DialogState.DiscardChanges -> DiscardChangesDialog(session, close)
         DialogState.DiscardProposal -> DiscardProposalDialog(session, close)

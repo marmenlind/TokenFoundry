@@ -3,7 +3,10 @@ package com.lindstruct.foundry
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -27,8 +30,10 @@ import com.lindstruct.foundry.testing.MemoryPlatform
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -44,9 +49,27 @@ class BulkAndWorkflowUiTest {
     @get:Rule
     val ui = androidx.compose.ui.test.junit4.createComposeRule()
 
+    private class PasteTrackingPlatform : MemoryPlatform() {
+        var gridClipboardActive: Boolean = false
+        private var pasteHandler: ((String) -> Unit)? = null
+
+        override fun bindPaste(handler: (String) -> Unit) {
+            pasteHandler = handler
+        }
+
+        override fun gridClipboard(active: Boolean) {
+            gridClipboardActive = active
+        }
+
+        fun dispatchPaste(text: String) {
+            pasteHandler?.invoke(text)
+        }
+    }
+
     private val engine = DomainEngine(createEngine())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-    private val session = FoundrySession(engine, MemoryPlatform(), scope)
+    private val platform = PasteTrackingPlatform()
+    private val session = FoundrySession(engine, platform, scope)
 
     @AfterTest
     fun finish() {
@@ -283,5 +306,61 @@ class BulkAndWorkflowUiTest {
         ui.runOnIdle {
             assertEquals(initialSnapshot, session.repo.project!!.history.current)
         }
+    }
+
+    @Test
+    fun colorAliasDisplaysReferenceTextAndTransformButtonShowsLabelAndDisabledState() {
+        startWith(fixtureSnapshot())
+
+        ui.onNodeWithTag("cell-brand.accent-Value").assertTextContains("{brand.primary}")
+        ui.onNodeWithTag("cell-brand.accent-Resolved").assertTextContains("#3366CC", substring = true)
+        ui.onNodeWithText("Transform", substring = false).assertExists().assertIsNotEnabled()
+
+        ui.runOnIdle { session.select("space.pad") }
+        ui.onNodeWithText("Transform", substring = false).assertIsEnabled()
+    }
+
+    @Test
+    fun contextMenuOpensInlineDropdownWithDedupedCopyActionsInsteadOfModal() {
+        startWith(fixtureSnapshot())
+
+        ui.runOnIdle {
+            session.selectForMenu("brand.accent", Column.Value)
+            session.showDialog(DialogState.TokenContextMenu)
+        }
+        ui.onNodeWithText("Token actions", substring = false).assertDoesNotExist()
+        ui.onAllNodesWithText("Edit token", substring = false).assertCountEquals(2)
+        ui.onNodeWithText("Unlink alias", substring = false).assertExists()
+        ui.onNodeWithText("Copy {brand.accent}", substring = false).assertExists()
+        ui.onNodeWithText("Copy resolved value", substring = false).assertExists()
+        ui.onNodeWithText("Copy value", substring = false).assertDoesNotExist()
+
+        ui.runOnIdle {
+            session.dismissDialog()
+            session.selectForMenu("brand.primary", Column.Name)
+            session.showDialog(DialogState.TokenContextMenu)
+        }
+        ui.onNodeWithText("Copy {brand.primary}", substring = false).assertExists()
+        ui.onNodeWithText("Copy value", substring = false).assertExists()
+        ui.onNodeWithText("Copy resolved value", substring = false).assertDoesNotExist()
+    }
+
+    @Test
+    fun clipboardPasteDoesNotHijackSearchFocusAndWorksWhenGridFocused() {
+        startWith(fixtureSnapshot())
+        ui.runOnIdle { session.copy(paths = listOf("space.pad")) }
+        val copied = platform.clipboard
+
+        ui.onNodeWithTag("search").performSemanticsAction(SemanticsActions.RequestFocus)
+        ui.waitForIdle()
+        assertFalse(platform.gridClipboardActive)
+        ui.runOnIdle { platform.dispatchPaste(copied) }
+        assertNull(session.dialog)
+
+        ui.onNodeWithTag("token-grid").performSemanticsAction(SemanticsActions.RequestFocus)
+        ui.waitForIdle()
+        assertTrue(platform.gridClipboardActive)
+        ui.runOnIdle { platform.dispatchPaste(copied) }
+        assertEquals(DialogState.PasteTokens, session.dialog)
     }
 }

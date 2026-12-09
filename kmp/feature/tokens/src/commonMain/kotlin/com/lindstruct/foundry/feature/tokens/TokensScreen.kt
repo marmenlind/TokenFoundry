@@ -50,7 +50,6 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -119,6 +118,7 @@ import com.lindstruct.foundry.designsystem.LocalCodeFont
 import com.lindstruct.foundry.designsystem.MaterialListState
 import com.lindstruct.foundry.designsystem.PortCommand
 import com.lindstruct.foundry.designsystem.ReferenceMenu
+import com.lindstruct.foundry.designsystem.ReferenceMenuPopup
 import com.lindstruct.foundry.designsystem.SearchField
 import com.lindstruct.foundry.designsystem.Symbol
 import com.lindstruct.foundry.designsystem.ToolbarHint
@@ -130,6 +130,7 @@ import com.lindstruct.foundry.model.Column
 import com.lindstruct.foundry.model.DialogState
 import com.lindstruct.foundry.model.GridState
 import com.lindstruct.foundry.model.KeyStroke
+import com.lindstruct.foundry.model.TokenSummary
 import com.lindstruct.foundry.model.WorkspaceRoute
 import com.lindstruct.foundry.model.defaultValue
 import com.lindstruct.foundry.model.j
@@ -456,7 +457,7 @@ fun TokensScreen(
                             }
                             val bulkFields = listOf(
                                 "Rename" to "text_fields",
-                                "Value" to "tune",
+                                "Value" to "edit",
                                 "Type" to "category",
                                 "Description" to "description",
                             )
@@ -493,6 +494,9 @@ fun TokensScreen(
                                 ReferenceMenu(
                                     label = "Transform",
                                     icon = "tune",
+                                    enabled = checked && !busy,
+                                    showLabel = true,
+                                    triggerModifier = Modifier.semantics { contentDescription = "Transform" },
                                     sections = listOf(
                                         listOf(
                                             PortCommand("Convert units…", "straighten", checked && !busy) {
@@ -853,15 +857,14 @@ private fun TokenGrid(
     modifier: Modifier,
 ) {
     var gridFocused by remember { mutableStateOf(false) }
-    SideEffect {
-        session.platform.gridClipboard(
-            gridFocused &&
-                session.dialog == null &&
-                session.reviews.pending == null &&
-                session.inline == null &&
-                session.reviews.conflict == null &&
-                session.sync.incomingReview == null,
-        )
+    val gridClipboardActive = gridFocused &&
+        session.dialog == null &&
+        session.reviews.pending == null &&
+        session.inline == null &&
+        session.reviews.conflict == null &&
+        session.sync.incomingReview == null
+    LaunchedEffect(gridClipboardActive) {
+        session.platform.gridClipboard(gridClipboardActive)
     }
     DisposableEffect(Unit) {
         onDispose {
@@ -874,8 +877,13 @@ private fun TokenGrid(
     val rows = session.rows
     val project = session.repo.project
     val grid = project?.grid ?: GridState()
-    val hasResolver = project?.resolver != null
     val widths = remember { mutableStateListOf(42f, 282f, 258f, 188f, 100f, 204f) }
+
+    LaunchedEffect(session.dialog, rows, grid.path) {
+        if (session.dialog == DialogState.TokenContextMenu && rows.none { it.path == grid.path }) {
+            session.dismissDialog()
+        }
+    }
     val density = LocalDensity.current.density
     val horizontal = rememberScrollState()
     val gridLine = MaterialTheme.colorScheme.outlineVariant
@@ -1057,6 +1065,7 @@ private fun TokenGrid(
                 .onFocusChanged {
                     gridFocused = it.isFocused
                     session.gridFocused = it.isFocused
+                    if (!it.isFocused) session.platform.gridClipboard(false)
                 }
                 .focusable()
                 .testTag("token-grid")
@@ -1202,20 +1211,36 @@ private fun TokenGrid(
                                             )
                                             Spacer(Modifier.width(6.dp))
                                         }
-                                        val rawValueText = if (row.type == "color" &&
-                                            row.input.trimStart().startsWith("{")
+                                        val rawValueText = remember(
+                                            row.type,
+                                            row.isAlias,
+                                            row.isStructuredRef,
+                                            row.input,
+                                            row.displayValue,
+                                            row.displayResolved,
+                                            row.resolvedInput,
                                         ) {
-                                            runCatching {
-                                                formatCompactValue("color", wireJson.parseToJsonElement(row.input))
-                                            }.getOrNull().orEmpty()
-                                        } else if (row.type == "color" &&
-                                            row.input.length == 9 &&
-                                            row.input.startsWith("#")
-                                        ) {
-                                            row.displayResolved.ifEmpty { row.resolvedInput.ifEmpty { row.input } }
-                                        } else {
-                                            ""
-                                        }.ifEmpty { row.displayValue.ifEmpty { row.input.replace('\n', ' ') } }
+                                            val formatted = when {
+                                                row.isAlias || row.isStructuredRef -> ""
+                                                row.type == "color" && row.input.trimStart().startsWith("{") ->
+                                                    runCatching {
+                                                        formatCompactValue(
+                                                            "color",
+                                                            wireJson.parseToJsonElement(row.input),
+                                                        )
+                                                    }.getOrNull().orEmpty()
+                                                row.type == "color" &&
+                                                    row.input.length == 9 &&
+                                                    row.input.startsWith("#") ->
+                                                    row.displayResolved.ifEmpty {
+                                                        row.resolvedInput.ifEmpty { row.input }
+                                                    }
+                                                else -> ""
+                                            }
+                                            formatted.ifEmpty {
+                                                row.displayValue.ifEmpty { row.input.replace('\n', ' ') }
+                                            }
+                                        }
                                         val cellText = when (column) {
                                             Column.Name -> row.path
                                             Column.Value -> rawValueText
@@ -1263,91 +1288,7 @@ private fun TokenGrid(
                                         if (column == Column.Name) {
                                             ReferenceMenu(
                                                 label = "Actions for ${row.path}",
-                                                sections = listOf(
-                                                    listOfNotNull(
-                                                        PortCommand("Edit token", "edit") {
-                                                            session.select(row.path)
-                                                            session.showInspector()
-                                                            onOpenDetails()
-                                                        },
-                                                        PortCommand("Rename token", "text_fields") {
-                                                            session.select(row.path, Column.Name)
-                                                            session.beginInline()
-                                                        },
-                                                        PortCommand("Change type…", "category") {
-                                                            session.select(row.path)
-                                                            session.showBulk("type")
-                                                        },
-                                                        PortCommand("Transform…", "tune") {
-                                                            session.select(row.path)
-                                                            session.showBulk("transform")
-                                                        },
-                                                        if (row.isAlias || row.isStructuredRef) {
-                                                            PortCommand("Unlink alias", "close") {
-                                                                session.reviews.prepare(
-                                                                    operation = "bulk",
-                                                                    args = obj(
-                                                                        "paths" to listOf(row.path).j(),
-                                                                        "edit" to obj(
-                                                                            "kind" to "unlinkAliases".j(),
-                                                                            "includeSubfields" to true.j(),
-                                                                        ),
-                                                                    ),
-                                                                )
-                                                            }
-                                                        } else {
-                                                            null
-                                                        },
-                                                        PortCommand("Edit metadata", "tune") {
-                                                            session.showDialog(
-                                                                DialogState.Metadata,
-                                                                mapOf("path" to row.path, "file" to row.file),
-                                                            )
-                                                        },
-                                                    ),
-                                                    listOf(
-                                                        PortCommand("Copy value", "content_copy") {
-                                                            session.repo.perform {
-                                                                session.platform.writeClipboard(
-                                                                    row.displayValue.ifEmpty { row.input },
-                                                                )
-                                                                session.repo.notify("Copied value")
-                                                            }
-                                                        },
-                                                        PortCommand("Copy resolved value", "content_copy") {
-                                                            session.repo.perform {
-                                                                session.platform.writeClipboard(
-                                                                    row.displayResolved.ifEmpty { row.resolvedInput },
-                                                                )
-                                                                session.repo.notify("Copied resolved value")
-                                                            }
-                                                        },
-                                                        PortCommand("Copy {${row.path}}", "link") {
-                                                            session.repo.perform {
-                                                                session.platform.writeClipboard("{${row.path}}")
-                                                                session.repo.notify("Copied alias reference")
-                                                            }
-                                                        },
-                                                        PortCommand("Copy token", "content_copy", !hasResolver) {
-                                                            session.copy(paths = listOf(row.path))
-                                                        },
-                                                        PortCommand("Move token…", "swap_horiz") {
-                                                            session.select(row.path)
-                                                            openMoveSelectionDialog(session, "move")
-                                                        },
-                                                        PortCommand("Duplicate token…", "content_copy") {
-                                                            session.select(row.path)
-                                                            openMoveSelectionDialog(session, "duplicate")
-                                                        },
-                                                        PortCommand("Delete token…", "delete") {
-                                                            session.select(row.path)
-                                                            session.showDialog(
-                                                                DialogState.DeleteSelection,
-                                                                mapOf("paths" to row.path),
-                                                            )
-                                                        },
-                                                    ),
-                                                ),
+                                                sections = tokenRowMenuSections(session, row, onOpenDetails),
                                                 icon = "more_horiz",
                                                 triggerModifier = Modifier.focusProperties { canFocus = false },
                                                 onOpen = { session.selectForMenu(row.path) },
@@ -1356,6 +1297,26 @@ private fun TokenGrid(
                                     }
                                 }
                             }
+                            val contextMenuColumn = if (grid.column == Column.Check) Column.Name else grid.column
+                            val showCellContextMenu = session.dialog == DialogState.TokenContextMenu &&
+                                grid.path == row.path &&
+                                column == contextMenuColumn
+                            if (showCellContextMenu) {
+                                ReferenceMenuPopup(
+                                    expanded = true,
+                                    sections = tokenRowMenuSections(session, row, onOpenDetails),
+                                    onDismiss = { session.dismissDialog() },
+                                    onCancel = {
+                                        session.dismissDialog()
+                                        gridFocusRequester.requestFocus()
+                                    },
+                                    onBeforeActivate = {
+                                        if (session.dialog == DialogState.TokenContextMenu) {
+                                            session.dialog = null
+                                        }
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -1363,6 +1324,99 @@ private fun TokenGrid(
             }
         }
     }
+}
+
+private fun tokenRowMenuSections(
+    session: FoundrySession,
+    row: TokenSummary,
+    onOpenDetails: () -> Unit,
+): List<List<PortCommand>> {
+    val authored = row.displayValue.ifEmpty { row.input }
+    val resolved = row.displayResolved.ifEmpty { row.resolvedInput }
+    val copyResolved = (row.isAlias || row.isStructuredRef) && resolved.isNotEmpty() && resolved != authored
+    return listOf(
+        listOfNotNull(
+            PortCommand("Edit token", "edit") {
+                session.select(row.path)
+                session.showInspector()
+                onOpenDetails()
+            },
+            PortCommand("Rename", "text_fields") {
+                session.select(row.path, Column.Name)
+                session.beginInline()
+            },
+            PortCommand("Change type…", "category") {
+                session.select(row.path)
+                session.showBulk("type")
+            },
+            PortCommand("Transform…", "tune") {
+                session.select(row.path)
+                session.showBulk("transform")
+            },
+            if (row.isAlias || row.isStructuredRef) {
+                PortCommand("Unlink alias", "close") {
+                    session.reviews.prepare(
+                        operation = "bulk",
+                        args = obj(
+                            "paths" to listOf(row.path).j(),
+                            "edit" to obj(
+                                "kind" to "unlinkAliases".j(),
+                                "includeSubfields" to true.j(),
+                            ),
+                        ),
+                    )
+                }
+            } else {
+                null
+            },
+            PortCommand("Metadata…", "description") {
+                session.showDialog(
+                    DialogState.Metadata,
+                    mapOf("path" to row.path, "file" to row.file),
+                )
+            },
+        ),
+        listOf(
+            PortCommand("Copy {${row.path}}", "link") {
+                session.repo.perform {
+                    session.platform.writeClipboard("{${row.path}}")
+                    session.repo.notify("Copied alias reference")
+                }
+            },
+            if (copyResolved) {
+                PortCommand("Copy resolved value", "content_copy") {
+                    session.repo.perform {
+                        session.platform.writeClipboard(resolved)
+                        session.repo.notify("Copied resolved value")
+                    }
+                }
+            } else {
+                PortCommand("Copy value", "content_copy") {
+                    session.repo.perform {
+                        session.platform.writeClipboard(authored)
+                        session.repo.notify("Copied value")
+                    }
+                }
+            },
+        ),
+        listOf(
+            PortCommand("Move…", "swap_horiz") {
+                session.select(row.path)
+                openMoveSelectionDialog(session, "move")
+            },
+            PortCommand("Duplicate…", "content_copy") {
+                session.select(row.path)
+                openMoveSelectionDialog(session, "duplicate")
+            },
+            PortCommand("Delete…", "delete") {
+                session.select(row.path)
+                session.showDialog(
+                    DialogState.DeleteSelection,
+                    mapOf("paths" to row.path),
+                )
+            },
+        ),
+    )
 }
 
 @Composable

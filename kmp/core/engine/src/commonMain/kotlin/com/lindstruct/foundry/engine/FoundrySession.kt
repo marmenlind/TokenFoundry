@@ -305,7 +305,16 @@ class FoundrySession(
     }
 
     suspend fun start() {
-        platform.bindPaste(::pasteText)
+        platform.bindPaste { text ->
+            val gridCanPaste = gridFocused &&
+                dialog == null &&
+                reviews.pending == null &&
+                inline == null &&
+                reviews.conflict == null &&
+                sync.incomingReview == null &&
+                repo.project?.resolver == null
+            if (gridCanPaste) pasteText(text)
+        }
         platform.bindLocationChanges(::applyLocation)
         var launch = obj()
         try {

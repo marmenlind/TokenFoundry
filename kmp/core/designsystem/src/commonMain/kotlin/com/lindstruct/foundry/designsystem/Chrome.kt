@@ -88,6 +88,8 @@ fun ReferenceMenu(
     sections: List<List<PortCommand>>,
     icon: String? = null,
     outlined: Boolean = false,
+    enabled: Boolean = true,
+    showLabel: Boolean = false,
     compact: Boolean = true,
     triggerModifier: Modifier = Modifier,
     onOpen: () -> Unit = {},
@@ -95,24 +97,11 @@ fun ReferenceMenu(
     val shortcuts = LocalShortcutUi.current
     val modalOpen = LocalMaterialListModalState.current
     var expanded by remember { mutableStateOf(false) }
-    val listKeys = LocalMaterialListKeyRouter.current
-
-    DisposableEffect(expanded, listKeys) {
-        // Snapshot the registration; expanded can change before disposal runs.
-        val counted = expanded
-        if (counted) listKeys?.let { it.menus++ }
-        onDispose { if (counted) listKeys?.let { it.menus-- } }
-    }
 
     val focus = remember { FocusRequester() }
-    val commands = sections.flatten()
-    val keys = commandKeys(commands.map { it.label })
-    val itemFocus = remember(commands.size) { commands.map { FocusRequester() } }
-    var current by remember { mutableIntStateOf(0) }
     val focusManager = LocalFocusManager.current
     val parentList = LocalMaterialList.current
     var tabDirection by remember { mutableStateOf<FocusDirection?>(null) }
-    var menuAltTap by remember { mutableStateOf(false) }
 
     LaunchedEffect(expanded, tabDirection) {
         if (!expanded && tabDirection != null) {
@@ -133,17 +122,10 @@ fun ReferenceMenu(
             restoreAfterDialog = false
         }
     }
-    LaunchedEffect(shortcuts.menuTarget) {
-        if (shortcuts.menuTarget == label) {
+    LaunchedEffect(shortcuts.menuTarget, enabled) {
+        if (enabled && shortcuts.menuTarget == label) {
             onOpen()
             expanded = true
-        }
-    }
-    LaunchedEffect(expanded) {
-        if (expanded) {
-            current = commands.indexOfFirst { it.enabled }.coerceAtLeast(0)
-            withFrameNanos { }
-            itemFocus.getOrNull(current)?.requestFocus()
         }
     }
 
@@ -153,12 +135,135 @@ fun ReferenceMenu(
         if (restore) focus.requestFocus()
     }
 
+    Box {
+        if (outlined || showLabel) {
+            ActionButton(
+                label = label,
+                icon = icon,
+                outlined = outlined,
+                enabled = enabled,
+                compact = compact,
+                modifier = triggerModifier
+                    .materialListAction(enabled, onActivate = {
+                        onOpen()
+                        expanded = true
+                    })
+                    .focusRequester(focus),
+                action = {
+                    onOpen()
+                    expanded = true
+                },
+            )
+        } else if (icon == null) {
+            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 32.dp) {
+                Surface(
+                    onClick = {
+                        onOpen()
+                        expanded = true
+                    },
+                    enabled = enabled,
+                    shape = CircleShape,
+                    color = if (expanded) {
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                    } else {
+                        Color.Transparent
+                    },
+                    contentColor = if (enabled) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                    },
+                    modifier = triggerModifier
+                        .materialListAction(enabled, onActivate = {
+                            onOpen()
+                            expanded = true
+                        })
+                        .height(32.dp)
+                        .focusRequester(focus),
+                ) {
+                    Box(Modifier.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
+                        Text(label, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                    }
+                }
+            }
+        } else {
+            ActionIcon(
+                name = icon,
+                label = label,
+                enabled = enabled,
+                modifier = triggerModifier.focusRequester(focus),
+                action = {
+                    onOpen()
+                    expanded = true
+                },
+            )
+        }
+        if (shortcuts.keyTips && shortcuts.menuTarget == null && shortcuts.tipGroup == null) {
+            val tip = mapOf(
+                "File" to "F",
+                "Edit" to "E",
+                "View" to "I",
+                "Help" to "K",
+                "Group actions" to "H",
+            )[label]
+            tip?.let { KeyTip(it, Modifier.align(Alignment.TopEnd)) }
+        }
+        ReferenceMenuPopup(
+            expanded = expanded,
+            sections = sections,
+            onDismiss = { close(false) },
+            onCancel = { close(true) },
+            onBeforeActivate = { close(true) },
+            onAfterActivate = { restoreAfterDialog = modalOpen() },
+            onTab = { shift ->
+                tabDirection = if (shift) FocusDirection.Previous else FocusDirection.Next
+                close(false)
+            },
+        )
+    }
+}
+
+/** Keyboard-accessible dropdown menu popup used by both toolbar triggers and grid context menus. */
+@Composable
+fun ReferenceMenuPopup(
+    expanded: Boolean,
+    sections: List<List<PortCommand>>,
+    onDismiss: () -> Unit,
+    onCancel: () -> Unit = onDismiss,
+    onBeforeActivate: () -> Unit = onDismiss,
+    onAfterActivate: () -> Unit = {},
+    onTab: ((Boolean) -> Unit)? = null,
+) {
+    val shortcuts = LocalShortcutUi.current
+    val listKeys = LocalMaterialListKeyRouter.current
+
+    DisposableEffect(expanded, listKeys) {
+        // Snapshot the registration; expanded can change before disposal runs.
+        val counted = expanded
+        if (counted) listKeys?.let { it.menus++ }
+        onDispose { if (counted) listKeys?.let { it.menus-- } }
+    }
+
+    val commands = sections.flatten()
+    val keys = commandKeys(commands.map { it.label })
+    val itemFocus = remember(commands.size) { commands.map { FocusRequester() } }
+    var current by remember { mutableIntStateOf(0) }
+    var menuAltTap by remember { mutableStateOf(false) }
+
+    LaunchedEffect(expanded) {
+        if (expanded) {
+            current = commands.indexOfFirst { it.enabled }.coerceAtLeast(0)
+            withFrameNanos { }
+            itemFocus.getOrNull(current)?.requestFocus()
+        }
+    }
+
     fun activate(index: Int) {
         if (commands[index].enabled) {
-            close()
+            onBeforeActivate()
             shortcuts.dismissKeyTips()
             commands[index].action()
-            restoreAfterDialog = modalOpen()
+            onAfterActivate()
         }
     }
 
@@ -176,13 +281,12 @@ fun ReferenceMenu(
         menuAltTap = false
         shortcuts.keyboardNavigation = true
         if (event.key == Key.Escape) {
-            close()
+            onCancel()
             return true
         }
-        if (event.key == Key.Tab) {
+        if (event.key == Key.Tab && onTab != null) {
             shortcuts.dismissKeyTips()
-            tabDirection = if (event.isShiftPressed) FocusDirection.Previous else FocusDirection.Next
-            close(false)
+            onTab(event.isShiftPressed)
             return true
         }
         val enabled = commands.indices.filter { commands[it].enabled }
@@ -211,130 +315,63 @@ fun ReferenceMenu(
         return false
     }
 
-    Box {
-        if (outlined) {
-            ActionButton(
-                label = label,
-                icon = icon,
-                outlined = true,
-                compact = compact,
-                modifier = triggerModifier
-                    .materialListAction(onActivate = {
-                        onOpen()
-                        expanded = true
-                    })
-                    .focusRequester(focus),
-                action = {
-                    onOpen()
-                    expanded = true
-                },
-            )
-        } else if (icon == null) {
-            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 32.dp) {
-                Surface(
-                    onClick = {
-                        onOpen()
-                        expanded = true
-                    },
-                    shape = CircleShape,
-                    color = if (expanded) {
-                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
-                    } else {
-                        Color.Transparent
-                    },
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    modifier = triggerModifier
-                        .materialListAction(onActivate = {
-                            onOpen()
-                            expanded = true
-                        })
-                        .height(32.dp)
-                        .focusRequester(focus),
-                ) {
-                    Box(Modifier.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
-                        Text(label, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
-                    }
-                }
-            }
-        } else {
-            ActionIcon(
-                name = icon,
-                label = label,
-                modifier = triggerModifier.focusRequester(focus),
-                action = {
-                    onOpen()
-                    expanded = true
-                },
-            )
-        }
-        if (shortcuts.keyTips && shortcuts.menuTarget == null && shortcuts.tipGroup == null) {
-            val tip = mapOf(
-                "File" to "F",
-                "Edit" to "E",
-                "View" to "I",
-                "Help" to "K",
-                "Group actions" to "H",
-            )[label]
-            tip?.let { KeyTip(it, Modifier.align(Alignment.TopEnd)) }
-        }
-        val nonEmptySections = sections.filter { it.isNotEmpty() }
-        val totalCommands = nonEmptySections.sumOf { it.size }
-        DropdownMenuPopup(
-            expanded = expanded,
-            onDismissRequest = {
+    val nonEmptySections = sections.filter { it.isNotEmpty() }
+    val totalCommands = nonEmptySections.sumOf { it.size }
+    DropdownMenuPopup(
+        expanded = expanded,
+        onDismissRequest = {
+            shortcuts.dismissKeyTips()
+            onDismiss()
+        },
+        properties = PopupProperties(focusable = expanded, dismissOnBackPress = false),
+        modifier = Modifier
+            .onPreviewKeyEvent(::menuKey)
+            .onPointerEvent(PointerEventType.Press, PointerEventPass.Initial) {
                 shortcuts.dismissKeyTips()
-                close(false)
+                shortcuts.keyboardNavigation = false
             },
-            properties = PopupProperties(focusable = expanded, dismissOnBackPress = false),
-            modifier = Modifier
-                .onPreviewKeyEvent(::menuKey)
-                .onPointerEvent(PointerEventType.Press, PointerEventPass.Initial) {
-                    shortcuts.dismissKeyTips()
-                    shortcuts.keyboardNavigation = false
-                },
-        ) {
-            if (nonEmptySections.isNotEmpty()) {
-                DropdownMenuGroup(
-                    shapes = MenuDefaults.groupShape(0, 1),
-                ) {
-                    var index = 0
-                    nonEmptySections.forEachIndexed { sectionIndex, section ->
-                        if (sectionIndex > 0) {
-                            HorizontalDivider(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
-                        }
-                        section.forEach { command ->
-                            val commandIndex = index++
-                            val key = keys[commandIndex]
-                            DropdownMenuItem(
-                                onClick = { activate(commandIndex) },
-                                text = { Text(command.label) },
-                                shape = MenuDefaults.itemShape(commandIndex, totalCommands).shape,
-                                leadingIcon = { Symbol(command.icon) },
-                                trailingContent = when {
-                                    shortcuts.keyTips -> { { KeyTip(key) } }
-                                    command.shortcut.isNotEmpty() -> {
-                                        {
-                                            Text(
-                                                command.shortcut,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
+    ) {
+        if (nonEmptySections.isNotEmpty()) {
+            DropdownMenuGroup(
+                shapes = MenuDefaults.groupShape(0, 1),
+            ) {
+                var index = 0
+                nonEmptySections.forEachIndexed { sectionIndex, section ->
+                    if (sectionIndex > 0) {
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                    }
+                    section.forEach { command ->
+                        val commandIndex = index++
+                        val key = keys[commandIndex]
+                        DropdownMenuItem(
+                            onClick = { activate(commandIndex) },
+                            text = { Text(command.label) },
+                            shape = MenuDefaults.itemShape(commandIndex, totalCommands).shape,
+                            leadingIcon = { Symbol(command.icon) },
+                            trailingContent = when {
+                                shortcuts.keyTips -> { { KeyTip(key) } }
+                                command.shortcut.isNotEmpty() -> {
+                                    {
+                                        Text(
+                                            command.shortcut,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
                                     }
-                                    else -> null
-                                },
-                                supportingText = if (command.supporting.isNotEmpty()) {
-                                    { Text(command.supporting) }
-                                } else {
-                                    null
-                                },
-                                enabled = command.enabled,
-                                modifier = Modifier
-                                    .focusRequester(itemFocus[commandIndex])
-                                    .onFocusChanged { if (it.isFocused) current = commandIndex }
-                                    .onPreviewKeyEvent(::menuKey),
-                            )
-                        }
+                                }
+                                else -> null
+                            },
+                            supportingText = if (command.supporting.isNotEmpty()) {
+                                { Text(command.supporting) }
+                            } else {
+                                null
+                            },
+                            enabled = command.enabled,
+                            modifier = Modifier
+                                .focusRequester(itemFocus[commandIndex])
+                                .onFocusChanged { if (it.isFocused) current = commandIndex }
+                                .onPreviewKeyEvent(::menuKey),
+                        )
                     }
                 }
             }

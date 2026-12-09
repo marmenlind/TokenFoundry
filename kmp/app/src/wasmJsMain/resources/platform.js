@@ -86,6 +86,12 @@ globalThis.FoundryPlatform = (() => {
   addEventListener('popstate', () => { locationHandler?.(location.pathname); });
   addEventListener('paste', event => {
     if (!gridClipboard || !pasteHandler) return;
+    const target = event.target;
+    if (
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      target?.isContentEditable
+    ) return;
     const text = event.clipboardData?.getData('text/plain');
     if (text) { event.preventDefault(); pasteHandler(text); }
   });
