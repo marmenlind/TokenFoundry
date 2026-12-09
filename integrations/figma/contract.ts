@@ -1,5 +1,6 @@
 import { isNativeOptions, isNativeTarget } from './native-mapping.ts';
 import type { NativeOptions, NativeTarget } from './native-mapping.ts';
+import { isValidVariableScope, type TokenVariableScope } from './scopes.ts';
 import { isJsonValue, isRecord, isUnknownArray } from '../../lib/json.ts';
 import type { JsonValue } from '../../lib/json.ts';
 import { isFigmaEasing, isCubicEasing } from './easing.ts';
@@ -27,6 +28,20 @@ export interface VariableRow {
   projection?: 'exact' | 'approximate';
   projectionReason?: string;
   scale?: number;
+  scopes?: TokenVariableScope[];
+  hiddenFromPublishing?: boolean;
+}
+export interface StyleRow {
+  path: string;
+  name: string;
+  file: string;
+  description: string;
+  sourceType: 'typography' | 'shadow' | 'gradient';
+  styleType: 'TEXT' | 'EFFECT' | 'PAINT';
+  hiddenFromPublishing?: boolean;
+  value: JsonValue;
+  bindings?: Record<string, string>;
+  rootFontSize?: number;
 }
 export interface FigmaBundle {
   format: 'token-foundry/figma';
@@ -36,6 +51,7 @@ export interface FigmaBundle {
   revision: string;
   files: SourceFile[];
   variables: VariableRow[];
+  styles?: StyleRow[];
   unsupported: { path: string; reason: string }[];
 }
 export interface TokenProposal {
@@ -92,13 +108,27 @@ export function isVariableRow(value: unknown): value is VariableRow {
     (value['projection'] === undefined || value['projection'] === 'exact' || value['projection'] === 'approximate') &&
     (value['projectionReason'] === undefined || typeof value['projectionReason'] === 'string') &&
     (value['scale'] === undefined || typeof value['scale'] === 'number' && Number.isFinite(value['scale']) && value['scale'] > 0) &&
+    (value['scopes'] === undefined || isUnknownArray(value['scopes']) && value['scopes'].every(isValidVariableScope)) &&
+    (value['hiddenFromPublishing'] === undefined || typeof value['hiddenFromPublishing'] === 'boolean') &&
     (value['alias'] === undefined || typeof value['alias'] === 'string') && (value['unit'] === undefined || typeof value['unit'] === 'string');
+}
+export function isStyleRow(value: unknown): value is StyleRow {
+  return isRecord(value) &&
+    ['path', 'name', 'file', 'description'].every(key => typeof value[key] === 'string') &&
+    (value['sourceType'] === 'typography' && value['styleType'] === 'TEXT' ||
+      value['sourceType'] === 'shadow' && value['styleType'] === 'EFFECT' ||
+      value['sourceType'] === 'gradient' && value['styleType'] === 'PAINT') &&
+    (value['hiddenFromPublishing'] === undefined || typeof value['hiddenFromPublishing'] === 'boolean') &&
+    isJsonValue(value['value']) &&
+    (value['bindings'] === undefined || isRecord(value['bindings']) && Object.values(value['bindings']).every(item => typeof item === 'string')) &&
+    (value['rootFontSize'] === undefined || typeof value['rootFontSize'] === 'number' && Number.isFinite(value['rootFontSize']) && value['rootFontSize'] > 0);
 }
 export function isBundle(value: unknown): value is FigmaBundle {
   return isRecord(value) && typeof value['name'] === 'string' && sourceFiles(value['files']) && value['format'] === 'token-foundry/figma' && value['version'] === 1 &&
     typeof value['revision'] === 'string' && /^[a-f0-9]{64}$/u.test(value['revision']) &&
     (value['nativeOptions'] === undefined || isNativeOptions(value['nativeOptions'])) &&
     isUnknownArray(value['variables']) && value['variables'].every(isVariableRow) &&
+    (value['styles'] === undefined || isUnknownArray(value['styles']) && value['styles'].every(isStyleRow)) &&
     isUnknownArray(value['unsupported']) && value['unsupported'].every(row => isRecord(row) && typeof row['path'] === 'string' && typeof row['reason'] === 'string');
 }
 export function isTokenProposal(value: unknown): value is TokenProposal {

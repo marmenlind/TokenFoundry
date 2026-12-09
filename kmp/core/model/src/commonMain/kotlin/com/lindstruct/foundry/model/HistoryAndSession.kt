@@ -2,8 +2,6 @@ package com.lindstruct.foundry.model
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -99,6 +97,10 @@ data class ProjectSession(
     val gridPage: Int = 0,
     val inspectorOpen: Boolean = false,
     val groupsVisible: Boolean = true,
+    val quickFilter: String = "",
+    val fileFilter: String = "",
+    val sortColumn: String = "",
+    val sortDescending: Boolean = false,
 )
 
 @Serializable
@@ -270,12 +272,31 @@ fun applyReviewed(
 fun filteredRows(view: WorkspaceView, project: ProjectSession): List<TokenSummary> {
     val terms = project.query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
     val groupPrefix = if (project.group.isEmpty()) "" else project.group + "."
-    return view.rows.filter { token ->
+    val filtered = view.rows.filter { token ->
         (!project.onlyUnresolved || token.issue.isNotEmpty()) &&
             (project.group.isEmpty() || token.path == project.group || token.path.startsWith(groupPrefix)) &&
             (project.typeFilter.isEmpty() || project.typeFilter == token.type) &&
+            (project.fileFilter.isEmpty() || project.fileFilter == token.file) &&
+            when (project.quickFilter) {
+                "aliases" -> token.isAlias || token.isStructuredRef
+                "deprecated" -> token.deprecated
+                "overrides" -> token.overrides
+                "inherited" -> token.inherited
+                else -> true
+            } &&
             (terms.isEmpty() || terms.all { it in token.searchKey })
     }
+    if (project.sortColumn.isEmpty()) return filtered
+    val comparator = compareBy<TokenSummary, String>(String.CASE_INSENSITIVE_ORDER) { token ->
+        when (project.sortColumn) {
+            "Value" -> token.displayValue.ifEmpty { token.input }
+            "Resolved" -> token.displayResolved.ifEmpty { token.resolvedInput }
+            "Type" -> token.type
+            "Description" -> token.description
+            else -> token.path
+        }
+    }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.path }
+    return if (project.sortDescending) filtered.sortedWith(comparator.reversed()) else filtered.sortedWith(comparator)
 }
 
 fun projectCopyKey(project: ProjectSession): String =

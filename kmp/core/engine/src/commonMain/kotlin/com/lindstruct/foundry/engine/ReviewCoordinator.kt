@@ -4,12 +4,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.lindstruct.foundry.model.ConflictRequest
-import com.lindstruct.foundry.model.DialogState
 import com.lindstruct.foundry.model.DomainFailure
 import com.lindstruct.foundry.model.FolderObservation
 import com.lindstruct.foundry.model.PendingReview
 import com.lindstruct.foundry.model.SavedReview
-import com.lindstruct.foundry.model.Snapshot
 import com.lindstruct.foundry.model.Source
 import com.lindstruct.foundry.model.WorkspaceRoute
 import com.lindstruct.foundry.model.WorkspaceView
@@ -247,12 +245,30 @@ class ReviewCoordinator(
             val current = checkNotNull(repo.view)
             val next = applyReviewed(p, transaction, current.revision)
             val dialogKey = currentDialogKey().orEmpty()
+            val remap = transaction.review.structure?.paths
+                .orEmpty()
+                .filter { !it.to.isNullOrEmpty() && it.from.isNotEmpty() }
+                .associate { it.from to it.to!! }
+            val validPaths = transaction.review.view.rows.mapTo(HashSet()) { it.path }
+            fun remapAndFilter(path: String): String? {
+                val mapped = remap[path] ?: path
+                return mapped.takeIf { it in validPaths }
+            }
+            val nextChecked = next.grid.checked.mapNotNull(::remapAndFilter).toSet()
+            val mappedActive = remapAndFilter(next.grid.path).orEmpty()
+            val resolvedActive = transaction.review.path.takeIf { it.isNotEmpty() && it in validPaths }
+                ?: mappedActive
+            val nextAnchor = next.grid.anchor?.let(::remapAndFilter)
             repo.updateProject(refresh = true) {
                 next.copy(
                     savedReview = null,
                     activeForm = null,
                     forms = next.forms - dialogKey,
-                    grid = next.grid.copy(path = transaction.review.path.ifEmpty { next.grid.path }),
+                    grid = next.grid.copy(
+                        path = resolvedActive,
+                        checked = nextChecked,
+                        anchor = nextAnchor,
+                    ),
                     repository = pendingRepository ?: next.repository,
                     cloud = pendingCloud ?: next.cloud,
                     sharedBasis = pendingCloud?.get("draft")?.jsonObject?.get("files")?.let {
@@ -341,6 +357,7 @@ class ReviewCoordinator(
             target.history.current,
             resolver = target.resolver,
             contexts = target.contexts,
+            layer = target.editingSet,
         )
         pending = PendingReview(review, checkNotNull(repo.view).revision, save = true)
         rememberReview()
@@ -388,7 +405,14 @@ class ReviewCoordinator(
                 ),
             )
             try {
-                val review = engine.review("latest", snapshot, args)
+                val review = engine.review(
+                    "latest",
+                    snapshot,
+                    args,
+                    resolver = p.resolver,
+                    contexts = p.contexts,
+                    layer = p.editingSet,
+                )
                 pending = PendingReview(review, current.revision, save = true)
                 rememberReview()
             } catch (failure: DomainFailure) {

@@ -18,7 +18,36 @@ import { forgetConnection, rememberConnection, restoreConnection } from './conne
 import { identifySubmission, isOlderReceipt } from '../integrations/figma/submission.ts';
 import { observeSubmission } from './submission-state.ts';
 import { isAllowedFoundryOrigin } from '../integrations/figma/transport.ts';
-import { isCuratedFigmaVariable, variableScopes } from '../integrations/figma/scopes.ts';
+import { variableScopes } from '../integrations/figma/scopes.ts';
+import { syncCompositeStyles } from './styles-sync.ts';
+import {
+  applyTokenToSelection,
+  detachTokenBinding,
+  inspectNodeSelection,
+  selectMatchingLayers,
+  swapTokenBindings,
+} from './canvas-binding.ts';
+import type { ApplyTargetProperty, CanvasScope } from './ui-types.ts';
+
+const VALID_APPLY_PROPERTIES: readonly ApplyTargetProperty[] = [
+  'fills', 'add-fill', 'strokes', 'strokeWeight', 'cornerRadius', 'topLeftRadius', 'topRightRadius',
+  'bottomLeftRadius', 'bottomRightRadius', 'padding', 'paddingX', 'paddingY', 'paddingTop', 'paddingRight',
+  'paddingBottom', 'paddingLeft', 'itemSpacing', 'counterAxisSpacing', 'width', 'height', 'sizeBoth',
+  'minWidth', 'maxWidth', 'minHeight', 'maxHeight', 'opacity', 'fontFamily', 'fontWeight', 'fontSize',
+  'lineHeight', 'letterSpacing', 'textStyle', 'effectStyle', 'fillStyle', 'strokeStyle', 'border', 'strokeStyleToken',
+];
+function isApplyProperty(value: unknown): value is ApplyTargetProperty {
+  return VALID_APPLY_PROPERTIES.some(item => item === value);
+}
+function parseBindingKind(value: unknown): 'variable' | 'style' | undefined {
+  return value === 'variable' ? 'variable' : value === 'style' ? 'style' : undefined;
+}
+function parseStyleType(value: unknown): 'TEXT' | 'EFFECT' | 'PAINT' | undefined {
+  return value === 'TEXT' ? 'TEXT' : value === 'EFFECT' ? 'EFFECT' : value === 'PAINT' ? 'PAINT' : undefined;
+}
+function parseCanvasScope(value: unknown): CanvasScope | undefined {
+  return value === 'selection' ? 'selection' : value === 'subtree' ? 'subtree' : value === 'page' ? 'page' : undefined;
+}
 
 const owner = 'foundry-token-path';
 const initialOwner = 'foundry-import-initial';
@@ -200,6 +229,9 @@ async function finishMapped(next: FigmaBundle, review: MappingReview, choices: M
   activateWorkspace(workspace);
   if (receipt && !authoredBase && (sourceBase || await readSourceAcknowledgement(figma, workspaceId))) await saveSourceAcknowledgement(figma, { bundle: next, receipt: receipt.id, workspace: workspaceId });
   await saveBundleAsync(next, receipt?.id, authoredBase); consumedHere = !!receipt;
+  const mappedCurrent = await managed();
+  const styleResult = await syncCompositeStyles(next, mappedCurrent.rows);
+  if (styleResult.warnings.length) figma.notify(styleResult.warnings[0] ?? 'Some composite styles skipped.', { timeout: 6000 });
   finishMapping(); pendingMapping = undefined; sourceEditing = false; libraryPull = false; conceptFile = false;
   figma.commitUndo(); await inspect();
   post({ type: journal.sourceEdit ? 'source-edited' : 'pulled', revision: next.revision, count: next.variables.length }, { origin: '*' });
@@ -233,7 +265,7 @@ async function pull(next: FigmaBundle, choices?: readonly PullChoice[], expected
   if (readJournal() && !journal) throw new Error('Resume the interrupted pull before importing another snapshot.');
   post({ type: 'progress', message: 'Reading existing Figma variables…' }, { origin: '*' });
   if (next.format !== 'token-foundry/figma' || next.version !== 1 || !/^[a-f0-9]{64}$/u.test(next.revision)) throw new Error('Invalid Foundry snapshot.');
-  const { collection: existing, rows } = await managed();
+  const { collection: existing, rows, all: existingAll } = await managed();
   post({ type: 'progress', message: 'Checking ' + next.variables.length + ' source mappings…' }, { origin: '*' });
   if (existing && existing.modes.length !== 1) throw new Error('The source has one context, but Figma has additional modes. Map them explicitly before syncing.');
   const local = existing ? localValues(rows, existing.defaultModeId, journal ? next : undefined) : new Map<string, LocalValue>();
@@ -344,6 +376,7 @@ async function pull(next: FigmaBundle, choices?: readonly PullChoice[], expected
   const mode = collection.defaultModeId;
   if (!existing) collection.renameMode(mode, 'Source');
   const previous = new Map(bundle?.variables.map(row => [row.path, row]) ?? []);
+  const claimedVars = new Set([...rows.values()].map(item => item.id));
   const totalSteps = next.variables.length * 2;
   const batchSize = 25;
   let progressAt = Date.now();
@@ -364,7 +397,11 @@ async function pull(next: FigmaBundle, choices?: readonly PullChoice[], expected
   await runInBatches((batch, prepared) => {
     for (const row of batch) {
       const previousVariable = rows.get(row.path);
-      const variable = previousVariable ?? figma.variables.createVariable(row.name, collection, row.type);
+      const adoptedExisting = !previousVariable && existing && !hasMappedVariables()
+        ? existingAll.find(v => !v.remote && v.variableCollectionId === existing.id && !v.getPluginData(owner) && v.name === row.name && v.resolvedType === row.type && !claimedVars.has(v.id))
+        : undefined;
+      if (adoptedExisting) claimedVars.add(adoptedExisting.id);
+      const variable = previousVariable ?? adoptedExisting ?? figma.variables.createVariable(row.name, collection, row.type);
       const expectedDescription = row.description + '\nSource: ' + row.file + ' · ' + row.path;
       if (metadataCurrent && sameSourceValue(previous.get(row.path), row) && variable.name === row.name && variable.description === expectedDescription) continue;
       variable.setPluginData(owner, row.path);
@@ -377,7 +414,7 @@ async function pull(next: FigmaBundle, choices?: readonly PullChoice[], expected
       variable.description = expectedDescription;
       // Motion variables reject the scopes setter, including an empty array.
       if (row.type !== 'TIMING' && row.type !== 'EASING') variable.scopes = scopes(row);
-      variable.hiddenFromPublishing = !isCuratedFigmaVariable(row.path);
+      variable.hiddenFromPublishing = row.hiddenFromPublishing === true;
       rows.set(row.path, variable);
     }
     const now = Date.now();
@@ -402,7 +439,7 @@ async function pull(next: FigmaBundle, choices?: readonly PullChoice[], expected
         else if (isFigmaValue(value)) writeNative(variable, mode, value, numberScale(row.path, next));
         else throw new Error('The pull alias is missing: ' + row.path);
       }
-      variable.hiddenFromPublishing = !isCuratedFigmaVariable(row.path);
+      variable.hiddenFromPublishing = row.hiddenFromPublishing === true;
       if (variable.getPluginData(initialOwner)) variable.setPluginData(initialOwner, '');
     }
     const now = Date.now();
@@ -416,6 +453,8 @@ async function pull(next: FigmaBundle, choices?: readonly PullChoice[], expected
     variable.description = 'Removed from source. Kept to preserve existing component bindings.\n' + variable.description;
     variable.hiddenFromPublishing = true;
   }
+  const styleResult = await syncCompositeStyles(next, rows);
+  if (styleResult.warnings.length) figma.notify(styleResult.warnings[0] ?? 'Some composite styles skipped.', { timeout: 6000 });
   collection.setPluginData('foundry-mapping-version', mappingVersion);
   if (targetWorkspace !== undefined) activateWorkspace(targetWorkspace);
   if (receipt && !pendingSourceBase && (sourceBase || await readSourceAcknowledgement(figma, workspaceId))) await saveSourceAcknowledgement(figma, { bundle: next, receipt: receipt.id, workspace: workspaceId });
@@ -435,16 +474,17 @@ async function inspectSelection() {
   let document = figma.root.getPluginData('foundry-document-identity') || figma.fileKey;
   if (!document) { document = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2); figma.root.setPluginData('foundry-document-identity', document); }
   const selection = figma.currentPage?.selection ?? [];
-  const selected = await Promise.all(selection.map(async node => {
-    const bindings = 'boundVariables' in node && node.boundVariables ? Object.entries(node.boundVariables) : [];
-    const tokens = await Promise.all(bindings.flatMap(([field, values]) => (Array.isArray(values) ? values : [values]).flatMap((value: unknown) =>
-      isRecord(value) && value['type'] === 'VARIABLE_ALIAS' && typeof value['id'] === 'string' ? [{ field, id: value['id'] }] : [])).map(async binding => {
-      const variable = await figma.variables.getVariableByIdAsync(binding.id);
-      return { field: binding.field, path: variable?.getPluginData(owner) || variable?.name || 'Unavailable variable', remote: variable?.remote ?? false };
-    }));
-    return { id: node.id, name: node.name, type: node.type, tokens };
-  }));
+  const selected = await inspectNodeSelection(selection, owner);
   post({ type: 'document', document, fileKey: figma.fileKey ?? '', name: figma.root.name || 'Figma file', selection: selected }, { origin: '*' });
+}
+
+function isAdoptableVariable(variable: Variable): boolean {
+  if (variable.remote || variable.getPluginData(owner) || variable.getPluginData('foundry-retired-name')) return false;
+  if (variable.resolvedType === 'COLOR' || variable.resolvedType === 'FLOAT') return true;
+  if (variable.resolvedType === 'STRING') {
+    return !variable.scopes.length || variable.scopes.includes('FONT_FAMILY') || variable.scopes.includes('ALL_SCOPES');
+  }
+  return false;
 }
 
 async function inspect() {
@@ -489,15 +529,36 @@ if (sourceBase && bundle) changed += sourceBase.files.filter(file => bundle?.fil
       ...(sourceBase ? { sourceBase } : {}),
     });
   }
+  const localCollections = await figma.variables.getLocalVariableCollectionsAsync();
+  const mappedIds = new Set([...rows.values()].map(variable => variable.id));
+  const managedCollectionIds = new Set([
+    ...localCollections.filter(item => item.getPluginData(collectionOwner) === '1').map(item => item.id),
+    ...(collection ? [collection.id] : []),
+    ...[...rows.values()].map(variable => variable.variableCollectionId),
+  ]);
+  const unmappedVariables = bundle && !conceptFile
+    ? management.all
+        .filter(variable => managedCollectionIds.has(variable.variableCollectionId) && !mappedIds.has(variable.id) && isAdoptableVariable(variable))
+        .map(variable => ({ id: variable.id, name: variable.name, description: variable.description, resolvedType: variable.resolvedType, variableCollectionId: variable.variableCollectionId, scopes: variable.scopes, hiddenFromPublishing: variable.hiddenFromPublishing, valuesByMode: variable.valuesByMode }))
+    : [];
+  const unmappedCollections = unmappedVariables.length
+    ? localCollections
+        .filter(item => unmappedVariables.some(variable => variable.variableCollectionId === item.id))
+        .map(item => ({ id: item.id, name: item.name, defaultModeId: item.defaultModeId, modes: item.modes.map(mode => ({ modeId: mode.modeId, name: mode.name })) }))
+    : [];
+  const mappedVariablePaths = unmappedVariables.length
+    ? [...rows].map(([path, variable]) => ({ id: variable.id, path }))
+    : [];
   post({ type: 'state', ...(bundleUnchanged ? { bundleUnchanged: true } : { bundle }), ...(sourceBase ? (sourceBaseUnchanged ? { sourceBaseUnchanged: true } : { sourceBase }) : {}), changed, acknowledgedReceipt: lastReceipt, intentId, intentSequence,
     local: [...local].map(([path, value]) => ({ path, value })), collectionId: collection?.id,
+    ...(unmappedVariables.length ? { unmappedVariables, unmappedCollections, mappedVariablePaths } : {}),
     unmappedModes: await unmappedModes(rows, cellCache), recovery: !!mappingJournal() || !!readJournal() || figma.root.getPluginData('foundry-operation') !== '', unitConflicts, ...(issue ? { issue } : {}) }, { origin: '*' });
-  post({ type: 'native-collections', collections: (await figma.variables.getLocalVariableCollectionsAsync()).map(item => ({ id: item.id, name: item.name, modes: item.modes, variableCount: management.all.filter(variable => !variable.remote && variable.variableCollectionId === item.id).length })) }, { origin: '*' });
+  post({ type: 'native-collections', collections: localCollections.map(item => ({ id: item.id, name: item.name, modes: item.modes, variableCount: management.all.filter(variable => !variable.remote && variable.variableCollectionId === item.id).length })) }, { origin: '*' });
   const sourcePaths = new Set(bundle?.variables.map(row => row.path));
   post({ type: 'library-available', name: libraryAdapter?.name ?? '', compatible: !!bundle && !!libraryAdapter && (libraryAdapter.required ?? []).every(path => sourcePaths.has(path)) }, { origin: '*' });
 }
 
-async function handle(message: { type?: string; bundle?: FigmaBundle; path?: string; value?: FigmaValue; expected?: LocalValue; revision?: string; sourceProposal?: TokenProposal; nativeValues?: StoredValues; sourceRevision?: string; expectedNative?: number; id?: string; origin?: string; choices?: PullChoice[]; acknowledgement?: FigmaAcknowledgement; connection?: string; workspace?: string; name?: string; expires?: number; concept?: boolean; sourceForms?: SourceForm[]; switch?: { revision: string; sourceRevision?: string; nativeValues: StoredValues }; sourceBase?: FigmaBundle; mappingChoices?: MappingChoice[]; serial?: number; primaryCollectionId?: string; variableByGroup?: Record<string, string> }) {
+async function handle(message: { type?: string; bundle?: FigmaBundle; path?: string; value?: FigmaValue; expected?: LocalValue; revision?: string; sourceProposal?: TokenProposal; nativeValues?: StoredValues; sourceRevision?: string; expectedNative?: number; id?: string; origin?: string; choices?: PullChoice[]; acknowledgement?: FigmaAcknowledgement; connection?: string; workspace?: string; name?: string; expires?: number; concept?: boolean; sourceForms?: SourceForm[]; switch?: { revision: string; sourceRevision?: string; nativeValues: StoredValues }; sourceBase?: FigmaBundle; mappingChoices?: MappingChoice[]; serial?: number; primaryCollectionId?: string; variableByGroup?: Record<string, string>; fromPath?: string; fromId?: string; toPath?: string; bindingKind?: 'variable' | 'style'; styleType?: 'TEXT' | 'EFFECT' | 'PAINT'; scope?: CanvasScope; field?: string; property?: ApplyTargetProperty; includeDescendants?: boolean; tokenType?: string; tokenValue?: unknown; tokenPath?: string }) {
   if (message.type === 'pull' && !message.bundle) throw new Error('The source snapshot message is incomplete.');
   if (message.type === 'restore-source-forms' || message.type === 'save-source-forms') {
     try {
@@ -551,7 +612,7 @@ async function handle(message: { type?: string; bundle?: FigmaBundle; path?: str
       type: 'native-variables-snapshot',
       name: figma.root.name || 'Figma tokens',
       collections: collections.map(item => ({ id: item.id, name: item.name, defaultModeId: item.defaultModeId, modes: item.modes.map(mode => ({ modeId: mode.modeId, name: mode.name })) })),
-      variables: variables.filter(variable => !variable.remote).map(variable => ({ id: variable.id, name: variable.name, description: variable.description, resolvedType: variable.resolvedType, variableCollectionId: variable.variableCollectionId, scopes: variable.scopes, valuesByMode: variable.valuesByMode })),
+      variables: variables.filter(variable => !variable.remote).map(variable => ({ id: variable.id, name: variable.name, description: variable.description, resolvedType: variable.resolvedType, variableCollectionId: variable.variableCollectionId, scopes: variable.scopes, hiddenFromPublishing: variable.hiddenFromPublishing, valuesByMode: variable.valuesByMode })),
     }, { origin: '*' });
     return;
   }
@@ -568,7 +629,70 @@ async function handle(message: { type?: string; bundle?: FigmaBundle; path?: str
     return finishMapped(message.bundle, review, choices, undefined, undefined, false, false, '');
   }
   if (message.type === 'pull' && message.bundle && message.concept === false || message.type === 'resume-pull' && readJournal()) libraryPull = true;
-  if (conceptFile && message.type !== 'cancel-pull' && !(libraryPull && ['pull', 'apply-mappings', 'resolve-pull', 'resume-pull'].includes(message.type ?? ''))) throw new Error('Concept files use shared library tokens. Open the library file to edit token definitions.');
+  const isCanvasAction = ['apply-token', 'swap-token', 'detach-binding', 'select-token-layers'].includes(message.type ?? '');
+  if (conceptFile && message.type !== 'cancel-pull' && !isCanvasAction && !(libraryPull && ['pull', 'apply-mappings', 'resolve-pull', 'resume-pull'].includes(message.type ?? ''))) throw new Error('Concept files use shared library tokens. Open the library file to edit token definitions.');
+  if (message.type === 'apply-token' && message.tokenPath && message.tokenType && message.property) {
+    const result = await applyTokenToSelection({
+      path: message.tokenPath,
+      tokenType: message.tokenType,
+      property: message.property,
+      tokenValue: message.tokenValue,
+      includeDescendants: message.includeDescendants === true,
+      ...(bundle ? { bundle } : {}),
+      owner,
+      isConcept: conceptFile,
+    });
+    figma.notify(result.message, result.ok ? undefined : { error: true });
+    await inspect();
+    post({ type: 'canvas-result', action: 'apply-token', ...result }, { origin: '*' });
+    return;
+  }
+  if (message.type === 'swap-token' && message.fromPath && message.toPath && message.bindingKind && message.scope) {
+    const result = await swapTokenBindings({
+      fromPath: message.fromPath,
+      ...(message.fromId ? { fromId: message.fromId } : {}),
+      toPath: message.toPath,
+      kind: message.bindingKind,
+      ...(message.styleType ? { styleType: message.styleType } : {}),
+      scope: message.scope,
+      ...(message.field ? { field: message.field } : {}),
+      ...(bundle ? { bundle } : {}),
+      owner,
+      isConcept: conceptFile,
+    });
+    figma.notify(result.message, result.ok ? undefined : { error: true });
+    await inspect();
+    post({ type: 'canvas-result', action: 'swap-token', ...result }, { origin: '*' });
+    return;
+  }
+  if (message.type === 'detach-binding' && message.path && message.bindingKind && message.scope) {
+    const result = await detachTokenBinding({
+      path: message.path,
+      ...(message.id ? { id: message.id } : {}),
+      kind: message.bindingKind,
+      ...(message.field ? { field: message.field } : {}),
+      scope: message.scope,
+      owner,
+    });
+    figma.notify(result.message, result.ok ? undefined : { error: true });
+    await inspect();
+    post({ type: 'canvas-result', action: 'detach-binding', ...result }, { origin: '*' });
+    return;
+  }
+  if (message.type === 'select-token-layers' && message.path && message.bindingKind) {
+    const result = await selectMatchingLayers({
+      path: message.path,
+      ...(message.id ? { id: message.id } : {}),
+      kind: message.bindingKind,
+      scope: message.scope === 'subtree' ? 'subtree' : 'page',
+      ...(bundle ? { bundle } : {}),
+      owner,
+    });
+    figma.notify(result.message, result.ok ? undefined : { error: true });
+    await inspectSelection();
+    post({ type: 'canvas-result', action: 'select-token-layers', ...result }, { origin: '*' });
+    return;
+  }
   refreshSnapshot();
   if (message.type === 'refresh-mappings' && pendingMapping) { if (pendingMapping.sourceHead !== figma.root.getPluginData('foundry-snapshot-head')) throw new Error('The current source changed. Restart this mapping review.'); const review = await prepareMapping(pendingMapping.next); pendingMapping = { ...pendingMapping, review }; post({ type: 'mapping-review', review }, { origin: '*' }); return; }
   if (message.type === 'apply-mappings' && message.mappingChoices) {
@@ -698,6 +822,9 @@ const receive: MessageEventHandler = (message: unknown) => {
   if (!isRecord(message)) return;
   const type = message['type'];
   if (typeof type !== 'string') return;
+  const bindingKind = parseBindingKind(message['bindingKind']);
+  const styleType = parseStyleType(message['styleType']);
+  const scope = parseCanvasScope(message['scope']);
   const input = { type, ...(isBundle(message['bundle']) ? { bundle: message['bundle'] } : {}),
     ...(isTokenProposal(message['sourceProposal']) ? { sourceProposal: message['sourceProposal'] } : {}),
     ...(typeof message['sourceRevision'] === 'string' ? { sourceRevision: message['sourceRevision'] } : {}),
@@ -724,7 +851,19 @@ const receive: MessageEventHandler = (message: unknown) => {
     ...(typeof message['primaryCollectionId'] === 'string' ? { primaryCollectionId: message['primaryCollectionId'] } : {}),
     ...(isRecord(message['variableByGroup']) && Object.values(message['variableByGroup']).every(value => typeof value === 'string') ? { variableByGroup: Object.fromEntries(Object.entries(message['variableByGroup']).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) } : {}),
     ...(message['acceptDelta'] === true ? { acceptDelta: true } : {}),
-    ...(typeof message['expectedNative'] === 'number' && Number.isFinite(message['expectedNative']) ? { expectedNative: message['expectedNative'] } : {}) };
+    ...(typeof message['expectedNative'] === 'number' && Number.isFinite(message['expectedNative']) ? { expectedNative: message['expectedNative'] } : {}),
+    ...(typeof message['fromPath'] === 'string' ? { fromPath: message['fromPath'] } : {}),
+    ...(typeof message['fromId'] === 'string' ? { fromId: message['fromId'] } : {}),
+    ...(typeof message['toPath'] === 'string' ? { toPath: message['toPath'] } : {}),
+    ...(bindingKind ? { bindingKind } : {}),
+    ...(styleType ? { styleType } : {}),
+    ...(scope ? { scope } : {}),
+    ...(typeof message['field'] === 'string' ? { field: message['field'] } : {}),
+    ...(isApplyProperty(message['property']) ? { property: message['property'] } : {}),
+    ...(typeof message['includeDescendants'] === 'boolean' ? { includeDescendants: message['includeDescendants'] } : {}),
+    ...(typeof message['tokenType'] === 'string' ? { tokenType: message['tokenType'] } : {}),
+    ...('tokenValue' in message ? { tokenValue: message['tokenValue'] } : {}),
+    ...(typeof message['tokenPath'] === 'string' ? { tokenPath: message['tokenPath'] } : {}) };
   queue = queue.then(async () => {
     if (input.acceptDelta && input.client) deltaClients.add(input.client);
     currentRequest = input;

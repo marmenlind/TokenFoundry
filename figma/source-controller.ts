@@ -3,9 +3,10 @@ import systemExample from '../examples/system.tokens.json';
 import componentExample from '../examples/component.tokens.json';
 import { isBundle, type FigmaBundle } from '../integrations/figma/contract.ts';
 import {
+  appendNativeVariablesToWorkspace,
   importNativeVariables,
-  type RawFigmaCollection,
-  type RawFigmaVariable,
+  isRawCollection,
+  isRawVariable,
 } from '../integrations/figma/import-native.ts';
 import { isLocalValue, isPullConflict, type LocalValue, type PullChoice } from '../integrations/figma/merge.ts';
 import { figmaBundle, readBundle } from '../integrations/figma/projection.ts';
@@ -42,33 +43,6 @@ export interface SourceControllerDeps {
   openInSourceView: (request: Omit<SourceOpenRequest, 'id'>) => void;
 }
 
-function isRawCollection(value: unknown): value is RawFigmaCollection {
-  return (
-    isRecord(value) &&
-    typeof value['id'] === 'string' &&
-    typeof value['name'] === 'string' &&
-    typeof value['defaultModeId'] === 'string' &&
-    isUnknownArray(value['modes']) &&
-    value['modes'].every(
-      mode => isRecord(mode) && typeof mode['modeId'] === 'string' && typeof mode['name'] === 'string',
-    )
-  );
-}
-
-function isRawVariable(value: unknown): value is RawFigmaVariable {
-  return (
-    isRecord(value) &&
-    typeof value['id'] === 'string' &&
-    typeof value['name'] === 'string' &&
-    typeof value['resolvedType'] === 'string' &&
-    typeof value['variableCollectionId'] === 'string' &&
-    isRecord(value['valuesByMode']) &&
-    (value['description'] === undefined || typeof value['description'] === 'string') &&
-    (value['scopes'] === undefined ||
-      (isUnknownArray(value['scopes']) && value['scopes'].every(scope => typeof scope === 'string')))
-  );
-}
-
 export interface SourceController {
   switchSource: (mode: 'save' | 'carry' | 'discard', choices?: readonly PullChoice[]) => Promise<void>;
   openLocalSource: (incoming: FigmaBundle, generation: number) => void;
@@ -76,6 +50,7 @@ export interface SourceController {
   downloadCurrentSource: () => void;
   revertTokenByPath: (path: string) => void;
   applySource: (review: Review, form?: SourceForm) => void;
+  adoptNativeVariables: (selectedIds: readonly string[], targetFile: string, groupPrefix?: string) => void;
   editSourceChange: (change: SourceChange | FileChange) => void;
   revertAuthored: (change: SourceChange | FileChange) => void;
   configureMapping: (options: FigmaBundle['nativeOptions']) => void;
@@ -606,6 +581,26 @@ export function createSourceController({
     void processNativeVariablesSnapshot(data);
   }
 
+  function adoptNativeVariables(selectedIds: readonly string[], targetFile: string, groupPrefix?: string) {
+    try {
+      const { work } = getAuthored(state);
+      if (!work) throw new Error('Open a Foundry source before adopting variables.');
+      const review = appendNativeVariablesToWorkspace(
+        work,
+        targetFile,
+        state.unmappedCollections,
+        state.unmappedVariables,
+        selectedIds,
+        state.mappedVariablePaths,
+        groupPrefix,
+      );
+      void runApplySource(review);
+    } catch (error: unknown) {
+      state.alertMessage = error instanceof Error ? error.message : String(error);
+      render();
+    }
+  }
+
   return {
     switchSource,
     openLocalSource,
@@ -613,6 +608,7 @@ export function createSourceController({
     downloadCurrentSource,
     revertTokenByPath,
     applySource,
+    adoptNativeVariables,
     editSourceChange,
     revertAuthored,
     configureMapping,

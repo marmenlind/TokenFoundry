@@ -8,6 +8,7 @@ package com.lindstruct.foundry.feature.tokens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.animateScrollBy
@@ -130,8 +131,10 @@ import com.lindstruct.foundry.model.DialogState
 import com.lindstruct.foundry.model.GridState
 import com.lindstruct.foundry.model.KeyStroke
 import com.lindstruct.foundry.model.WorkspaceRoute
+import com.lindstruct.foundry.model.defaultValue
 import com.lindstruct.foundry.model.j
 import com.lindstruct.foundry.model.obj
+import com.lindstruct.foundry.model.text
 import com.lindstruct.foundry.model.tokenTypes
 import com.lindstruct.foundry.model.wireJson
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -233,10 +236,27 @@ fun TokensScreen(
                         .background(MaterialTheme.colorScheme.surface),
                 ) {
                     val showTypeFilter = !view?.rows.isNullOrEmpty() || !project?.typeFilter.isNullOrEmpty()
+                    val resolverFiles = remember(view?.resolvers) {
+                        view?.resolvers.orEmpty().mapTo(HashSet()) { it.file }
+                    }
+                    val sourceFileChoices = remember(project?.history?.current?.files, resolverFiles) {
+                        project?.history?.current?.files.orEmpty()
+                            .map { it.path }
+                            .filter { !it.endsWith("foundry.project.json") && it !in resolverFiles }
+                    }
+                    val quickFilterChoices = listOf(
+                        "" to "All",
+                        "aliases" to "Aliases",
+                        "deprecated" to "Deprecated",
+                        "overrides" to "Overrides",
+                        "inherited" to "Inherited",
+                    )
+                    val quickFilterLabel = quickFilterChoices.find { it.first == project?.quickFilter.orEmpty() }
+                        ?.second ?: "All"
                     BoxWithConstraints(Modifier.fillMaxWidth()) {
-                        val rightClusterReserve = if (showTypeFilter) 420.dp else 312.dp
+                        val rightClusterReserve = if (showTypeFilter) 480.dp else 312.dp
                         val headingLimit = if (maxWidth >= 660.dp) maxWidth - rightClusterReserve else maxWidth - 16.dp
-                        val searchWidth = minOf(240.dp, maxWidth - 16.dp)
+                        val searchWidth = minOf(220.dp, maxWidth - 16.dp)
                         FlowRow(
                             Modifier
                                 .fillMaxWidth()
@@ -283,9 +303,10 @@ fun TokensScreen(
                                 )
                             }
                             if (!compact) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                FlowRow(
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    itemVerticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     if (showTypeFilter) {
                                         Choice(
@@ -295,6 +316,28 @@ fun TokensScreen(
                                             change = session::setType,
                                             modifier = Modifier.testTag("type-filter"),
                                         )
+                                        Choice(
+                                            label = "Filter",
+                                            selected = quickFilterLabel,
+                                            choices = quickFilterChoices.map { it.second },
+                                            change = { label ->
+                                                val mapped = quickFilterChoices
+                                                    .find { it.second == label }
+                                                    ?.first
+                                                    .orEmpty()
+                                                session.setQuickFilter(mapped)
+                                            },
+                                            modifier = Modifier.testTag("quick-filter"),
+                                        )
+                                        if (sourceFileChoices.size > 1) {
+                                            Choice(
+                                                label = "File",
+                                                selected = project?.fileFilter.orEmpty(),
+                                                choices = listOf("") + sourceFileChoices,
+                                                change = session::setFileFilter,
+                                                modifier = Modifier.testTag("file-filter"),
+                                            )
+                                        }
                                     }
                                     Hint("S") {
                                         SearchField(
@@ -324,13 +367,25 @@ fun TokensScreen(
                                 fieldModifier = Modifier.focusRequester(searchFocus).testTag("search"),
                             )
                             if (showTypeFilter) {
-                                Choice(
-                                    label = "Type",
-                                    selected = project?.typeFilter.orEmpty(),
-                                    choices = listOf("") + tokenTypes,
-                                    change = session::setType,
-                                    modifier = Modifier.testTag("type-filter"),
-                                )
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Choice(
+                                        label = "Type",
+                                        selected = project?.typeFilter.orEmpty(),
+                                        choices = listOf("") + tokenTypes,
+                                        change = session::setType,
+                                        modifier = Modifier.testTag("type-filter"),
+                                    )
+                                    Choice(
+                                        label = "Filter",
+                                        selected = quickFilterLabel,
+                                        choices = quickFilterChoices.map { it.second },
+                                        change = { label ->
+                                            val mapped = quickFilterChoices.find { it.second == label }?.first.orEmpty()
+                                            session.setQuickFilter(mapped)
+                                        },
+                                        modifier = Modifier.testTag("quick-filter"),
+                                    )
+                                }
                             }
                         }
                     }
@@ -364,7 +419,8 @@ fun TokensScreen(
                     }
 
                     HorizontalDivider()
-                    val checked = project?.grid?.checked?.isNotEmpty() == true
+                    val checked = session.selection.isNotEmpty()
+                    val hasCheckedBoxes = project?.grid?.checked?.isNotEmpty() == true
                     val busy = session.repo.busy
                     val unresolvedCount = remember(view?.revision) {
                         view?.rows?.count { it.issue.isNotEmpty() } ?: 0
@@ -433,6 +489,37 @@ fun TokensScreen(
                                 }
                             }
                             VerticalDivider(Modifier.height(32.dp).padding(horizontal = 4.dp))
+                            ToolbarHint("bulk", "X") {
+                                ReferenceMenu(
+                                    label = "Transform",
+                                    icon = "tune",
+                                    sections = listOf(
+                                        listOf(
+                                            PortCommand("Convert units…", "straighten", checked && !busy) {
+                                                session.showBulk("unit")
+                                            },
+                                            PortCommand("Math / scale…", "numbers", checked && !busy) {
+                                                session.showBulk("math")
+                                            },
+                                            PortCommand("Color transform…", "palette", checked && !busy) {
+                                                session.showBulk("color")
+                                            },
+                                        ),
+                                        listOf(
+                                            PortCommand("Unlink aliases…", "close", checked && !busy) {
+                                                session.showBulk("unlink")
+                                            },
+                                            PortCommand("Retarget aliases…", "swap_horiz", checked && !busy) {
+                                                session.showBulk("retarget")
+                                            },
+                                            PortCommand("Deprecate & extensions…", "description", checked && !busy) {
+                                                session.showBulk("metadata")
+                                            },
+                                        ),
+                                    ),
+                                )
+                            }
+                            VerticalDivider(Modifier.height(32.dp).padding(horizontal = 4.dp))
                             Hint("M") {
                                 ToolbarHint("structure", "M") {
                                     ActionButton(
@@ -457,7 +544,12 @@ fun TokensScreen(
                                     label = "Delete",
                                     icon = "delete",
                                     enabled = checked && !busy,
-                                    action = { session.showDialog(DialogState.DeleteSelection) },
+                                    action = {
+                                        session.showDialog(
+                                            DialogState.DeleteSelection,
+                                            mapOf("paths" to session.selection.joinToString(",")),
+                                        )
+                                    },
                                 )
                             }
                         }
@@ -526,7 +618,10 @@ fun TokensScreen(
                             .padding(horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("${allRows.size} tokens", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            "${allRows.size} ${if (allRows.size == 1) "token" else "tokens"}",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                         Spacer(Modifier.width(16.dp))
                         Text(
                             if (view?.hasChanges == true) "Unsaved changes" else "",
@@ -553,7 +648,7 @@ fun TokensScreen(
                                 action = { session.gridPage(page + 1) },
                             )
                         }
-                        if (checked) {
+                        if (hasCheckedBoxes) {
                             Text(
                                 "${project.grid.checked.size} selected",
                                 style = MaterialTheme.typography.bodySmall,
@@ -616,6 +711,7 @@ private fun GroupTree(session: FoundrySession, modifier: Modifier) {
                 Text("Groups", style = MaterialTheme.typography.labelLarge)
             }
             val selectedGroup = project.group
+            val noResolver = project.resolver == null
             val groupFile = view?.groups?.find { it.path == selectedGroup }?.files?.firstOrNull().orEmpty()
             ReferenceMenu(
                 label = "Group actions",
@@ -638,17 +734,20 @@ private fun GroupTree(session: FoundrySession, modifier: Modifier) {
                         PortCommand("Move group", "swap_horiz", selectedGroup.isNotEmpty()) {
                             openGroupMoveDialog(session, selectedGroup, "move", groupFile)
                         },
-                        PortCommand("Copy group", "content_copy", selectedGroup.isNotEmpty()) {
+                        PortCommand("Copy group", "content_copy", noResolver && selectedGroup.isNotEmpty()) {
                             session.copy(paths = listOf(selectedGroup))
                         },
-                        PortCommand("Paste into group…", "content_paste") {
+                        PortCommand("Paste into group…", "content_paste", noResolver) {
                             session.paste()
                         },
                         PortCommand("Duplicate group", "content_copy", selectedGroup.isNotEmpty()) {
                             openGroupMoveDialog(session, selectedGroup, "duplicate", groupFile)
                         },
                         PortCommand("Delete group", "delete", selectedGroup.isNotEmpty()) {
-                            session.showDialog(DialogState.DeleteSelection)
+                            session.showDialog(
+                                DialogState.DeleteSelection,
+                                mapOf("targetGroup" to selectedGroup),
+                            )
                         },
                     ),
                 ),
@@ -680,7 +779,8 @@ private fun GroupTree(session: FoundrySession, modifier: Modifier) {
                     false
                 } else if ((event.isCtrlPressed || event.isMetaPressed) &&
                     event.key == Key.C &&
-                    path.isNotEmpty()
+                    path.isNotEmpty() &&
+                    project.resolver == null
                 ) {
                     session.copy(paths = listOf(path))
                     true
@@ -691,7 +791,10 @@ private fun GroupTree(session: FoundrySession, modifier: Modifier) {
                 } else if (event.key == Key.Delete && path.isNotEmpty()) {
                     if (session.finishInline()) {
                         session.selectGroup(path)
-                        session.showDialog(DialogState.DeleteSelection)
+                        session.showDialog(
+                            DialogState.DeleteSelection,
+                            mapOf("targetGroup" to path),
+                        )
                     }
                     true
                 } else {
@@ -877,18 +980,18 @@ private fun TokenGrid(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (column == Column.Check) {
-                        val allChecked = rows.isNotEmpty() && rows.all { it.path in grid.checked }
-                        val anyChecked = rows.any { it.path in grid.checked }
+                        val targetPaths = session.allRows.map { it.path }
+                        val allChecked = targetPaths.isNotEmpty() && targetPaths.all { it in grid.checked }
+                        val anyChecked = targetPaths.any { it in grid.checked }
                         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                             GridCheckbox(
                                 checked = allChecked,
                                 onCheckedChange = { checked ->
-                                    val visiblePaths = rows.map { it.path }
                                     session.repo.updateProject(durable = false) { current ->
                                         val updated = if (checked) {
-                                            current.grid.checked + visiblePaths
+                                            current.grid.checked + targetPaths
                                         } else {
-                                            current.grid.checked - visiblePaths.toSet()
+                                            current.grid.checked - targetPaths.toSet()
                                         }
                                         current.copy(grid = current.grid.copy(checked = updated))
                                     }
@@ -900,7 +1003,26 @@ private fun TokenGrid(
                             )
                         }
                     } else {
-                        Text(column.label, Modifier.weight(1f).padding(start = 12.dp), fontSize = 12.sp)
+                        val isSorted = project?.sortColumn == column.label
+                        Row(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .focusProperties { canFocus = false }
+                                .clickable { session.toggleSort(column) }
+                                .padding(start = 12.dp, end = 4.dp)
+                                .testTag("sort-${column.name}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(column.label, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (isSorted) {
+                                Symbol(
+                                    name = if (project.sortDescending) "arrow_downward" else "arrow_upward",
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        }
                         Box(
                             Modifier
                                 .width(6.dp)
@@ -1086,6 +1208,11 @@ private fun TokenGrid(
                                             runCatching {
                                                 formatCompactValue("color", wireJson.parseToJsonElement(row.input))
                                             }.getOrNull().orEmpty()
+                                        } else if (row.type == "color" &&
+                                            row.input.length == 9 &&
+                                            row.input.startsWith("#")
+                                        ) {
+                                            row.displayResolved.ifEmpty { row.resolvedInput.ifEmpty { row.input } }
                                         } else {
                                             ""
                                         }.ifEmpty { row.displayValue.ifEmpty { row.input.replace('\n', ' ') } }
@@ -1137,7 +1264,7 @@ private fun TokenGrid(
                                             ReferenceMenu(
                                                 label = "Actions for ${row.path}",
                                                 sections = listOf(
-                                                    listOf(
+                                                    listOfNotNull(
                                                         PortCommand("Edit token", "edit") {
                                                             session.select(row.path)
                                                             session.showInspector()
@@ -1147,13 +1274,61 @@ private fun TokenGrid(
                                                             session.select(row.path, Column.Name)
                                                             session.beginInline()
                                                         },
+                                                        PortCommand("Change type…", "category") {
+                                                            session.select(row.path)
+                                                            session.showBulk("type")
+                                                        },
+                                                        PortCommand("Transform…", "tune") {
+                                                            session.select(row.path)
+                                                            session.showBulk("transform")
+                                                        },
+                                                        if (row.isAlias || row.isStructuredRef) {
+                                                            PortCommand("Unlink alias", "close") {
+                                                                session.reviews.prepare(
+                                                                    operation = "bulk",
+                                                                    args = obj(
+                                                                        "paths" to listOf(row.path).j(),
+                                                                        "edit" to obj(
+                                                                            "kind" to "unlinkAliases".j(),
+                                                                            "includeSubfields" to true.j(),
+                                                                        ),
+                                                                    ),
+                                                                )
+                                                            }
+                                                        } else {
+                                                            null
+                                                        },
                                                         PortCommand("Edit metadata", "tune") {
                                                             session.showDialog(
                                                                 DialogState.Metadata,
                                                                 mapOf("path" to row.path, "file" to row.file),
                                                             )
                                                         },
-                                                        PortCommand("Copy token", "content_copy") {
+                                                    ),
+                                                    listOf(
+                                                        PortCommand("Copy value", "content_copy") {
+                                                            session.repo.perform {
+                                                                session.platform.writeClipboard(
+                                                                    row.displayValue.ifEmpty { row.input },
+                                                                )
+                                                                session.repo.notify("Copied value")
+                                                            }
+                                                        },
+                                                        PortCommand("Copy resolved value", "content_copy") {
+                                                            session.repo.perform {
+                                                                session.platform.writeClipboard(
+                                                                    row.displayResolved.ifEmpty { row.resolvedInput },
+                                                                )
+                                                                session.repo.notify("Copied resolved value")
+                                                            }
+                                                        },
+                                                        PortCommand("Copy {${row.path}}", "link") {
+                                                            session.repo.perform {
+                                                                session.platform.writeClipboard("{${row.path}}")
+                                                                session.repo.notify("Copied alias reference")
+                                                            }
+                                                        },
+                                                        PortCommand("Copy token", "content_copy", !hasResolver) {
                                                             session.copy(paths = listOf(row.path))
                                                         },
                                                         PortCommand("Move token…", "swap_horiz") {
@@ -1166,7 +1341,10 @@ private fun TokenGrid(
                                                         },
                                                         PortCommand("Delete token…", "delete") {
                                                             session.select(row.path)
-                                                            session.showDialog(DialogState.DeleteSelection)
+                                                            session.showDialog(
+                                                                DialogState.DeleteSelection,
+                                                                mapOf("paths" to row.path),
+                                                            )
                                                         },
                                                     ),
                                                 ),
@@ -1249,7 +1427,13 @@ private fun InlineCell(session: FoundrySession) {
                 Row {
                     inlineColor?.let { color ->
                         ColorPickerButton(session, color, onClose = { focus.requestFocus() }) { next ->
-                            session.inlineText(next.toString())
+                            val formatted = runCatching {
+                                session.engine.call(
+                                    operation = "displayValue",
+                                    args = obj("type" to "color".j(), "value" to next),
+                                ).text()
+                            }.getOrNull() ?: next.toString()
+                            session.inlineText(formatted)
                         }
                     }
                     ActionIcon("link", "Link inline value") {
@@ -1293,11 +1477,25 @@ private fun InlineCell(session: FoundrySession) {
     )
 }
 
-/** Opens the New Token or New Group dialog seeded with the active group and creation file. */
+/** Opens the New Token or New Group dialog seeded with the active group, inherited type, and creation file. */
 fun openNewTokenDialog(session: FoundrySession, group: Boolean = false, root: Boolean = false) {
     val activeGroup = session.repo.project?.group.orEmpty()
     val leafName = if (root) "\$root" else ""
     val path = listOf(activeGroup, leafName).filter(String::isNotEmpty).joinToString(".")
+    val groups = session.repo.view?.groups.orEmpty()
+    var probe = activeGroup
+    var inheritedType = ""
+    while (true) {
+        val t = groups.find { it.path == probe }?.type.orEmpty()
+        if (t.isNotEmpty()) {
+            inheritedType = t
+            break
+        }
+        if (probe.isEmpty()) break
+        probe = probe.substringBeforeLast('.', "")
+    }
+    val initialType = if (!group && inheritedType.isNotEmpty()) "" else "number"
+    val initialValue = defaultValue(inheritedType.ifEmpty { "number" })
     session.showDialog(
         state = if (group) DialogState.NewGroup else DialogState.NewToken,
         fields = mapOf(
@@ -1305,8 +1503,8 @@ fun openNewTokenDialog(session: FoundrySession, group: Boolean = false, root: Bo
             "name" to leafName,
             "path" to path,
             "file" to session.creationFiles.firstOrNull().orEmpty(),
-            "type" to "number",
-            "value" to "0",
+            "type" to initialType,
+            "value" to initialValue,
             "description" to "",
         ),
     )
@@ -1314,23 +1512,39 @@ fun openNewTokenDialog(session: FoundrySession, group: Boolean = false, root: Bo
 
 /** Opens the Move or Duplicate dialog seeded with the current selection. */
 fun openMoveSelectionDialog(session: FoundrySession, operation: String) {
+    val leaf = session.selected?.path.orEmpty().substringAfterLast('.')
+    val paths = session.selection
     session.showDialog(
         state = DialogState.MoveSelection(operation),
         fields = mapOf(
             "to" to (session.selected?.path.orEmpty() + if (operation == "duplicate") "Copy" else ""),
+            "toLeaf" to (if (operation == "duplicate" && leaf.isNotEmpty()) "${leaf}Copy" else leaf),
             "file" to session.selected?.file.orEmpty(),
+            "paths" to paths.joinToString(","),
         ),
     )
 }
 
 /** Opens the Metadata dialog for the current group or selected token file. */
 fun openMetadataDialog(session: FoundrySession) {
-    val fallbackFile = session.repo.project?.history?.current?.files?.firstOrNull()?.path.orEmpty()
+    val activeGroup = session.repo.project?.group.orEmpty()
+    val view = session.repo.view
+    val resolverFiles = view?.resolvers.orEmpty().mapTo(HashSet()) { it.file }
+    val groupFile = view?.groups.orEmpty()
+        .find { it.path == activeGroup }
+        ?.files
+        ?.firstOrNull()
+        .orEmpty()
+    val fallbackFile = session.repo.project?.history?.current?.files.orEmpty()
+        .firstOrNull { !it.path.endsWith("foundry.project.json") && it.path !in resolverFiles }
+        ?.path
+        .orEmpty()
+    val targetFile = groupFile.ifEmpty { session.selected?.file?.takeIf { it.isNotEmpty() } ?: fallbackFile }
     session.showDialog(
         state = DialogState.Metadata,
         fields = mapOf(
-            "path" to session.repo.project?.group.orEmpty(),
-            "file" to (session.selected?.file ?: fallbackFile),
+            "path" to activeGroup,
+            "file" to targetFile,
             "changes" to "{}",
         ),
     )
@@ -1349,6 +1563,7 @@ private fun openGroupMoveDialog(
             "to" to path,
             "operation" to operation,
             "file" to file,
+            "origFile" to file,
         ),
     )
 }
@@ -1385,6 +1600,7 @@ private fun KeyEvent.toKeyStroke(): KeyStroke = KeyStroke(
         Key.F2 -> "F2"
         Key.F10 -> "F10"
         Key.Menu -> "ContextMenu"
+        Key.Slash, Key.NumPadDivide -> "/"
         Key.A -> "a"
         Key.C -> "c"
         Key.X -> "x"

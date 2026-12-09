@@ -1,8 +1,10 @@
 package com.lindstruct.foundry.engine.runtime
 
 import com.lindstruct.foundry.engine.EngineRuntime
+import com.lindstruct.foundry.model.ReviewStructure
 import com.lindstruct.foundry.model.Snapshot
 import com.lindstruct.foundry.model.Source
+import com.lindstruct.foundry.model.StructurePathChange
 import com.lindstruct.foundry.model.wireJson
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -228,6 +230,13 @@ class KotlinEngineRuntime : EngineRuntime {
                     "displayResolved" to JsonPrimitive(singleLineDisplay(resolvedInput)),
                     "description" to JsonPrimitive(str(token.node["\$description"]).orEmpty()),
                     "inherited" to JsonPrimitive(token.inheritedFrom != null),
+                    "overrides" to JsonPrimitive(
+                        token.inheritedSource == null && (token.overrides || origins.size > 1),
+                    ),
+                    "deprecated" to JsonPrimitive(token.deprecated),
+                    "deprecatedReason" to JsonPrimitive(
+                        token.deprecatedValue?.let(::str).orEmpty(),
+                    ),
                     "issue" to JsonPrimitive(issueParts.filter { it.isNotEmpty() }.joinToString("\n")),
                     "isAlias" to JsonPrimitive(isAlias),
                     "isStructuredRef" to JsonPrimitive(isStructuredRef),
@@ -409,6 +418,7 @@ class KotlinEngineRuntime : EngineRuntime {
                 "resolvedInput" to JsonPrimitive(formatCompactValue(token.type, resolvedVal)),
                 "description" to JsonPrimitive(str(token.node["\$description"]).orEmpty()),
                 "inherited" to JsonPrimitive(token.inheritedFrom != null),
+                "overrides" to JsonPrimitive((token.overrides && token.inheritedSource == null) || origins.size > 1),
                 "deprecated" to depVal,
                 "issue" to JsonPrimitive(issueParts.filter { it.isNotEmpty() }.joinToString("\n")),
                 "references" to JsonArray(refs),
@@ -725,7 +735,8 @@ class KotlinEngineRuntime : EngineRuntime {
                 val tree = workspace.files.find { it.path == file }?.tree ?: JsonObject(emptyMap())
                 return nodeAt(tree, path) ?: JsonObject(emptyMap())
             }
-            "metadataFields" -> runMetadataFields(workspace, args)
+            "metadataFields" -> runMetadataFields(workspace, scope, reviewScope, args)
+            "overrideInContext" -> runOverrideInContext(workspace, scope, reviewScope, args)
             "bulkOptions" -> return runBulkOptions(workspace, scope, args)
             "referenceChoices" -> {
                 val graph = scope?.result?.graph ?: workspace.graph
@@ -804,7 +815,7 @@ class KotlinEngineRuntime : EngineRuntime {
                 val fileChoices = (args["fileChoices"] as? JsonArray)?.associate { entry ->
                     val pair = entry.jsonArray
                     val k = str(pair[0]).orEmpty()
-                    val v = str(pair[1]).orEmpty()
+                    val v = str(pair[1]) ?: str((pair[1] as? JsonObject)?.get("path")).orEmpty()
                     k to when (v) {
                         "merge" -> SourceImportChoice.Merge
                         "skip" -> SourceImportChoice.Skip
@@ -817,14 +828,20 @@ class KotlinEngineRuntime : EngineRuntime {
             "sourcePath" -> reviewSourcePath(
                 workspace,
                 str(args["from"]).orEmpty(),
-                str(args["to"]).orEmpty(),
+                str(args["to"]),
             )
             "setPath" -> reviewSetPath(
                 workspace,
                 str(args["resolver"]).orEmpty(),
                 str(args["from"]).orEmpty(),
-                str(args["to"]).orEmpty(),
-                str(args["targetFile"]).orEmpty(),
+                str(args["to"]),
+                str(args["targetFile"]) ?: str(args["resolver"]).orEmpty(),
+            )
+            "modifierPath" -> reviewModifierPath(
+                workspace,
+                str(args["resolver"]).orEmpty(),
+                str(args["from"]).orEmpty(),
+                str(args["to"]),
             )
             "bulk" -> {
                 val paths = args["paths"]?.jsonArray?.mapNotNull { str(it) } ?: emptyList()
@@ -843,7 +860,21 @@ class KotlinEngineRuntime : EngineRuntime {
                 val moves = parseMoves(args["moves"])
                 reviewPaste(workspace, entries, moves)
             }
-            "removeOverride" -> reviewRemoveOverride(workspace, str(args["path"]).orEmpty())
+            "removeOverride" -> {
+                val path = str(args["path"]).orEmpty()
+                if (scope != null) {
+                    val origins = winningOrigins(scope.result, path)
+                    if (origins.size > 1) {
+                        val last = origins.last()
+                        val base = reviewResolverValue(workspace, last.file, last.parts, null, false)
+                        reviewAffectedResolvers(workspace, base, reviewScope)
+                    } else {
+                        reviewRemoveOverride(workspace, path)
+                    }
+                } else {
+                    reviewRemoveOverride(workspace, path)
+                }
+            }
             "proposal" -> {
                 val text = str(args["text"]).orEmpty()
                 val format = str(args["format"]) ?: "json"
@@ -1030,11 +1061,15 @@ class KotlinEngineRuntime : EngineRuntime {
         val typeChanged = argType != null && argType != current?.type
         val explicitNode = args["node"] as? JsonObject
         val node = if (explicitNode != null) {
-            explicitNode
+            LinkedHashMap<String, JsonElement?>().apply {
+                explicitNode.forEach { (k, v) -> put(k, v) }
+            }
         } else {
-            val map = linkedMapOf<String, JsonElement>()
+            val map = LinkedHashMap<String, JsonElement?>()
             if (create || (typeChanged && !argType.isNullOrEmpty())) {
                 if (type != null) map["\$type"] = JsonPrimitive(type)
+            } else if (typeChanged && argType == "") {
+                map["\$type"] = null
             }
             val valueEl = if (valueChanged) {
                 readInput(argVal.orEmpty(), type, current?.value)
@@ -1047,12 +1082,17 @@ class KotlinEngineRuntime : EngineRuntime {
             if (valueChanged) map["\$value"] = valueEl
             val argDesc = str(args["description"])
             val curDesc = str(current?.node?.get("\$description")).orEmpty()
-            if (argDesc != null && argDesc != curDesc) {
+            if (argDesc != null && argDesc.trim() != curDesc) {
                 val trimmed = argDesc.trim()
-                if (trimmed.isNotEmpty()) map["\$description"] = JsonPrimitive(trimmed)
+                if (trimmed.isNotEmpty()) {
+                    map["\$description"] = JsonPrimitive(trimmed)
+                } else if (!create && curDesc.isNotEmpty()) {
+                    map["\$description"] = null
+                }
             }
-            JsonObject(map)
+            map
         }
+        val nonNullNode = JsonObject(node.mapNotNull { (k, v) -> v?.let { k to it } }.toMap())
         if (create && scope != null) {
             val parts = path.split('.')
             var parent = parts.dropLast(1)
@@ -1075,13 +1115,13 @@ class KotlinEngineRuntime : EngineRuntime {
                     workspace,
                     origin.file,
                     origin.parts + parts.drop(parent.size),
-                    node,
+                    nonNullNode,
                 )
             } else {
                 val ready = workspace.files.filter { it.parseIssue == null }
                 val site = scope.layer?.let { emptyLayerSite(scope.model, it, ready) }
                     ?: throw IllegalStateException("Choose an authored source for the new token.")
-                var tree: JsonElement = node
+                var tree: JsonElement = nonNullNode
                 for (part in parts.asReversed()) {
                     tree = JsonObject(mapOf(part to tree))
                 }
@@ -1102,6 +1142,23 @@ class KotlinEngineRuntime : EngineRuntime {
                 reviewMoves(workspace, listOf(move), rename = true)
             }
         }
+        val move = if (!toPath.isNullOrEmpty() && toPath != path) {
+            Move(path, toPath, argFile ?: current?.file.orEmpty())
+        } else {
+            null
+        }
+        if (move != null && explicitNode == null && scope == null) {
+            return reviewRenameWithEdit(
+                workspace,
+                move,
+                TokenChange(
+                    path = path,
+                    node = node,
+                    create = false,
+                    inheritType = typeChanged && argType == "",
+                ),
+            )
+        }
         var review = if (scope != null && current != null && !create) {
             val origin = winningOrigins(scope.result, path).lastOrNull()
                 ?: throw IllegalStateException("Choose an authored source for this token.")
@@ -1111,14 +1168,17 @@ class KotlinEngineRuntime : EngineRuntime {
                 explicitNode
             } else {
                 val merged = if (authored is JsonObject) LinkedHashMap(authored) else LinkedHashMap()
-                merged.putAll(node)
-                if (node.containsKey("\$value")) {
+                for ((k, v) in node) {
+                    if (v == null) merged.remove(k) else merged[k] = v
+                }
+                val authoredVal = node["\$value"]
+                if (authoredVal != null) {
                     merged.remove("\$ref")
                     merged["\$value"] = authoredResolverValue(
                         scope.result,
                         scope.model.file,
                         origin.file,
-                        node.getValue("\$value"),
+                        authoredVal,
                         current.authoredNode["\$value"],
                         merged["\$value"],
                     )
@@ -1150,36 +1210,147 @@ class KotlinEngineRuntime : EngineRuntime {
                 ),
             )
         }
-        if (!toPath.isNullOrEmpty() && toPath != path) {
-            val move = Move(path, toPath, argFile ?: current?.file.orEmpty())
+        if (move != null) {
             review = if (bulkScope != null) {
-                reviewResolverStructure(
+                val ctxMap = wireJson.encodeToJsonElement(
+                    reviewScope!!.contexts.firstOrNull()?.inputs ?: emptyMap(),
+                )
+                val nextScope = resolution(
                     review.next,
-                    bulkScope,
+                    JsonObject(mapOf("resolver" to JsonPrimitive(reviewScope.file), "contexts" to ctxMap)),
+                )
+                val nextBulk = nextScope?.let { ResolverBulkScope(it.result, reviewScope) } ?: bulkScope
+                val moved = reviewResolverStructure(
+                    review.next,
+                    nextBulk,
                     "rename",
                     listOf(StructureChange(move.path, move.to)),
                 )
+                val baseCombined = reviewFiles(
+                    workspace = workspace,
+                    files = moved.next.files,
+                    editedValues = setOf(move.path, move.to),
+                    path = move.to,
+                    relocations = listOf(RelocationEntry(move.file.orEmpty(), move.path, move.file.orEmpty(), move.to)),
+                    previewValidation = true,
+                ).copy(structure = moved.structure)
+                reviewAffectedResolvers(workspace, baseCombined, reviewScope)
             } else {
-                reviewMoves(review.next, listOf(move), rename = true)
+                val moved = moveFiles(review.next, listOf(move))
+                val relocs = moved.relocations
+                val paths = listOf(StructurePathChange(from = move.path, to = move.to))
+                reviewStructureFiles(workspace, moved.files, "Rename", paths, relocs)
             }
         }
         return review
     }
 
-    private fun runMetadataFields(workspace: Workspace, args: JsonObject): EngineReview {
+    private fun reviewStructureFiles(
+        workspace: Workspace,
+        files: List<ParsedFile>,
+        action: String,
+        paths: List<StructurePathChange>,
+        relocations: List<StructureRelocation>,
+    ): EngineReview {
+        val entries = relocations.map { RelocationEntry(it.from.file, it.from.path, it.to.file, it.to.path) }
+        val single = paths.singleOrNull()
+        val review = reviewFiles(
+            workspace = workspace,
+            files = files,
+            editedValues = emptySet(),
+            path = single?.to ?: "",
+            relocations = entries,
+            previewValidation = true,
+        )
+        return review.copy(structure = ReviewStructure(title = "$action token", paths = paths))
+    }
+
+    private fun runMetadataFields(
+        workspace: Workspace,
+        scope: ResolutionScopeData?,
+        reviewScope: ResolverReviewScope?,
+        args: JsonObject,
+    ): EngineReview {
         val file = str(args["file"]).orEmpty()
         val path = str(args["path"]).orEmpty()
         val fields = args["fields"]?.jsonObject ?: JsonObject(emptyMap())
-        val tree = workspace.files.find { it.path == file }?.tree ?: JsonObject(emptyMap())
-        val previous = nodeAt(tree, path)
-        val current = (previous as? JsonObject) ?: JsonObject(emptyMap())
+        val graph = scope?.result?.graph ?: workspace.graph
+        val origin = if (scope != null && path.isNotEmpty() && graph.tokens.containsKey(path)) {
+            winningOrigins(scope.result, path).lastOrNull()
+        } else {
+            null
+        }
+        val targetFile = origin?.file ?: file
+        val targetParts = origin?.parts ?: if (path.isEmpty()) emptyList() else path.split('.')
+        val tree = workspace.files.find { it.path == targetFile }?.tree ?: JsonObject(emptyMap())
+        val current = (resolverValueAt(tree, targetParts) as? JsonObject) ?: JsonObject(emptyMap())
         val changes = linkedMapOf<String, JsonElement?>()
         for ((field, value) in fields) {
-            if (value.toString() != current[field]?.toString()) {
-                changes[field] = if (value is JsonNull) null else value
+            val nextVal = if (value is JsonNull) null else value
+            val prevVal = current[field]
+            if (valueKey(nextVal) != valueKey(prevVal)) {
+                changes[field] = nextVal
             }
         }
-        return reviewMetadata(workspace, file, path, changes)
+        val review = if (origin != null) {
+            val merged = LinkedHashMap(current)
+            for ((k, v) in changes) {
+                if (v == null) merged.remove(k) else merged[k] = v
+            }
+            reviewAffectedResolvers(
+                workspace,
+                reviewResolverValue(workspace, targetFile, targetParts, JsonObject(merged)),
+                reviewScope,
+            ).copy(path = path)
+        } else {
+            reviewMetadata(workspace, targetFile, path, changes)
+        }
+        return review
+    }
+
+    private fun runOverrideInContext(
+        workspace: Workspace,
+        scope: ResolutionScopeData?,
+        reviewScope: ResolverReviewScope?,
+        args: JsonObject,
+    ): EngineReview {
+        val path = str(args["path"]).orEmpty()
+        val modifierName = str(args["modifier"]).orEmpty()
+        val contextName = str(args["context"]).orEmpty()
+        val rawFile = str(args["file"]).orEmpty()
+        if (scope == null || (rawFile.isEmpty() && modifierName.isEmpty())) {
+            throw IllegalStateException("Select a variant context file to create an override.")
+        }
+        val token = scope.result.graph.tokens[path]
+            ?: throw IllegalArgumentException("Missing token $path.")
+        val contribs = if (modifierName.isNotEmpty() && contextName.isNotEmpty()) {
+            scope.model.modifiers[modifierName]?.contexts?.get(contextName).orEmpty()
+        } else {
+            emptyList()
+        }
+        val writableContrib = contribs.firstOrNull { contrib ->
+            workspace.files.any { it.path == contrib.origin.file }
+        }
+        val targetFile = writableContrib?.origin?.file ?: rawFile
+        val baseParts = writableContrib?.origin?.parts.orEmpty()
+        val sourceFile = workspace.files.firstOrNull { it.path == targetFile }
+            ?: throw IllegalArgumentException("Missing destination source file: $targetFile")
+        val destParts = baseParts + path.split('.')
+        val existing = resolverValueAt(sourceFile.tree, destParts)
+        if (existing != null) {
+            throw IllegalStateException("An override already exists in $targetFile.")
+        }
+        val cloned = LinkedHashMap<String, JsonElement>()
+        val authoredType = token.authoredNode["\$type"] ?: token.type?.let(::JsonPrimitive)
+        if (authoredType != null) cloned["\$type"] = authoredType
+        val authoredVal = token.authoredNode["\$value"] ?: token.value
+        cloned["\$value"] = rebaseReferences(authoredVal, token.file, targetFile)
+        token.authoredNode["\$description"]?.let { cloned["\$description"] = it }
+        return reviewAffectedResolvers(
+            workspace,
+            reviewResolverValue(workspace, targetFile, destParts, JsonObject(cloned)),
+            reviewScope,
+        ).copy(path = path)
     }
 
     private fun runBulkOptions(
@@ -1193,14 +1364,18 @@ class KotlinEngineRuntime : EngineRuntime {
         val first = tokens.firstOrNull()
         val commonType = if (first != null && tokens.all { it.type == first.type }) first.type else null
         val options = linkedMapOf<String, JsonObject>()
-        fun visit(value: JsonElement?, type: String?, parts: List<String> = emptyList()) {
+        fun visit(
+            rootValue: JsonElement?,
+            value: JsonElement?,
+            type: String?,
+            parts: List<String> = emptyList(),
+        ) {
             if (value == null) return
-            if (value !is JsonObject && value !is JsonArray) return
             if (value is JsonObject && value.containsKey("\$ref")) return
             val ownKeys = when (value) {
                 is JsonObject -> value.keys
                 is JsonArray -> value.indices.map { it.toString() }
-                else -> emptyList()
+                else -> return
             }
             val keys = (ownKeys + optionalValueFields(tokenFieldType(type, parts))).toSet()
             for (key in keys) {
@@ -1210,7 +1385,7 @@ class KotlinEngineRuntime : EngineRuntime {
                 options[pointer] = JsonObject(
                     mapOf(
                         "pointer" to JsonPrimitive(pointer),
-                        "label" to JsonPrimitive(valueFieldLabel(subPath, value, type)),
+                        "label" to JsonPrimitive(valueFieldLabel(subPath, rootValue, type)),
                         "type" to JsonPrimitive(fieldType),
                     ),
                 )
@@ -1219,11 +1394,12 @@ class KotlinEngineRuntime : EngineRuntime {
                     is JsonArray -> key.toIntOrNull()?.let { value.getOrNull(it) }
                     else -> null
                 }
-                visit(child, type, subPath)
+                visit(rootValue, child, type, subPath)
             }
         }
         for (token in tokens) {
-            visit(graph.resolved[token.path] ?: token.value, token.type)
+            val rootVal = graph.resolved[token.path] ?: token.value
+            visit(rootVal, rootVal, token.type)
         }
         val action = str(args["action"]).orEmpty()
         val argType = str(args["type"])
@@ -1260,7 +1436,7 @@ class KotlinEngineRuntime : EngineRuntime {
             mapOf(
                 "options" to JsonArray(options.values.toList()),
                 "type" to JsonPrimitive(target.orEmpty()),
-                "initial" to (initial ?: JsonNull),
+                "initial" to initial,
                 "file" to JsonPrimitive(first?.file.orEmpty()),
                 "incompatible" to JsonArray(incompatible.map { JsonPrimitive(it) }),
             ),
@@ -1513,11 +1689,13 @@ class KotlinEngineRuntime : EngineRuntime {
         val regex = if (bool(args["regex"]) && findStr.isNotEmpty()) Regex(findStr) else null
         val mode = str(args["mode"]).orEmpty()
         val nameArg = str(args["name"]).orEmpty()
+        val caseStyle = str(args["caseStyle"]).orEmpty()
         val paths = args["paths"]?.jsonArray?.mapNotNull { str(it) } ?: emptyList()
         val moves = paths.mapNotNull { path ->
             val current = graph.tokens[path] ?: throw IllegalStateException("The selected token was removed.")
             val leaf = path.substringAfterLast('.')
             val nextLeaf = when {
+                mode == "case" -> applyCaseStyle(leaf, caseStyle)
                 mode == "prefix" -> nameArg + leaf
                 mode == "suffix" -> leaf + nameArg
                 regex != null -> regex.replace(leaf, nameArg)
@@ -1686,16 +1864,115 @@ class KotlinEngineRuntime : EngineRuntime {
         return JsonObject(previewView)
     }
 
+    private fun applyCaseStyle(name: String, style: String): String {
+        val normalized = name
+            .replace(Regex("([a-z0-9])([A-Z])"), "$1 $2")
+            .split(Regex("[-_\\s]+"))
+            .filter { it.isNotEmpty() }
+        if (normalized.isEmpty()) return name
+        return when (style) {
+            "kebab" -> normalized.joinToString("-") { it.lowercase() }
+            "snake" -> normalized.joinToString("_") { it.lowercase() }
+            "camel" -> normalized.mapIndexed { idx, part ->
+                val lower = part.lowercase()
+                if (idx == 0) lower else lower.replaceFirstChar { it.uppercase() }
+            }.joinToString("")
+            "pascal" -> normalized.joinToString("") { part ->
+                part.lowercase().replaceFirstChar { it.uppercase() }
+            }
+            "lower" -> name.lowercase()
+            "upper" -> name.uppercase()
+            else -> name
+        }
+    }
+
     private fun parseBulkEdit(obj: JsonObject): BulkEdit {
-        val valueEl = obj["value"]
-        if (valueEl != null && valueEl !is JsonNull) {
-            return BulkEdit.Value(valueEl, str(obj["pointer"]).orEmpty())
+        return when (str(obj["kind"])) {
+            "value" -> BulkEdit.Value(
+                value = obj["value"] ?: JsonNull,
+                pointer = str(obj["pointer"])?.takeIf { it.isNotEmpty() },
+                referenceFile = str(obj["referenceFile"])?.takeIf { it.isNotEmpty() },
+                replaceLinks = bool(obj["replaceLinks"]),
+            )
+            "description" -> BulkEdit.Description(
+                value = str(obj["value"]) ?: str(obj["description"]).orEmpty(),
+                mode = str(obj["mode"]) ?: "set",
+                find = str(obj["find"]).orEmpty(),
+                regex = bool(obj["regex"]),
+            )
+            "type" -> BulkEdit.Type(
+                value = str(obj["value"]) ?: str(obj["type"]).orEmpty(),
+                replacement = obj["replacement"]?.takeIf { it !is JsonNull },
+                referenceFile = str(obj["referenceFile"])?.takeIf { it.isNotEmpty() },
+                updateConsumers = bool(obj["updateConsumers"]),
+            )
+            "convertUnit" -> BulkEdit.ConvertUnit(
+                targetUnit = str(obj["targetUnit"]).orEmpty(),
+                convertValue = !obj.containsKey("convertValue") || bool(obj["convertValue"]),
+                rootPx = obj["rootPx"]?.jsonPrimitive?.doubleOrNull ?: 16.0,
+                decimals = obj["decimals"]?.jsonPrimitive?.intOrNull ?: 3,
+                includeNested = !obj.containsKey("includeNested") || bool(obj["includeNested"]),
+                replaceLinks = bool(obj["replaceLinks"]),
+            )
+            "math" -> BulkEdit.MathTransform(
+                op = str(obj["op"]) ?: "multiply",
+                operand = obj["operand"]?.jsonPrimitive?.doubleOrNull ?: 1.0,
+                min = obj["min"]?.jsonPrimitive?.doubleOrNull,
+                max = obj["max"]?.jsonPrimitive?.doubleOrNull,
+                decimals = obj["decimals"]?.jsonPrimitive?.intOrNull ?: 3,
+                includeNested = bool(obj["includeNested"]),
+                replaceLinks = bool(obj["replaceLinks"]),
+            )
+            "color" -> BulkEdit.ColorTransform(
+                mode = str(obj["mode"]) ?: "convertSpace",
+                targetSpace = str(obj["targetSpace"])?.takeIf { it.isNotEmpty() },
+                lightnessDelta = obj["lightnessDelta"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
+                chromaScale = obj["chromaScale"]?.jsonPrimitive?.doubleOrNull ?: 1.0,
+                hueDelta = obj["hueDelta"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
+                alpha = obj["alpha"]?.jsonPrimitive?.doubleOrNull,
+                alphaMode = str(obj["alphaMode"]) ?: "keep",
+                hexMode = str(obj["hexMode"]) ?: "keep",
+                includeNested = !obj.containsKey("includeNested") || bool(obj["includeNested"]),
+                replaceLinks = bool(obj["replaceLinks"]),
+            )
+            "unlinkAliases" -> BulkEdit.UnlinkAliases(
+                includeSubfields = !obj.containsKey("includeSubfields") || bool(obj["includeSubfields"]),
+            )
+            "retargetAliases" -> BulkEdit.RetargetAliases(
+                find = str(obj["find"]).orEmpty(),
+                replace = str(obj["replace"]).orEmpty(),
+                regex = bool(obj["regex"]),
+            )
+            "metadata" -> BulkEdit.Metadata(
+                deprecatedMode = str(obj["deprecatedMode"]) ?: "keep",
+                deprecatedReason = str(obj["deprecatedReason"]).orEmpty(),
+                extensionNamespace = str(obj["extensionNamespace"]).orEmpty(),
+                extensionMode = str(obj["extensionMode"]) ?: "keep",
+                extensionValue = obj["extensionValue"]?.takeIf { it !is JsonNull },
+            )
+            else -> {
+                val valueEl = obj["value"]
+                if (valueEl != null && valueEl !is JsonNull) {
+                    BulkEdit.Value(
+                        value = valueEl,
+                        pointer = str(obj["pointer"])?.takeIf { it.isNotEmpty() },
+                        referenceFile = str(obj["referenceFile"])?.takeIf { it.isNotEmpty() },
+                        replaceLinks = bool(obj["replaceLinks"]),
+                    )
+                } else {
+                    val descEl = obj["description"]
+                    if (descEl != null && descEl !is JsonNull) {
+                        BulkEdit.Description(str(descEl).orEmpty())
+                    } else {
+                        BulkEdit.Type(
+                            value = str(obj["type"]).orEmpty(),
+                            replacement = obj["replacement"]?.takeIf { it !is JsonNull },
+                            referenceFile = str(obj["referenceFile"])?.takeIf { it.isNotEmpty() },
+                        )
+                    }
+                }
+            }
         }
-        val descEl = obj["description"]
-        if (descEl != null && descEl !is JsonNull) {
-            return BulkEdit.Description(str(descEl).orEmpty())
-        }
-        return BulkEdit.Type(str(obj["type"]).orEmpty(), obj["replacement"]?.takeIf { it !is JsonNull })
     }
 
     private fun parseMoves(element: JsonElement?): List<Move> {

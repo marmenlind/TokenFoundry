@@ -135,6 +135,9 @@
   z-index: 1000;
   min-inline-size: 12rem;
   max-inline-size: calc(100vw - 16px);
+  max-block-size: calc(100vh - 16px);
+  overflow-y: auto;
+  padding-block: var(--md-sys-measurement-space100);
   border: 1px solid var(--md-sys-color-outline-variant);
 }
 .md-menu-item[data-color="error"] {
@@ -947,4 +950,44 @@
   border-radius: var(--md-sys-shape-corner-small);
   background: var(--md-sys-color-error-container);
   color: var(--md-sys-color-on-error-container);
+}
+
+.plugin-browse-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--md-sys-measurement-space100);
+}
+.plugin-browse-toolbar > :first-child {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.plugin-selection-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--md-sys-measurement-space100);
+  padding: var(--md-sys-measurement-space100) var(--md-sys-measurement-space150);
+  border-radius: var(--md-sys-shape-corner-small);
+  background: var(--md-sys-color-surface-container-low);
+  border: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.plugin-swap-candidate-list {
+  min-block-size: 0;
+  max-block-size: 48dvh;
+  overflow: auto;
+}
+
+.plugin-create-token-fields,
+.plugin-adopt-list {
+  display: grid;
+  gap: var(--md-sys-measurement-space100);
+}
+
+.plugin-menu-heading {
+  padding: var(--md-sys-measurement-space100) var(--md-sys-measurement-space150) var(--md-sys-measurement-space50);
+  font-weight: 500;
+  user-select: none;
 }

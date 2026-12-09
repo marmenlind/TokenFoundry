@@ -1,7 +1,6 @@
 package com.lindstruct.foundry.feature.workspace
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -56,6 +55,7 @@ import com.lindstruct.foundry.model.DialogState
 import com.lindstruct.foundry.model.ProjectSession
 import com.lindstruct.foundry.model.Source
 import com.lindstruct.foundry.model.TokenSummary
+import com.lindstruct.foundry.model.WorkspaceRoute
 import com.lindstruct.foundry.model.string
 
 private const val SOURCES_PER_PAGE = 8
@@ -472,7 +472,11 @@ private fun WorkspaceDiagnosticsSection(session: FoundrySession, project: Projec
         if (tokenIssues.isNotEmpty()) {
             MaterialActionList("Token issues", rowCount = minOf(tokenIssues.size, DIAGNOSTIC_PREVIEW_LIMIT)) {
                 tokenIssues.take(DIAGNOSTIC_PREVIEW_LIMIT).forEach { row ->
-                    val activate = { session.select(row.path) }
+                    val activate = {
+                        session.route = WorkspaceRoute.Tokens
+                        session.select(row.path)
+                        session.showInspector()
+                    }
                     TextButton(
                         onClick = activate,
                         modifier = Modifier.materialListAction(onActivate = activate),

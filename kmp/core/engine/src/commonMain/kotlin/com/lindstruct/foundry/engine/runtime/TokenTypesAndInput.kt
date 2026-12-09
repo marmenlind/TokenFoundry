@@ -22,8 +22,9 @@ private val jsPrettyJson = Json {
 
 private val aliasPattern = Regex("""^\{[^{}]+\}$""")
 private val aliasObjectStartPattern = Regex("^\\{\\s*\"")
-private val dimensionInputPattern = Regex("""^(-?(?:\d+(?:\.\d*)?|\.\d+))\s*([a-z]+)$""", RegexOption.IGNORE_CASE)
-private val hex6InputPattern = Regex("""^#[0-9a-f]{6}$""", RegexOption.IGNORE_CASE)
+private val dimensionInputPattern =
+    Regex("""^(-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*([a-z%]+)$""", RegexOption.IGNORE_CASE)
+private val hexColorInputPattern = Regex("""^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$""", RegexOption.IGNORE_CASE)
 private val unquotedSpecialStartPattern = Regex("""^[\[\{"\d-]""")
 private val nonNegativeIntPattern = Regex("""^(0|[1-9][0-9]*)$""")
 private val invalidPointerEscapePattern = Regex("""~(?![01])""")
@@ -592,20 +593,21 @@ fun isTokenNode(value: JsonElement?): Boolean {
 fun isColor(value: JsonElement?): Boolean {
     if (value !is JsonObject) return false
     val colorSpace = value["colorSpace"]?.asJsonString() ?: return false
-    if (colorSpace.isEmpty() && value["colorSpace"].asJsonString() == null) return false
+    val definition = colorSpace(colorSpace) ?: return false
     val components = value["components"] as? JsonArray ?: return false
     if (components.size != 3) return false
-    for (part in components) {
+    for (index in components.indices) {
+        val part = components[index]
+        if (part.asJsonString() == "none") continue
         val num = part.asFiniteDouble() ?: return false
-        if (num < 0.0 || num > 1.0) return false
+        val range = definition.ranges.getOrNull(index) ?: continue
+        if (num < range.min || num > range.max || (range.max == 360.0 && num == 360.0)) return false
     }
     val alpha = value["alpha"]
     if (alpha != null) {
         val a = alpha.asFiniteDouble() ?: return false
         if (a < 0.0 || a > 1.0) return false
     }
-    val hex = value["hex"]
-    if (hex != null && hex.asJsonString() == null) return false
     return true
 }
 
@@ -766,7 +768,7 @@ fun valueFieldEditorType(type: String?, path: List<String>): String? {
 }
 
 fun inputFormat(type: String?, value: JsonElement? = null): String {
-    if ((isColor(value) && (value as JsonObject)["colorSpace"].asJsonString() == "srgb") ||
+    if ((value is JsonObject && value["colorSpace"].asJsonString() == "srgb" && colorHex(value) != null) ||
         (type == "color" && value == null)
     ) {
         return "hex"
@@ -798,8 +800,8 @@ private fun formatJsPrimitive(primitive: JsonPrimitive): String {
 fun displayInput(type: String?, value: JsonElement?): String {
     if (value == null) return ""
     val format = inputFormat(type, value)
-    if (format == "hex" && isColor(value)) {
-        return colorHex(value as JsonObject) ?: ""
+    if (format == "hex" && value is JsonObject) {
+        return ColorMath.colorHexWithAlpha(value) ?: ""
     }
     if (format == "text" && isDimension(value)) {
         val obj = value as JsonObject
@@ -872,27 +874,47 @@ fun readInput(text: String, type: String?, original: JsonElement? = null): JsonE
     if (aliasPattern.matches(value) && !aliasObjectStartPattern.containsMatchIn(value)) {
         return JsonPrimitive(value)
     }
-    if (type == "color" && hex6InputPattern.matches(value)) {
-        val base = (original as? JsonObject)?.takeIf {
-            isColor(it) && it["colorSpace"].asJsonString() == "srgb"
+    if (type == "color") {
+        val slashHex = if ('/' in value && value.trimStart().startsWith('#')) {
+            val parts = value.split('/', limit = 2)
+            val hexPart = ColorMath.parseCssOrHexColor(parts[0].trim())
+            val alphaRaw = parts[1].trim()
+            val parsedAlpha = if (alphaRaw.endsWith('%')) {
+                alphaRaw.dropLast(1).toDoubleOrNull()?.div(100.0)
+            } else {
+                alphaRaw.toDoubleOrNull()
+            }
+            if (hexPart != null && parsedAlpha != null && parsedAlpha.isFinite() && parsedAlpha in 0.0..1.0) {
+                val map = LinkedHashMap(hexPart)
+                if (parsedAlpha < 1.0) map["alpha"] = toJsonNumber(parsedAlpha) else map.remove("alpha")
+                JsonObject(map)
+            } else {
+                null
+            }
+        } else {
+            null
         }
-        val map = LinkedHashMap<String, JsonElement>()
-        if (base != null) map.putAll(base)
-        val components = JsonArray(
-            listOf(1, 3, 5).map { idx ->
-                toJsonNumber(value.substring(idx, idx + 2).toInt(16) / 255.0)
-            },
-        )
-        map["colorSpace"] = JsonPrimitive("srgb")
-        map["components"] = components
-        map["hex"] = JsonPrimitive(value.uppercase())
-        return JsonObject(map)
+        val parsedColor = slashHex ?: ColorMath.parseCssOrHexColor(value)
+        if (parsedColor != null) {
+            val hexOnly = hexColorInputPattern.matches(value)
+            val base = (original as? JsonObject)?.takeIf {
+                hexOnly && isColor(it) && it["colorSpace"].asJsonString() == "srgb"
+            }
+            if (base == null) return parsedColor
+            val map = LinkedHashMap<String, JsonElement>()
+            map.putAll(base)
+            map["colorSpace"] = parsedColor.getValue("colorSpace")
+            map["components"] = parsedColor.getValue("components")
+            parsedColor["hex"]?.let { map["hex"] = it }
+            parsedColor["alpha"]?.let { map["alpha"] = it }
+            return JsonObject(map)
+        }
     }
     if (type == "dimension" || type == "duration") {
         val match = dimensionInputPattern.matchEntire(value)
         if (match != null) {
             val num = match.groupValues[1].toDoubleOrNull()
-            val unit = match.groupValues[2]
+            val unit = match.groupValues[2].lowercase()
             if (unit.isNotEmpty() && num != null && num.isFinite()) {
                 val base = (original as? JsonObject)?.takeIf(::isDimension)
                 val map = LinkedHashMap<String, JsonElement>()
@@ -903,9 +925,10 @@ fun readInput(text: String, type: String?, original: JsonElement? = null): JsonE
             }
         }
     }
-    if ((type == "fontFamily" || type == "fontWeight" || type == "strokeStyle") &&
-        !unquotedSpecialStartPattern.containsMatchIn(value)
-    ) {
+    if (type == "fontFamily" && !value.startsWith("[") && !value.startsWith("\"") && !value.startsWith("{")) {
+        return JsonPrimitive(value)
+    }
+    if ((type == "fontWeight" || type == "strokeStyle") && !unquotedSpecialStartPattern.containsMatchIn(value)) {
         return JsonPrimitive(value)
     }
     try {

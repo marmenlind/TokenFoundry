@@ -36,7 +36,10 @@ export function carrySourceForms(forms: SourceForm[], previous: FigmaBundle, nex
 
 /** Retain changed input while explicitly accepting the current physical definition as its baseline. */
 export function rebaseSourceForm(work: Workspace, form: SourceForm): SourceForm {
-  if (form.draft.create) throw new Error('Source edits must reference an existing definition.');
+  if (form.draft.create || form.action === 'create') {
+    const file = targetFile(work, form.target);
+    return { ...form, target: { ...form.target, file } };
+  }
   const file = targetFile(work, form.target), source = requireValue(work.files.find(item => item.path === file), 'source file');
   if (form.action === 'file') return { ...form, target: { ...form.target, file, before: source.text }, draft: { ...form.draft, original: source.text } };
   const token = sourceToken(work, form.target);

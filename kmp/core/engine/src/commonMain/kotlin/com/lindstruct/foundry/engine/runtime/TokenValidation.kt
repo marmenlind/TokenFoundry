@@ -264,16 +264,26 @@ fun tokenValueIssues(
             }
             "fontFamily" -> {
                 if (candidate is JsonArray) {
-                    for (index in candidate.indices) {
-                        val name = candidate[index]
-                        if (allowReferences && isReferenceValue(name)) {
-                            check("fontFamily", name, "$path/$index")
-                        } else if (name.asJsonString() == null) {
-                            issues.add("$path/$index \u00B7 Expected a font name.")
+                    if (candidate.isEmpty()) {
+                        issues.add(invalid("Expected at least one font name."))
+                    } else {
+                        for (index in candidate.indices) {
+                            val name = candidate[index]
+                            if (allowReferences && isReferenceValue(name)) {
+                                check("fontFamily", name, "$path/$index")
+                            } else {
+                                val fontStr = name.asJsonString()
+                                if (fontStr.isNullOrBlank()) {
+                                    issues.add("$path/$index \u00B7 Expected a non-empty font name.")
+                                }
+                            }
                         }
                     }
-                } else if (candidate.asJsonString() == null) {
-                    issues.add(invalid("Expected a font name or an array of font names."))
+                } else {
+                    val fontStr = candidate.asJsonString()
+                    if (fontStr.isNullOrBlank()) {
+                        issues.add(invalid("Expected a font name or an array of font names."))
+                    }
                 }
                 return
             }
@@ -321,8 +331,12 @@ fun tokenValueIssues(
                 }
                 val dash = candidate["dashArray"]
                 if (dash is JsonArray) {
-                    for (index in dash.indices) {
-                        check("dimension", dash[index], "$path/dashArray/$index")
+                    if (dash.isEmpty()) {
+                        issues.add("$path/dashArray \u00B7 Expected at least one dash dimension.")
+                    } else {
+                        for (index in dash.indices) {
+                            check("dimension", dash[index], "$path/dashArray/$index")
+                        }
                     }
                 } else if (allowReferences && isReferenceValue(dash)) {
                     check("dashArray", dash, "$path/dashArray")
@@ -345,9 +359,21 @@ fun tokenValueIssues(
             }
             "gradient", "shadow" -> {
                 if (candidate is JsonArray) {
-                    val elemType = if (expected == "gradient") "gradientStop" else "shadowLayer"
-                    for (index in candidate.indices) {
-                        check(elemType, candidate[index], "$path/$index")
+                    if (candidate.isEmpty()) {
+                        issues.add(
+                            invalid(
+                                if (expected == "gradient") {
+                                    "Expected at least one gradient stop."
+                                } else {
+                                    "Expected at least one shadow layer."
+                                },
+                            ),
+                        )
+                    } else {
+                        val elemType = if (expected == "gradient") "gradientStop" else "shadowLayer"
+                        for (index in candidate.indices) {
+                            check(elemType, candidate[index], "$path/$index")
+                        }
                     }
                     return
                 }

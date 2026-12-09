@@ -31,6 +31,7 @@ export interface TokenEditFormProps {
   error: string;
   busy: boolean;
   reviewBusy?: boolean;
+  extraDirty?: boolean;
 }
 
 export interface TokenEditFormHandle {
@@ -337,6 +338,7 @@ export function createTokenEditForm(initial: TokenEditFormProps): TokenEditFormH
     const showDescription = inspector || draft.create || column === 'description';
     const changed =
       draft.create ||
+      latest.extraDirty === true ||
       draft.value !== displayInput(token?.type ?? latest.initialDraft.type, latest.initialDraft.original) ||
       draft.type !== (token?.type ?? latest.initialDraft.type) ||
       draft.description !== latest.initialDraft.originalDescription ||

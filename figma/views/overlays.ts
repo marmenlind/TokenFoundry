@@ -28,11 +28,13 @@ export interface MenuCommand {
   run: () => void;
 }
 
+export type MenuSection = readonly MenuCommand[] | { heading?: string; items: readonly MenuCommand[] };
+
 export function createCommandMenu(options: {
   label: string;
   icon?: Child;
   disabled?: boolean;
-  sections: readonly (readonly MenuCommand[])[];
+  sections: readonly MenuSection[];
 }): HTMLDivElement {
   let menuEl: HTMLDivElement | undefined;
   const trigger = createIconButton({
@@ -77,7 +79,11 @@ export function createCommandMenu(options: {
   }
 
   function openMenu() {
-    const validSections = options.sections.filter(section => section.length > 0);
+    const validSections = options.sections
+      .map((section): { heading?: string; items: readonly MenuCommand[] } =>
+        'items' in section ? section : { items: section },
+      )
+      .filter(section => section.items.length > 0);
     if (!validSections.length) return;
     const list = el('div', {
       class: 'md-menu plugin-command-menu',
@@ -90,7 +96,16 @@ export function createCommandMenu(options: {
     });
     validSections.forEach((section, index) => {
       if (index > 0) list.appendChild(createDivider());
-      for (const item of section) {
+      if (section.heading) {
+        list.appendChild(
+          el(
+            'div',
+            { class: 'plugin-menu-heading copy-small tone-supporting', role: 'presentation' },
+            section.heading,
+          ),
+        );
+      }
+      for (const item of section.items) {
         const btn = el(
           'button',
           {

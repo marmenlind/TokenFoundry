@@ -32,10 +32,13 @@ import { proposalReview } from '../integrations/figma/projection.ts';
 import type { ConflictDraft } from '../integrations/figma/recovery.ts';
 import { sourceConflicts } from '../integrations/figma/source-changes.ts';
 import { openWorkspace } from '../lib/workspace.ts';
+import { isProjectFile } from '../lib/project.ts';
+import { isResolverFile } from '../lib/resolver.ts';
+import { isJsonObject, parseJson } from '../lib/json.ts';
 import type { SourceForm } from './source-forms.ts';
 import { sourceSwitchPending } from './source-switch.ts';
 import { syncFigmaTheme } from './ui-types.ts';
-import { createChangesView, type ChangesViewHandle } from './views/changes-view.ts';
+import { createChangesView, type ChangesViewHandle, type ChangesViewProps } from './views/changes-view.ts';
 import { createConflictReview, type ConflictReviewHandle } from './views/conflict-review.ts';
 import { createConnectionView, type ConnectionViewHandle } from './views/connection-view.ts';
 import {
@@ -58,7 +61,7 @@ import {
   createOperationBanner,
   el,
 } from './views/primitives.ts';
-import { createSourceTokensView, type SourceTokensHandle } from './views/source-tokens-view.ts';
+import { createSourceTokensView, type SourceTokensHandle, type SourceTokensViewProps } from './views/source-tokens-view.ts';
 import { renderSyncStatus } from './views/sync-status.ts';
 import { renderTokensView } from './views/tokens-view.ts';
 
@@ -446,7 +449,7 @@ function mountApp(root: HTMLElement) {
 
     // Tokens view
     if (state.bundle) {
-      const sourceProps = {
+      const sourceProps: SourceTokensViewProps = {
         hidden: state.view !== 'tokens',
         bundle: state.bundle,
         work: sourceWork,
@@ -467,6 +470,47 @@ function mountApp(root: HTMLElement) {
           state.refreshing = true;
           bridge.send({ type: 'inspect' });
           scheduleRender();
+        },
+        onApplyToken: request => {
+          bridge.send({
+            type: 'apply-token',
+            tokenPath: request.path,
+            tokenType: request.tokenType,
+            property: request.property,
+            ...(request.tokenValue !== undefined ? { tokenValue: request.tokenValue } : {}),
+            includeDescendants: request.includeDescendants,
+          });
+        },
+        onSwapToken: request => {
+          bridge.send({
+            type: 'swap-token',
+            fromPath: request.fromPath,
+            ...(request.fromId ? { fromId: request.fromId } : {}),
+            toPath: request.toPath,
+            bindingKind: request.kind,
+            ...(request.styleType ? { styleType: request.styleType } : {}),
+            scope: request.scope,
+            ...(request.field ? { field: request.field } : {}),
+          });
+        },
+        onDetachBinding: request => {
+          bridge.send({
+            type: 'detach-binding',
+            path: request.path,
+            ...(request.id ? { id: request.id } : {}),
+            bindingKind: request.kind,
+            scope: request.scope,
+            ...(request.field ? { field: request.field } : {}),
+          });
+        },
+        onSelectTokenLayers: request => {
+          bridge.send({
+            type: 'select-token-layers',
+            path: request.path,
+            ...(request.id ? { id: request.id } : {}),
+            bindingKind: request.kind,
+            scope: request.scope,
+          });
         },
       };
       if (sourceTokensHandle) {
@@ -588,7 +632,18 @@ function mountApp(root: HTMLElement) {
         switchConflictHandle?.element.remove();
         switchConflictHandle = undefined;
         switchConflictName = '';
-        const cvProps = {
+        const targetFiles = (state.bundle?.files ?? [])
+          .filter(file => {
+            if (isProjectFile(file.path)) return false;
+            try {
+              const parsed = parseJson(file.text);
+              return !isJsonObject(parsed) || !isResolverFile({ path: file.path, tree: parsed });
+            } catch {
+              return true;
+            }
+          })
+          .map(file => file.path);
+        const cvProps: ChangesViewProps = {
           bundle: state.bundle,
           workspace: state.workspace,
           connected: Boolean(state.connection),
@@ -742,6 +797,11 @@ function mountApp(root: HTMLElement) {
             render();
           },
           onRevertToken: source.revertTokenByPath,
+          readOnly: state.workspace?.role === 'concept' || state.savedConcept,
+          unmappedVariables: state.unmappedVariables,
+          unmappedCollections: state.unmappedCollections,
+          targetFiles,
+          onAdoptVariables: source.adoptNativeVariables,
         };
         if (changesHandle) {
           changesHandle.update(cvProps);

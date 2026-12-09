@@ -1,5 +1,5 @@
 import { libraryAdapter } from './library-adapter.ts';
-import { isCuratedFigmaVariable, variableScopes } from '../integrations/figma/scopes.ts';
+import { variableScopes } from '../integrations/figma/scopes.ts';
 import type { FigmaBundle, VariableRow } from '../integrations/figma/contract.ts';
 import { isBundle, sameValue } from '../integrations/figma/contract.ts';
 import { isAcknowledgement } from '../integrations/figma/merge.ts';
@@ -333,7 +333,7 @@ export async function applyMapping(next: FigmaBundle, review: MappingReview, cho
         }
         cells.set(cell.path, { variable, mode, scale: cell.scale ?? (cell.type === 'TIMING' ? cell.unit === 'ms' ? 0.001 : 1 : cell.type === 'EASING' ? 1 : libraryAdapter?.numberScale?.(nativeTarget(cell, next).token) ?? 1) });
       }
-      variable.hiddenFromPublishing = !isCuratedFigmaVariable(target.token);
+      variable.hiddenFromPublishing = row.hiddenFromPublishing === true;
       if (row.type !== 'TIMING' && row.type !== 'EASING') variable.scopes = variableScopes({ ...row, path: target.token });
       variable.name = row.name; variable.description = row.description + '\nSource: ' + row.file + ' · ' + target.token;
       variable.setPluginData(cellOwner, JSON.stringify(mapped));

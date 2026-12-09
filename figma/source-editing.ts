@@ -3,14 +3,15 @@ import type { JsonObject, JsonValue } from '../lib/json.ts';
 import type { Draft } from '../lib/draft.ts';
 import { displayInput, readInput } from '../lib/token-input.ts';
 import { sourceIdentities } from '../lib/source-renames.ts';
-import { inspectDocuments, referenceLabel } from '../lib/document.ts';
+import { inspectDocuments, parentPath, referenceLabel } from '../lib/document.ts';
 import type { TokenEntry } from '../lib/document.ts';
 import { openWorkspace, reviewEdit, reviewRemoveOverride, reviewResolverValue, reviewSource } from '../lib/workspace.ts';
 import type { Review, Workspace } from '../lib/workspace.ts';
 import { changedValues, importedValue } from '../integrations/figma/merge.ts';
 import type { LocalValue } from '../integrations/figma/merge.ts';
-import { sameSourceValue } from '../integrations/figma/contract.ts';
+import { sameSourceValue, type VariableRow } from '../integrations/figma/contract.ts';
 import type { FigmaBundle } from '../integrations/figma/contract.ts';
+import { figmaExtensionsForNative } from '../integrations/figma/scopes.ts';
 import { proposalReview } from '../integrations/figma/projection.ts';
 import { serializeTokenPointer, tokenPointer } from '../lib/token-path.ts';
 import { mergeRepositorySources } from '../lib/repository-merge.ts';
@@ -19,10 +20,10 @@ import { convertColor } from '../lib/color-preview.ts';
 import { isFigmaColor } from '../integrations/figma/contract.ts';
 import { tokenFieldType } from '../lib/validate-token.ts';
 
-import type { SourceTarget } from './source-forms.ts';
+import type { FigmaExtensionDraft, SourceTarget } from './source-forms.ts';
 export type { SourceTarget } from './source-forms.ts';
 export interface SourceToken { key: string; path: string; token: TokenEntry; target: SourceTarget; context?: string | undefined; graph?: Workspace['graph'] }
-export type SourceAction = 'edit' | 'override' | 'restore' | 'reference' | 'replace' | 'file';
+export type SourceAction = 'edit' | 'override' | 'restore' | 'reference' | 'replace' | 'file' | 'create';
 
 /** Fold directly representable native edits into the authored working copy. */
 export function sourceWorkspace(bundle: FigmaBundle, local: ReadonlyMap<string, LocalValue>, draft?: FigmaBundle): Workspace {
@@ -141,7 +142,63 @@ function authoredValue(work: Workspace, target: SourceTarget, value: JsonValue):
   return Object.fromEntries(Object.entries(value).map(([key, part]) => [key, part === undefined ? undefined : authoredValue(work, target, part)]));
 }
 
-export function prepareSourceEdit(work: Workspace, target: SourceTarget, draft: Draft, action: SourceAction): Review {
+function figmaRowTypeForDtcg(sourceType: string): VariableRow['type'] {
+  if (sourceType === 'color') return 'COLOR';
+  if (sourceType === 'fontFamily') return 'STRING';
+  if (sourceType === 'duration') return 'TIMING';
+  if (sourceType === 'cubicBezier') return 'EASING';
+  return 'FLOAT';
+}
+
+function mergeFigmaExtensionNode(
+  existing: JsonValue | undefined,
+  figmaExt: FigmaExtensionDraft,
+  row: Pick<VariableRow, 'path' | 'type' | 'sourceType'>,
+): JsonValue | undefined {
+  const figmaBlock = figmaExtensionsForNative(row, figmaExt.scopes, figmaExt.hiddenFromPublishing);
+  const current = isJsonObject(existing) ? { ...existing } : {};
+  if (figmaBlock) {
+    const jsonBlock: JsonObject = {};
+    if (figmaBlock.scopes !== undefined) jsonBlock['scopes'] = [...figmaBlock.scopes];
+    if (figmaBlock.hiddenFromPublishing !== undefined) jsonBlock['hiddenFromPublishing'] = figmaBlock.hiddenFromPublishing;
+    current['com.figma'] = jsonBlock;
+    return current;
+  }
+  delete current['com.figma'];
+  return Object.keys(current).length > 0 ? current : undefined;
+}
+
+function insertTokenAtPath(tree: JsonObject, path: string, node: JsonObject): JsonObject {
+  const segments = path.split('.');
+  const root: JsonObject = { ...tree };
+  let cursor: JsonObject = root;
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    const seg = segments[i];
+    if (!seg) throw new Error('Invalid token path.');
+    const next = cursor[seg];
+    if (next !== undefined && !isJsonObject(next)) {
+      throw new Error(`Parent group "${segments.slice(0, i + 1).join('.')}" is not an object.`);
+    }
+    const branch: JsonObject = isJsonObject(next) ? { ...next } : {};
+    cursor[seg] = branch;
+    cursor = branch;
+  }
+  const leaf = segments[segments.length - 1];
+  if (!leaf) throw new Error('Invalid token path.');
+  if (Object.hasOwn(cursor, leaf)) {
+    throw new Error(`Token "${path}" already exists in this file.`);
+  }
+  cursor[leaf] = node;
+  return root;
+}
+
+export function prepareSourceEdit(
+  work: Workspace,
+  target: SourceTarget,
+  draft: Draft,
+  action: SourceAction,
+  figmaExt?: FigmaExtensionDraft,
+): Review {
   const file = targetFile(work, target);
   if (target.parts && !target.definition) {
     const source = requireValue(work.files.find(item => item.path === file), 'source file');
@@ -150,6 +207,37 @@ export function prepareSourceEdit(work: Workspace, target: SourceTarget, draft: 
     if (!sameSourceValue(current, target.before)) throw new Error('The referenced value changed. Review its current value before applying this edit.');
     return reviewResolverValue(work, file, target.parts, authoredValue(work, target, readInput(draft.value, target.type, target.before)));
   }
+
+  if (action === 'create' || draft.create) {
+    const path = (target.path || draft.path).trim();
+    const segments = path.split('.');
+    if (!path || segments.some(seg => !seg || seg.startsWith('$'))) {
+      throw new Error('Enter a valid dot-separated token path (for example, color.brand.accent).');
+    }
+    const type = draft.type?.trim();
+    if (!type) throw new Error('Choose a token type.');
+    if (work.graph.tokens.has(path) || work.graph.groups.has(path)) {
+      throw new Error(`A token or group named "${path}" already exists.`);
+    }
+    const value = readInput(draft.value, type, undefined);
+    const node: JsonObject = { $type: type, $value: authoredValue(work, { ...target, path }, value) };
+    if (draft.description.trim()) node['$description'] = draft.description;
+    if (figmaExt) {
+      const rowMeta = { path, type: figmaRowTypeForDtcg(type), sourceType: type };
+      const mergedExt = mergeFigmaExtensionNode(undefined, figmaExt, rowMeta);
+      if (mergedExt) node['$extensions'] = mergedExt;
+    }
+    const parent = parentPath(path);
+    const parentExists = !parent || Boolean(work.graph.groups.get(parent)?.files.has(file));
+    if (parentExists) {
+      return reviewEdit(work, file, { path, create: true, node });
+    }
+    const source = requireValue(work.files.find(item => item.path === file), 'destination file');
+    if (!isJsonObject(source.tree)) throw new Error('The destination file must contain a JSON object.');
+    const nextTree = insertTokenAtPath(source.tree, path, node);
+    return reviewSource(work, file, JSON.stringify(nextTree, null, 2) + '\n', true);
+  }
+
   const token = sourceToken(work, target);
   if (!sameSourceValue(token.authoredNode, target.before) || token.type !== target.type) throw new Error('This token changed. Review its current definition before applying.');
   const scoped = scopedSource(work, target);
@@ -165,12 +253,22 @@ export function prepareSourceEdit(work: Workspace, target: SourceTarget, draft: 
     else node['$value'] = authoredValue(work, target, value);
   }
   if (action === 'override' && !Object.hasOwn(node, '$value') && !Object.hasOwn(node, '$ref')) node['$value'] = token.value;
+  if (figmaExt) {
+    const existingExt = token.authoredNode['$extensions'] ?? token.node['$extensions'];
+    const effectiveType = type ?? '';
+    const rowMeta = { path: target.path, type: figmaRowTypeForDtcg(effectiveType), sourceType: effectiveType };
+    const mergedExt = mergeFigmaExtensionNode(existingExt, figmaExt, rowMeta);
+    if (!sameSourceValue(existingExt, mergedExt)) {
+      node['$extensions'] = mergedExt;
+    }
+  }
   if (target.definition) {
     const source = requireValue(work.files.find(item => item.path === file), 'source file');
     const current = resolverValueAt(source.tree, requireValue(target.parts, 'source location'));
     const next = { ...(isJsonObject(current) ? current : {}), ...node };
     if (Object.hasOwn(node, '$value')) delete next['$ref'];
     if (Object.hasOwn(node, '$ref')) delete next['$value'];
+    if (Object.hasOwn(node, '$extensions') && node['$extensions'] === undefined) delete next['$extensions'];
     return reviewResolverValue(work, file, requireValue(target.parts, 'source location'), next);
   }
   return reviewEdit(scoped, file, { path: target.path, create: false, node });

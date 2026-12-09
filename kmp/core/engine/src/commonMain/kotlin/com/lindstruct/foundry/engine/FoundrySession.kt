@@ -652,7 +652,19 @@ class FoundrySession(
     }
 
     fun setQuery(query: String) = repo.updateProject(durable = false) { it.copy(query = query, gridPage = 0) }
-    fun setType(type: String) = repo.updateProject(durable = false) { it.copy(typeFilter = type) }
+    fun setType(type: String) = repo.updateProject(durable = false) { it.copy(typeFilter = type, gridPage = 0) }
+    fun setQuickFilter(filter: String) =
+        repo.updateProject(durable = false) { it.copy(quickFilter = filter, gridPage = 0) }
+    fun setFileFilter(file: String) =
+        repo.updateProject(durable = false) { it.copy(fileFilter = file, gridPage = 0) }
+    fun toggleSort(column: Column) = repo.updateProject(durable = false) {
+        val next = when {
+            it.sortColumn != column.label -> column.label to false
+            !it.sortDescending -> column.label to true
+            else -> "" to false
+        }
+        it.copy(sortColumn = next.first, sortDescending = next.second, gridPage = 0)
+    }
     fun chooseEditingSet(name: String) = repo.updateProject(refresh = true, durable = false) {
         it.copy(editingSet = name, group = "", grid = GridState())
     }
@@ -685,8 +697,13 @@ class FoundrySession(
 
     fun showBulk(field: String) {
         val kind = "bulk:$field"
-        showDialog(DialogState.BulkEdit(field), mapOf("field" to field, "renameMode" to "replace"))
-        repo.ensureForm(kind, mapOf("field" to field, "renameMode" to "replace"))
+        val seeded = mapOf(
+            "field" to field,
+            "renameMode" to "replace",
+            "selection" to selection.joinToString(","),
+        )
+        showDialog(DialogState.BulkEdit(field), seeded)
+        repo.ensureForm(kind, seeded)
     }
 
     private fun inlineTarget(path: String): String {
@@ -748,7 +765,9 @@ class FoundrySession(
     fun handleGridKey(key: KeyStroke): Boolean {
         if (platform.isWeb && key.command && key.key.lowercase() == "v") return false
         val p = repo.project ?: return false
-        val result = gridKey(p.grid, rows.map { it.path }, key)
+        val isSelectAll = key.command && key.key.lowercase() == "a"
+        val keyPaths = if (isSelectAll) allRows.map { it.path } else rows.map { it.path }
+        val result = gridKey(p.grid, keyPaths, key)
         trace(
             "key:${key.key}:${key.shift}:${p.grid.path}/${p.grid.anchor}" +
                 "->${result.state.path}/${result.state.anchor}",
@@ -757,11 +776,34 @@ class FoundrySession(
         refreshLazyInspectionCaches()
         when (result.action) {
             GridAction.Edit -> beginInline()
-            GridAction.Copy -> copy()
-            GridAction.Cut -> copy(cut = true)
-            GridAction.Paste -> paste()
-            GridAction.Delete -> showDialog(DialogState.DeleteSelection)
-            GridAction.ContextMenu -> dialog = DialogState.TokenContextMenu
+            GridAction.Copy -> if (p.resolver == null) {
+                copy()
+            } else {
+                repo.notify("Copying tokens requires no active variants.")
+            }
+            GridAction.Cut -> if (p.resolver == null) {
+                copy(cut = true)
+            } else {
+                repo.notify("Cutting tokens requires no active variants.")
+            }
+            GridAction.Paste -> if (p.resolver == null) {
+                paste()
+            } else {
+                repo.notify("Pasting tokens requires no active variants.")
+            }
+            GridAction.Duplicate -> if (selection.isNotEmpty() && !repo.busy) {
+                val selectedFile = selected?.file.orEmpty()
+                val leaf = selected?.path.orEmpty()
+                showDialog(
+                    DialogState.MoveSelection("duplicate"),
+                    mapOf("to" to (leaf + "Copy"), "file" to selectedFile, "paths" to selection.joinToString(",")),
+                )
+            }
+            GridAction.Search -> focusTarget = "search"
+            GridAction.Delete -> if (selection.isNotEmpty() && !repo.busy) {
+                showDialog(DialogState.DeleteSelection, mapOf("paths" to selection.joinToString(",")))
+            }
+            GridAction.ContextMenu -> showDialog(DialogState.TokenContextMenu)
             GridAction.Undo -> {
                 repo.undo()
                 returnToGrid()
@@ -780,6 +822,10 @@ class FoundrySession(
         val row = selected ?: return
         val column = repo.project?.grid?.column ?: return
         if (!column.editable) return
+        if (column == Column.Type) {
+            showBulk("type")
+            return
+        }
         val initialText = when (column) {
             Column.Name -> row.path.substringAfterLast('.')
             Column.Value -> row.input
@@ -894,7 +940,8 @@ class FoundrySession(
         repo.message = if (cut) {
             "Choose a destination and paste to move the selection."
         } else {
-            "Copied ${selection.size} entries"
+            val noun = if (paths.size == 1) "entry" else "entries"
+            "Copied ${paths.size} $noun"
         }
     }
 
@@ -906,8 +953,13 @@ class FoundrySession(
     fun pasteText(text: String) {
         if (repo.project == null || repo.busy && dialog != null) return
         if (text.replace("\r\n", "\n") != cutClipboard) cutPaths = emptySet()
-        val file = selected?.file ?: repo.project?.history?.current?.files?.firstOrNull()?.path.orEmpty()
-        val fields = mapOf("text" to text, "group" to repo.project?.group.orEmpty(), "file" to file)
+        val p = repo.project
+        val resolverFiles = repo.view?.resolvers?.map { it.file }?.toSet().orEmpty()
+        val fallbackFile = p?.history?.current?.files
+            ?.firstOrNull { !it.path.endsWith("foundry.project.json") && it.path !in resolverFiles }
+            ?.path.orEmpty()
+        val file = selected?.file?.takeIf { it.isNotEmpty() } ?: fallbackFile
+        val fields = mapOf("text" to text, "group" to p?.group.orEmpty(), "file" to file)
         repo.updateProject { it.copy(forms = it.forms + ("paste" to FormDraft("paste", fields))) }
         dialog = DialogState.PasteTokens
     }

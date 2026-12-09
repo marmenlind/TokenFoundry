@@ -65,17 +65,12 @@ await test('workspaceTokenChanges and selective reverts undo individual tokens o
   assert.deepEqual(workspaceChanges(restoredRemoved), []);
 });
 
-await test('variableScopes and isCuratedFigmaVariable curate v1 variables and scopes cleanly', () => {
-  assert.equal(isCuratedFigmaVariable('sevan.ref.palette.primary40'), false);
-  assert.deepEqual(variableScopes({ path: 'sevan.ref.palette.primary40', type: 'COLOR', sourceType: 'color' }), []);
-  assert.equal(isCuratedFigmaVariable('sevan.sys.color.primary-fixed'), false);
-  assert.equal(isCuratedFigmaVariable('sevan.sys.typescale.body-medium-emphasized.size'), false);
-  assert.equal(isCuratedFigmaVariable('sevan.comp.button.xlarge.container.height'), false);
-  assert.equal(isCuratedFigmaVariable('sevan.comp.button.filled.toggle.selected.container.color'), false);
-
-  assert.equal(isCuratedFigmaVariable('sevan.sys.color.primary'), true);
-  assert.equal(isCuratedFigmaVariable('sevan.sys.shape.corner.medium.topLeft'), true);
-  assert.equal(isCuratedFigmaVariable('sevan.comp.rich-tooltip.container.shape.bottomRight'), true);
+await test('variableScopes and isCuratedFigmaVariable use visible defaults and $extensions overrides', () => {
+  assert.equal(isCuratedFigmaVariable('sevan.ref.palette.primary40'), true);
+  assert.equal(isCuratedFigmaVariable('sevan.ref.palette.primary40', true), false);
+  assert.deepEqual(variableScopes({ path: 'ref.palette.primary40', type: 'COLOR', sourceType: 'color' }), ['ALL_FILLS', 'STROKE_COLOR']);
+  assert.deepEqual(variableScopes({ path: 'ref.palette.primary40', type: 'COLOR', sourceType: 'color', scopes: [] }), []);
+  assert.deepEqual(variableScopes({ path: 'custom.gap.sm', type: 'FLOAT', sourceType: 'dimension', scopes: ['GAP'] }), ['GAP']);
 
   assert.deepEqual(variableScopes({ path: 'sevan.comp.rich-tooltip.container.shape.bottomRight', type: 'FLOAT', sourceType: 'dimension' }), ['CORNER_RADIUS']);
   assert.deepEqual(variableScopes({ path: 'sevan.sys.shape.corner.extra-large.bottomRight', type: 'FLOAT', sourceType: 'dimension' }), ['CORNER_RADIUS']);

@@ -244,8 +244,21 @@ fun ReferencePickerDialog(session: FoundrySession, onDismiss: () -> Unit) {
                 )
             }
             if (literal) {
-                val isAlias = value is JsonPrimitive && value.isString && value.content.startsWith("{") ||
-                    value is JsonObject && value.containsKey("\$ref")
+                val checkedEl = if (sourceParts.isEmpty()) {
+                    value
+                } else {
+                    var sub: JsonElement? = value
+                    for (seg in sourceParts) {
+                        sub = when (sub) {
+                            is JsonObject -> sub[seg]
+                            is JsonArray -> seg.toIntOrNull()?.let { sub.getOrNull(it) }
+                            else -> null
+                        }
+                    }
+                    sub
+                }
+                val isAlias = checkedEl is JsonPrimitive && checkedEl.isString && checkedEl.content.startsWith("{") ||
+                    checkedEl is JsonObject && checkedEl.containsKey("\$ref")
                 check(!isAlias) { "Enter a literal value or choose Link token." }
                 if (sourceParts.isEmpty() &&
                     owner.isNotEmpty() &&
@@ -255,7 +268,24 @@ fun ReferencePickerDialog(session: FoundrySession, onDismiss: () -> Unit) {
                     session.repo.setField(owner, "type", literalType)
                 }
             }
-            writeOwnerValue(session, owner, value.text())
+            val nextText = if (sourceParts.isEmpty()) {
+                val formatted = runCatching {
+                    session.engine.call(
+                        operation = "displayValue",
+                        args = obj("type" to rootType.j(), "value" to value),
+                    ).text()
+                }.getOrNull()
+                formatted ?: if (value is JsonObject || value is JsonArray) {
+                    prettyJson.encodeToString(JsonElement.serializer(), value)
+                } else {
+                    value.text()
+                }
+            } else if (value is JsonObject || value is JsonArray) {
+                prettyJson.encodeToString(JsonElement.serializer(), value)
+            } else {
+                value.text()
+            }
+            writeOwnerValue(session, owner, nextText)
             if (owner.isNotEmpty() && owner != "inline") {
                 session.repo.setField(owner, "valueMode", "fields", edited = false)
             }
@@ -349,10 +379,19 @@ fun ReferencePickerDialog(session: FoundrySession, onDismiss: () -> Unit) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         labels.forEachIndexed { idx, label ->
                             val raw = (comps.getOrNull(idx) as? JsonPrimitive)?.content.orEmpty()
+                            var channelDraft by remember(currentSpace, idx) { mutableStateOf(raw) }
+                            LaunchedEffect(raw) {
+                                val nextNum = raw.toDoubleOrNull()
+                                val draftNum = channelDraft.toDoubleOrNull()
+                                if (nextNum == null || draftNum == null || kotlin.math.abs(draftNum - nextNum) > 1e-6) {
+                                    channelDraft = raw
+                                }
+                            }
                             DenseField(
                                 label = label,
-                                value = raw,
+                                value = channelDraft,
                                 change = { text ->
+                                    channelDraft = text
                                     text.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { num ->
                                         val nextComps = MutableList(3) { i -> comps.getOrNull(i) ?: JsonPrimitive(0) }
                                         nextComps[idx] = JsonPrimitive(num)
@@ -377,9 +416,10 @@ fun ReferencePickerDialog(session: FoundrySession, onDismiss: () -> Unit) {
                 change = { next ->
                     literalText = next
                     if (literalType == "color") {
-                        runCatching {
+                        try {
                             val parsed = wireJson.parseToJsonElement(next)
                             if (parsed is JsonObject && parsed.containsKey("colorSpace")) literalColor = parsed
+                        } catch (_: Exception) {
                         }
                     }
                     problem = ""

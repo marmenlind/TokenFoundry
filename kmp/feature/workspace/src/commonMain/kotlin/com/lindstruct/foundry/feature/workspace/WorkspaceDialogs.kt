@@ -23,7 +23,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -43,6 +42,7 @@ import com.lindstruct.foundry.engine.FoundrySession
 import com.lindstruct.foundry.engine.dialogFormKey
 import com.lindstruct.foundry.model.DialogState
 import com.lindstruct.foundry.model.Source
+import com.lindstruct.foundry.model.WorkspaceRoute
 import com.lindstruct.foundry.model.j
 import com.lindstruct.foundry.model.obj
 import com.lindstruct.foundry.model.wireJson
@@ -394,7 +394,9 @@ fun WorkspaceIssuesDialog(session: FoundrySession, onDismiss: () -> Unit) {
         MaterialActionList("Token issues", rowCount = tokenIssues.size) {
             tokenIssues.forEach { row ->
                 val activate = {
+                    session.route = WorkspaceRoute.Tokens
                     session.select(row.path)
+                    session.showInspector()
                     onDismiss()
                 }
                 TextButton(

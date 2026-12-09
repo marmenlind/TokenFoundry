@@ -12,17 +12,102 @@ export const DEFAULT_FOUNDRY_ORIGIN = 'https://foundry.lindstruct.com';
 
 export type PluginView = 'tokens' | 'changes' | 'workspace';
 
+export type CanvasScope = 'selection' | 'subtree' | 'page';
+
+export type ApplyTargetProperty =
+  | 'fills'
+  | 'add-fill'
+  | 'strokes'
+  | 'strokeWeight'
+  | 'cornerRadius'
+  | 'topLeftRadius'
+  | 'topRightRadius'
+  | 'bottomLeftRadius'
+  | 'bottomRightRadius'
+  | 'padding'
+  | 'paddingX'
+  | 'paddingY'
+  | 'paddingTop'
+  | 'paddingRight'
+  | 'paddingBottom'
+  | 'paddingLeft'
+  | 'itemSpacing'
+  | 'counterAxisSpacing'
+  | 'width'
+  | 'height'
+  | 'sizeBoth'
+  | 'minWidth'
+  | 'maxWidth'
+  | 'minHeight'
+  | 'maxHeight'
+  | 'opacity'
+  | 'fontFamily'
+  | 'fontWeight'
+  | 'fontSize'
+  | 'lineHeight'
+  | 'letterSpacing'
+  | 'textStyle'
+  | 'effectStyle'
+  | 'fillStyle'
+  | 'strokeStyle'
+  | 'border'
+  | 'strokeStyleToken';
+
 export interface SelectionBinding {
+  kind: 'variable' | 'style';
   field: string;
   path: string;
+  id: string;
   remote: boolean;
+  styleType?: 'TEXT' | 'EFFECT' | 'PAINT';
+  variableType?: 'COLOR' | 'FLOAT' | 'STRING' | 'BOOLEAN' | 'TIMING' | 'EASING';
+  broken?: boolean;
 }
 
 export interface SelectionNode {
   id: string;
   name: string;
   type: string;
+  canFill?: boolean;
+  canStroke?: boolean;
+  canText?: boolean;
+  canAutoLayout?: boolean;
+  canCornerRadius?: boolean;
+  canEffects?: boolean;
   tokens: SelectionBinding[];
+}
+
+export interface SwapTokenRequest {
+  fromPath: string;
+  fromId?: string;
+  toPath: string;
+  kind: 'variable' | 'style';
+  styleType?: 'TEXT' | 'EFFECT' | 'PAINT';
+  scope: CanvasScope;
+  field?: string;
+}
+
+export interface DetachBindingRequest {
+  path: string;
+  id?: string;
+  kind: 'variable' | 'style';
+  field?: string;
+  scope: CanvasScope;
+}
+
+export interface SelectTokenLayersRequest {
+  path: string;
+  id?: string;
+  kind: 'variable' | 'style';
+  scope: 'subtree' | 'page';
+}
+
+export interface ApplyTokenRequest {
+  path: string;
+  tokenType: string;
+  property: ApplyTargetProperty;
+  tokenValue?: unknown;
+  includeDescendants: boolean;
 }
 
 export interface FileContext {

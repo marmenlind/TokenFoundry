@@ -125,8 +125,18 @@ object ColorMath {
         "a98-rgb" to ColorSpaceDefinition("a98-rgb", "A98 RGB", rgbLabels, scaleRanges),
         "prophoto-rgb" to ColorSpaceDefinition("prophoto-rgb", "ProPhoto RGB", rgbLabels, scaleRanges),
         "rec2020" to ColorSpaceDefinition("rec2020", "Rec. 2020", rgbLabels, scaleRanges),
-        "xyz-d65" to ColorSpaceDefinition("xyz-d65", "XYZ D65", xyzLabels, scaleRanges),
-        "xyz-d50" to ColorSpaceDefinition("xyz-d50", "XYZ D50", xyzLabels, scaleRanges),
+        "xyz-d65" to ColorSpaceDefinition(
+            "xyz-d65",
+            "XYZ D65",
+            xyzLabels,
+            listOf(chromaRange, chromaRange, chromaRange),
+        ),
+        "xyz-d50" to ColorSpaceDefinition(
+            "xyz-d50",
+            "XYZ D50",
+            xyzLabels,
+            listOf(chromaRange, chromaRange, chromaRange),
+        ),
     )
 
     private val spaceNodes = mapOf(
@@ -268,6 +278,165 @@ object ColorMath {
             sb.append(roundHalfUpByte(channel).toString(16).padStart(2, '0').uppercase())
         }
         return sb.toString()
+    }
+
+    fun colorHexWithAlpha(value: JsonObject): String? {
+        val hex = colorHex(value) ?: return null
+        val alpha = (value["alpha"] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull ?: return hex
+        if (alpha >= 1.0) return hex
+        val alphaByte = roundHalfUpByte(alpha).toString(16).padStart(2, '0').uppercase()
+        return hex + alphaByte
+    }
+
+    fun parseCssOrHexColor(raw: String): JsonObject? {
+        val text = raw.trim()
+        if (text.startsWith('#')) {
+            val body = text.substring(1)
+            val validHex = body.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+            if (!validHex) return null
+            val expanded = when (body.length) {
+                3, 4 -> buildString(body.length * 2) {
+                    for (ch in body) {
+                        append(ch)
+                        append(ch)
+                    }
+                }
+                6, 8 -> body
+                else -> return null
+            }
+            val r = expanded.substring(0, 2).toInt(16) / 255.0
+            val g = expanded.substring(2, 4).toInt(16) / 255.0
+            val b = expanded.substring(4, 6).toInt(16) / 255.0
+            val map = linkedMapOf<String, JsonElement>(
+                "colorSpace" to JsonPrimitive("srgb"),
+                "components" to JsonArray(listOf(toJsonNumber(r), toJsonNumber(g), toJsonNumber(b))),
+                "hex" to JsonPrimitive("#${expanded.substring(0, 6).uppercase()}"),
+            )
+            if (expanded.length == 8) {
+                val a = roundTo8(expanded.substring(6, 8).toInt(16) / 255.0)
+                if (a < 1.0) map["alpha"] = toJsonNumber(a)
+            }
+            return JsonObject(map)
+        }
+        val paren = text.indexOf('(')
+        if (paren <= 0 || !text.endsWith(')')) return null
+        val fn = text.substring(0, paren).trim().lowercase()
+        val inner = text.substring(paren + 1, text.length - 1).trim()
+        val alphaSplit = inner.split('/', limit = 2)
+        val mainPart = alphaSplit[0].trim()
+        val tokens = mainPart.replace(',', ' ').trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        fun parseAlphaToken(rawAlpha: String): Double? {
+            val t = rawAlpha.trim()
+            val v = if (t.endsWith('%')) {
+                t.dropLast(1).toDoubleOrNull()?.div(100.0)
+            } else {
+                t.toDoubleOrNull()
+            } ?: return null
+            return v.takeIf { it.isFinite() && it in 0.0..1.0 }
+        }
+        fun parseUnitOrPercent(token: String, hundredScale: Boolean): Double? {
+            val t = token.trim().lowercase()
+            if (t == "none") return null
+            return if (t.endsWith('%')) {
+                val pct = t.dropLast(1).toDoubleOrNull() ?: return Double.NaN
+                if (hundredScale) pct else pct / 100.0
+            } else if (t.endsWith("deg")) {
+                t.dropLast(3).toDoubleOrNull() ?: Double.NaN
+            } else if (t.endsWith("turn")) {
+                (t.dropLast(4).toDoubleOrNull() ?: Double.NaN) * 360.0
+            } else if (t.endsWith("rad")) {
+                (t.dropLast(3).toDoubleOrNull() ?: Double.NaN) * (180.0 / PI)
+            } else {
+                t.toDoubleOrNull() ?: Double.NaN
+            }
+        }
+        var alpha: Double? = null
+        if (alphaSplit.size == 2) {
+            alpha = parseAlphaToken(alphaSplit[1]) ?: return null
+        } else if ((fn == "rgba" || fn == "hsla") && tokens.size == 4) {
+            alpha = parseAlphaToken(tokens[3]) ?: return null
+        }
+        val expectedSpace: String
+        val coords: Array<Double?>
+        when (fn) {
+            "color" -> {
+                if (tokens.size < 4) return null
+                expectedSpace = tokens[0].lowercase()
+                if (colorSpace(expectedSpace) == null) return null
+                coords = Array(3) { idx ->
+                    val rawVal = parseUnitOrPercent(tokens[idx + 1], hundredScale = false)
+                    if (rawVal != null && !rawVal.isFinite()) return null
+                    rawVal
+                }
+            }
+            "rgb", "rgba" -> {
+                if (tokens.size < 3 || tokens.size > 4) return null
+                expectedSpace = "srgb"
+                coords = Array(3) { idx ->
+                    val rawToken = tokens[idx].trim()
+                    if (rawToken.equals("none", ignoreCase = true)) {
+                        null
+                    } else if (rawToken.endsWith('%')) {
+                        val p = rawToken.dropLast(1).toDoubleOrNull()?.div(100.0) ?: return null
+                        p.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: return null
+                    } else {
+                        val n = rawToken.toDoubleOrNull() ?: return null
+                        (n / 255.0).takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: return null
+                    }
+                }
+                if (alphaSplit.size == 1 && tokens.size == 4) {
+                    alpha = parseAlphaToken(tokens[3]) ?: return null
+                }
+            }
+            "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch" -> {
+                val baseFn = fn.removeSuffix("a")
+                if (tokens.size < 3 || tokens.size > 4) return null
+                expectedSpace = baseFn
+                val scaleTo100 = baseFn == "hsl" || baseFn == "hwb" || baseFn == "lab" || baseFn == "lch"
+                coords = Array(3) { idx ->
+                    val tok = tokens[idx].trim()
+                    if (tok.equals("none", ignoreCase = true)) {
+                        null
+                    } else if ((baseFn == "lab" || baseFn == "oklab") && idx > 0 && tok.endsWith('%')) {
+                        val p = tok.dropLast(1).toDoubleOrNull() ?: return null
+                        val maxRef = if (baseFn == "lab") 125.0 else 0.4
+                        (p / 100.0) * maxRef
+                    } else if ((baseFn == "lch" || baseFn == "oklch") && idx == 1 && tok.endsWith('%')) {
+                        val p = tok.dropLast(1).toDoubleOrNull() ?: return null
+                        val maxRef = if (baseFn == "lch") 150.0 else 0.4
+                        (p / 100.0) * maxRef
+                    } else {
+                        val parsed = parseUnitOrPercent(tok, hundredScale = scaleTo100)
+                        if (parsed != null && !parsed.isFinite()) return null
+                        if (parsed != null && colorSpace(expectedSpace)?.ranges?.getOrNull(idx)?.max == 360.0) {
+                            wrapHue(parsed)
+                        } else {
+                            parsed
+                        }
+                    }
+                }
+                if (alphaSplit.size == 1 && tokens.size == 4) {
+                    alpha = parseAlphaToken(tokens[3]) ?: return null
+                }
+            }
+            else -> return null
+        }
+        val def = colorSpace(expectedSpace) ?: return null
+        val comps = coords.mapIndexed { idx, v ->
+            if (v == null) {
+                JsonPrimitive("none")
+            } else {
+                val range = def.ranges[idx]
+                if (v < range.min || v > range.max || (range.max == 360.0 && v == 360.0)) return null
+                toJsonNumber(roundTo8(v))
+            }
+        }
+        val map = linkedMapOf<String, JsonElement>(
+            "colorSpace" to JsonPrimitive(expectedSpace),
+            "components" to JsonArray(comps),
+        )
+        if (alpha != null && alpha < 1.0) map["alpha"] = toJsonNumber(roundTo8(alpha))
+        return JsonObject(map)
     }
 
     /** Matches `integrations/figma/projection.ts` direct sRGB projection check. */

@@ -1,6 +1,7 @@
-import { createTextArea } from './fields.ts';
+import { createCheckbox, createSelect, createTextArea, createTextField } from './fields.ts';
 import {
   iconArrowLeft,
+  iconArrowRight,
   iconCheck,
   iconCopy,
   iconFileCode,
@@ -8,9 +9,11 @@ import {
   iconLink2,
   iconMoreHorizontal,
   iconPencil,
+  iconPlus,
   iconRefreshCw,
+  iconSearch,
 } from './icons.ts';
-import { createCommandMenu, createDialog, type DialogHandle, type MenuCommand } from './overlays.ts';
+import { createCommandMenu, createDialog, type DialogHandle, type MenuCommand, type MenuSection } from './overlays.ts';
 import {
   clear,
   createBadge,
@@ -32,6 +35,9 @@ import { createTokenBrowser, type BrowserItem, type TokenBrowserHandle } from '.
 import { createTokenEditForm, type TokenEditFormHandle } from './token-edit-form.ts';
 import { sameLocalValue, sameSourceValue } from '../../integrations/figma/contract.ts';
 import type { FigmaBundle } from '../../integrations/figma/contract.ts';
+import { parseFigmaExtensions, type TokenVariableScope } from '../../integrations/figma/scopes.ts';
+import { isResolverFile } from '../../lib/resolver.ts';
+import { isProjectFile } from '../../lib/project.ts';
 import { importedValue, type LocalValue } from '../../integrations/figma/merge.ts';
 import { referenceLabel } from '../../lib/document.ts';
 import type { Draft } from '../../lib/draft.ts';
@@ -40,6 +46,7 @@ import { displayInput, readInput } from '../../lib/token-input.ts';
 import { defaultValue } from '../../lib/value-shape.ts';
 import type { Review, Workspace } from '../../lib/workspace.ts';
 import {
+  authoredGraph,
   nativeSourceCandidate,
   originalTarget,
   prepareSourceEdit,
@@ -54,8 +61,15 @@ import {
   type SourceTarget,
   type SourceToken,
 } from '../source-editing.ts';
-import type { FileContext } from '../ui-types.ts';
-import type { SourceForm, SourceOpenRequest } from '../source-forms.ts';
+import type {
+  ApplyTargetProperty,
+  ApplyTokenRequest,
+  DetachBindingRequest,
+  FileContext,
+  SelectTokenLayersRequest,
+  SwapTokenRequest,
+} from '../ui-types.ts';
+import type { FigmaExtensionDraft, SourceForm, SourceOpenRequest } from '../source-forms.ts';
 import { rebaseSourceForm } from '../source-switch.ts';
 
 export interface SourceTokensHandle {
@@ -87,6 +101,147 @@ export interface SourceTokensViewProps {
   saveForms: (forms: SourceForm[]) => void;
   apply: (review: Review, form?: SourceForm) => void;
   onRefreshSelection: () => void;
+  onApplyToken?: (request: ApplyTokenRequest) => void;
+  onSwapToken?: (request: SwapTokenRequest) => void;
+  onDetachBinding?: (request: DetachBindingRequest) => void;
+  onSelectTokenLayers?: (request: SelectTokenLayersRequest) => void;
+}
+
+interface ApplyPropertyOption {
+  property: ApplyTargetProperty;
+  label: string;
+}
+
+const SCOPE_PRESET_OPTIONS: ReadonlyArray<{
+  id: string;
+  label: string;
+  scopes?: TokenVariableScope[];
+  hidden?: boolean;
+}> = [
+  { id: 'default', label: 'Default for token type' },
+  { id: 'all', label: 'All Figma scopes', scopes: ['ALL_SCOPES'] },
+  { id: 'color-fill-stroke', label: 'Color fills & strokes', scopes: ['ALL_FILLS', 'STROKE_COLOR'] },
+  { id: 'color-fills', label: 'Color fills only', scopes: ['ALL_FILLS'] },
+  { id: 'color-strokes', label: 'Color strokes only', scopes: ['STROKE_COLOR'] },
+  { id: 'dimension-layout', label: 'Corner radius, spacing & size', scopes: ['CORNER_RADIUS', 'GAP', 'WIDTH_HEIGHT', 'STROKE_FLOAT'] },
+  { id: 'typography', label: 'Text size, weight & spacing', scopes: ['FONT_SIZE', 'FONT_WEIGHT', 'LINE_HEIGHT', 'LETTER_SPACING'] },
+  { id: 'hidden-ref', label: 'Hide from picker (alias only)', scopes: [], hidden: true },
+];
+
+const NON_VARIABLE_TOKEN_TYPES = new Set(['typography', 'shadow', 'gradient', 'border', 'strokeStyle']);
+
+function detectScopePreset(ext: FigmaExtensionDraft | undefined): string {
+  if (!ext) return 'default';
+  if (ext.hiddenFromPublishing && ext.scopes?.length === 0) return 'hidden-ref';
+  if (ext.scopes === undefined) return 'default';
+  const serialized = ext.scopes.toSorted().join(',');
+  for (const preset of SCOPE_PRESET_OPTIONS) {
+    if (!preset.scopes) continue;
+    if (preset.scopes.toSorted().join(',') === serialized && Boolean(ext.hiddenFromPublishing) === Boolean(preset.hidden)) {
+      return preset.id;
+    }
+  }
+  return 'custom';
+}
+
+function compatibleApplyTargets(
+  entry: SourceToken,
+  selection: FileContext['selection'],
+  includeDescendants: boolean,
+  hasStyle: boolean,
+  hasVariable: boolean,
+): ApplyPropertyOption[] {
+  if (selection.length === 0) return [];
+  const canFill = includeDescendants || selection.some(node => node.canFill !== false);
+  const canStroke = includeDescendants || selection.some(node => node.canStroke !== false);
+  const canText = includeDescendants || selection.some(node => node.canText === true);
+  const canCorner = includeDescendants || selection.some(node => node.canCornerRadius !== false);
+  const canLayout = includeDescendants || selection.some(node => node.canAutoLayout === true);
+  const canEffects = includeDescendants || selection.some(node => node.canEffects !== false);
+
+  const scopes = parseFigmaExtensions(entry.token.node)?.scopes;
+  const allowScope = (needed: readonly string[]) =>
+    !scopes || scopes.includes('ALL_SCOPES') || needed.some(item => scopes.some(scope => scope === item));
+
+  const type = entry.token.type;
+  const out: ApplyPropertyOption[] = [];
+
+  if (type === 'color' && hasVariable) {
+    if (canFill && allowScope(['ALL_FILLS', 'FRAME_FILL', 'SHAPE_FILL', 'TEXT_FILL'])) {
+      out.push({ property: 'fills', label: 'Fill' });
+      out.push({ property: 'add-fill', label: 'Add fill layer (stack)' });
+    }
+    if (canStroke && allowScope(['STROKE_COLOR'])) {
+      out.push({ property: 'strokes', label: 'Stroke' });
+    }
+  } else if (type === 'dimension' && hasVariable) {
+    if (canCorner && allowScope(['CORNER_RADIUS'])) {
+      out.push({ property: 'cornerRadius', label: 'Corner radius' });
+    }
+    if (canLayout && allowScope(['GAP'])) {
+      out.push({ property: 'padding', label: 'Padding (all)' });
+      out.push({ property: 'paddingX', label: 'Horizontal padding' });
+      out.push({ property: 'paddingY', label: 'Vertical padding' });
+      out.push({ property: 'itemSpacing', label: 'Gap' });
+    }
+    if (canStroke && allowScope(['STROKE_FLOAT'])) out.push({ property: 'strokeWeight', label: 'Stroke width' });
+    if (allowScope(['WIDTH_HEIGHT'])) {
+      out.push({ property: 'width', label: 'Width' });
+      out.push({ property: 'height', label: 'Height' });
+      out.push({ property: 'sizeBoth', label: 'Width & height' });
+    }
+    if (canText && allowScope(['FONT_SIZE', 'TEXT_CONTENT'])) out.push({ property: 'fontSize', label: 'Text size' });
+    if (canText && allowScope(['LINE_HEIGHT'])) out.push({ property: 'lineHeight', label: 'Line height' });
+    if (canText && allowScope(['LETTER_SPACING'])) out.push({ property: 'letterSpacing', label: 'Letter spacing' });
+  } else if (type === 'number' && hasVariable) {
+    if (allowScope(['OPACITY'])) out.push({ property: 'opacity', label: 'Opacity' });
+    if (canText && allowScope(['FONT_WEIGHT'])) out.push({ property: 'fontWeight', label: 'Font weight' });
+    if (canLayout && allowScope(['GAP'])) out.push({ property: 'itemSpacing', label: 'Gap' });
+    if (canCorner && allowScope(['CORNER_RADIUS'])) out.push({ property: 'cornerRadius', label: 'Corner radius' });
+    if (canStroke && allowScope(['STROKE_FLOAT'])) out.push({ property: 'strokeWeight', label: 'Stroke width' });
+    if (allowScope(['WIDTH_HEIGHT'])) {
+      out.push({ property: 'width', label: 'Width' });
+      out.push({ property: 'height', label: 'Height' });
+    }
+    if (canText && allowScope(['LINE_HEIGHT'])) out.push({ property: 'lineHeight', label: 'Line height' });
+  } else if (type === 'fontFamily' && hasVariable) {
+    if (canText && allowScope(['FONT_FAMILY'])) out.push({ property: 'fontFamily', label: 'Font family' });
+  } else if (type === 'fontWeight' && hasVariable) {
+    if (canText && allowScope(['FONT_WEIGHT'])) out.push({ property: 'fontWeight', label: 'Font weight' });
+  } else if (type === 'typography' && hasStyle) {
+    if (canText) out.push({ property: 'textStyle', label: 'Text style' });
+  } else if (type === 'shadow' && hasStyle) {
+    if (canEffects) out.push({ property: 'effectStyle', label: 'Effect style' });
+  } else if (type === 'gradient' && hasStyle) {
+    if (canFill) out.push({ property: 'fillStyle', label: 'Fill style' });
+    if (canStroke) out.push({ property: 'strokeStyle', label: 'Stroke style' });
+  } else if (type === 'border') {
+    if (canStroke) out.push({ property: 'border', label: 'Border' });
+  } else if (type === 'strokeStyle') {
+    if (canStroke) out.push({ property: 'strokeStyleToken', label: 'Stroke style' });
+  }
+  return out;
+}
+
+function isFigmaExtDirty(form: SourceForm, current: Workspace): boolean {
+  if (form.action === 'create' || form.draft.create) return Boolean(form.figmaExtensions);
+  if (!form.figmaExtensions) return false;
+  try {
+    const token = sourceToken(current, form.target);
+    const existingExt = parseFigmaExtensions(token.node);
+    return !sameSourceValue(
+      {
+        scopes: existingExt?.scopes ?? null,
+        hidden: existingExt?.hiddenFromPublishing ?? false,
+      },
+      {
+        scopes: form.figmaExtensions.scopes ?? null,
+        hidden: form.figmaExtensions.hiddenFromPublishing ?? false,
+      },
+    );
+  } catch {
+    return false;
+  }
 }
 
 function formatReviewDiffValue(node: JsonValue | undefined, emptyText: string): HTMLSpanElement {
@@ -125,6 +280,7 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
   root.append(editorHeaderHost, editorBodyHost, editorFooterHost, browserPane, errorOutput);
 
   let browseMode: 'all' | 'selection' = 'all';
+  let includeDescendants = false;
   let browserHandle: TokenBrowserHandle | undefined;
   let selectionInspector: SelectionInspectorHandle | undefined;
   let editFormHandle: TokenEditFormHandle | undefined;
@@ -143,6 +299,7 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
         forms: SourceForm[];
         selection: FileContext['selection'];
         browseMode: 'all' | 'selection';
+        includeDescendants: boolean;
         ready: boolean;
         busy: boolean;
         locked: boolean;
@@ -219,10 +376,13 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
       try {
         if (next.action === 'file') {
           dirty = next.draft.value !== next.target.before;
+        } else if (next.action === 'create' || next.draft.create) {
+          dirty = Boolean(next.draft.path.trim() || next.draft.description.trim() || next.figmaExtensions);
         } else {
           const token = sourceToken(current, next.target);
           const original = next.target.parts && !next.target.definition ? next.target.before : token.value;
           dirty =
+            isFigmaExtDirty(next, current) ||
             !sameSourceValue(readInput(next.draft.value, next.draft.type, original), original) ||
             next.draft.type !== token.type ||
             next.draft.description !== (token.node.$description ?? '');
@@ -280,7 +440,7 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
               typeof selection.target.before === 'string' ? selection.target.before : '',
               draft.value,
             )
-          : prepareSourceEdit(current, selection.target, draft, selection.action);
+          : prepareSourceEdit(current, selection.target, draft, selection.action, selection.figmaExtensions);
       if (next.validationErrors?.length) throw new Error(next.validationErrors.join('\n'));
       retain({ ...selection, draft }, current);
       review = next;
@@ -293,6 +453,34 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
       editFormHandle?.update(buildFormProps(current));
       return false;
     }
+  }
+
+  function startCreateToken(current: Workspace) {
+    const firstTokenFile = current.files.find(
+      item => !isProjectFile(item.path) && !isResolverFile(item),
+    );
+    const defaultFile = firstTokenFile?.path ?? current.files[0]?.path ?? 'tokens.tokens.json';
+    const initialType = 'color';
+    const draft: Draft = {
+      create: true,
+      groupOnly: false,
+      file: defaultFile,
+      path: '',
+      name: '',
+      type: initialType,
+      value: displayInput(initialType, defaultValue(initialType)),
+      description: '',
+    };
+    selection = {
+      key: `create:${Date.now()}`,
+      target: { file: defaultFile, path: '', type: initialType, before: null },
+      action: 'create',
+      draft,
+    };
+    error = '';
+    renderedEditorKey = '';
+    renderedHeaderKey = '';
+    render();
   }
 
   function rawFile(file: Workspace['files'][number]) {
@@ -360,7 +548,8 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
     if (!activeSelection) {
       throw new Error('Selection missing');
     }
-    const graph = scopedSource(current, activeSelection.target).graph;
+    const isCreate = activeSelection.action === 'create' || activeSelection.draft.create;
+    const graph = isCreate ? authoredGraph(current) : scopedSource(current, activeSelection.target).graph;
     let rebased: SourceForm | undefined;
     try {
       rebased = rebaseSourceForm(current, activeSelection);
@@ -378,6 +567,7 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
       referenceFile: activeSelection.target.file,
       busy: latest.busy || latest.locked === true || latest.readOnly || !latest.ready || stale,
       reviewBusy: latest.applying === true,
+      extraDirty: isFigmaExtDirty(activeSelection, current),
       error,
       onDraftChange: (draft: Draft) => {
         if (!selection) return;
@@ -387,10 +577,19 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
       cancel: () => {
         if (!selection) return;
         latest.saveForms(latest.forms.filter(form => form.key !== selection?.key));
+        if (selection.action === 'create' || selection.draft.create) {
+          selection = undefined;
+          error = '';
+          renderedEditorKey = '';
+          render();
+          return;
+        }
         try {
           const token = sourceToken(current, selection.target);
+          const { figmaExtensions: discardedExt, ...restSelection } = selection;
+          void discardedExt;
           selection = {
-            ...selection,
+            ...restSelection,
             draft: {
               ...selection.draft,
               type: token.type,
@@ -663,76 +862,155 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
     };
 
     const mutationsDisabled = latest.busy || latest.locked === true || latest.readOnly;
+    const canvasDisabled = latest.busy || latest.locked === true;
+    const styleByPath = new Map((latest.bundle.styles ?? []).map(style => [style.path, style] as const));
+
+    const resolveEntryApplyValue = (entry: SourceToken) => {
+      try {
+        const resolved = scopedSource(current, entry.target).graph.resolved.get(entry.path) ?? entry.token.value;
+        if (entry.token.type === 'border') {
+          return { authored: entry.token.value, resolved };
+        }
+        return resolved;
+      } catch {
+        return entry.token.value;
+      }
+    };
+
     const buildActions = (entry: SourceToken): Child => {
-      if (latest.readOnly) return undefined;
       const native = nativeRows(entry);
-      const sections: MenuCommand[][] = [
-        [
-          {
-            label: entry.token.inheritedFrom ? 'Create override' : 'Edit token',
-            icon: iconPencil(16),
-            run: () => selectToken(entry.target, entry.token.inheritedFrom ? 'override' : 'edit', current),
-          },
-        ],
-        ...(entry.token.inheritedFrom
+      const styleRow = styleByPath.get(entry.path);
+      const applyTargets = latest.onApplyToken
+        ? compatibleApplyTargets(entry, latest.selection, includeDescendants, Boolean(styleRow), native.length > 0)
+        : [];
+      const applyItems: MenuCommand[] = applyTargets.map(target => ({
+        label: target.label,
+        icon: target.property === 'add-fill' ? iconPlus(16) : iconArrowRight(16),
+        disabled: canvasDisabled,
+        run: () =>
+          latest.onApplyToken?.({
+            path: entry.path,
+            tokenType: entry.token.type ?? '',
+            property: target.property,
+            tokenValue: resolveEntryApplyValue(entry),
+            includeDescendants,
+          }),
+      }));
+      const selectLayersItems: MenuCommand[] =
+        latest.onSelectTokenLayers && (styleRow || native.length > 0)
           ? [
-              [
-                {
-                  label: 'Edit original',
-                  icon: iconFileText(16),
-                  run: () => follow(() => selectToken(originalTarget(current, entry.target), 'edit', current)),
-                },
-              ],
+              {
+                label: 'Select matching layers',
+                icon: iconSearch(16),
+                disabled: canvasDisabled,
+                run: () =>
+                  latest.onSelectTokenLayers?.({
+                    path: styleRow ? styleRow.path : entry.path,
+                    kind: styleRow ? 'style' : 'variable',
+                    scope: 'page',
+                  }),
+              },
             ]
-          : []),
-        ...(entry.token.overrides && !entry.token.inheritedFrom
-          ? [
-              [
+          : [];
+      const selectionCount = latest.selection.length;
+      const applyHeading = `Apply to ${selectionCount} ${selectionCount === 1 ? 'layer' : 'layers'}${includeDescendants ? ' (+ nested)' : ''}`;
+
+      const refTarget = referenceLabel(entry.token.value);
+      const definitionSections: MenuSection[] = latest.readOnly
+        ? []
+        : [
+            [
+              {
+                label: entry.token.inheritedFrom ? 'Create override' : 'Edit token',
+                icon: iconPencil(16),
+                disabled: mutationsDisabled,
+                run: () => selectToken(entry.target, entry.token.inheritedFrom ? 'override' : 'edit', current),
+              },
+              ...(refTarget
+                ? [
+                    {
+                      label: 'Go to referenced token',
+                      icon: iconLink2(16),
+                      disabled: mutationsDisabled,
+                      run: () => follow(() => selectToken(referencedTarget(current, entry.target), 'edit', current)),
+                    },
+                  ]
+                : []),
+            ],
+            ...(entry.token.inheritedFrom
+              ? [
+                  [
+                    {
+                      label: 'Edit original',
+                      icon: iconFileText(16),
+                      disabled: mutationsDisabled,
+                      run: () => follow(() => selectToken(originalTarget(current, entry.target), 'edit', current)),
+                    },
+                  ],
+                ]
+              : []),
+            ...(entry.token.overrides && !entry.token.inheritedFrom
+              ? [
+                  [
+                    {
+                      label: 'Restore inherited value',
+                      icon: iconRefreshCw(16),
+                      disabled: mutationsDisabled,
+                      run: () => restore(entry),
+                    },
+                  ],
+                ]
+              : []),
+            ...native
+              .filter(row => latest.local.has(row.path) && !sameLocalValue(latest.local.get(row.path), importedValue(row)))
+              .map(row => [
                 {
-                  label: 'Restore inherited value',
-                  icon: iconRefreshCw(16),
-                  run: () => restore(entry),
-                },
-              ],
-            ]
-          : []),
-        ...(referenceLabel(entry.token.value)
-          ? [
-              [
-                {
-                  label: 'Link token',
-                  icon: iconLink2(16),
-                  run: () => selectToken(entry.target, 'reference', current),
-                },
-                {
-                  label: 'Edit referenced value',
+                  label: `Review Figma edit${row.target ? ` · ${row.target.mode.name}` : ''}`,
                   icon: iconPencil(16),
-                  run: () => follow(() => selectToken(referencedTarget(current, entry.target), 'edit', current)),
+                  disabled: mutationsDisabled,
+                  run: () => fromNative(entry, row.path),
                 },
-                {
-                  label: 'Enter value',
-                  icon: iconFileCode(16),
-                  run: () => selectToken(entry.target, 'replace', current),
-                },
-              ],
-            ]
-          : []),
-        ...native
-          .filter(row => latest.local.has(row.path) && !sameLocalValue(latest.local.get(row.path), importedValue(row)))
-          .map(row => [
-            {
-              label: `Review Figma edit${row.target ? ` · ${row.target.mode.name}` : ''}`,
-              icon: iconPencil(16),
-              run: () => fromNative(entry, row.path),
-            },
-          ]),
+              ]),
+          ];
+
+      const sections: MenuSection[] = [
+        ...(applyItems.length ? [{ heading: applyHeading, items: applyItems }] : []),
+        ...(selectLayersItems.length ? [selectLayersItems] : []),
+        ...definitionSections,
       ];
-      return createCommandMenu({
+      if (!sections.length) return undefined;
+
+      const primaryApply = applyTargets.length === 1 ? applyTargets[0] : undefined;
+      const menu = createCommandMenu({
         label: `Actions for ${entry.path}`,
         icon: iconMoreHorizontal(16),
-        disabled: mutationsDisabled,
+        disabled: latest.readOnly ? canvasDisabled : mutationsDisabled && canvasDisabled,
         sections,
       });
+
+      if (!primaryApply) return menu;
+      return el(
+        'div',
+        { class: 'flex items-center gap-space50' },
+        createButton({
+          label: 'Apply',
+          title: `Apply ${primaryApply.label} to selection`,
+          size: 'xsmall',
+          variant: 'tonal',
+          disabled: canvasDisabled,
+          onClick: event => {
+            event.stopPropagation();
+            latest.onApplyToken?.({
+              path: entry.path,
+              tokenType: entry.token.type ?? '',
+              property: primaryApply.property,
+              tokenValue: resolveEntryApplyValue(entry),
+              includeDescendants,
+            });
+          },
+        }),
+        menu,
+      );
     };
 
     root.className = `plugin-source-view ${selection ? 'is-editing' : 'is-browsing'}`;
@@ -745,10 +1023,11 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
       editorFooterHost.hidden = false;
       browserPane.hidden = true;
 
-      const selectedEntry = tokens.find(item => sameSourceValue(item.target, activeSelection.target));
+      const isCreate = activeSelection.action === 'create' || activeSelection.draft.create;
+      const selectedEntry = isCreate ? undefined : tokens.find(item => sameSourceValue(item.target, activeSelection.target));
       const selectedNative = selectedEntry ? nativeRows(selectedEntry) : [];
-      const fullPath = activeSelection.target.path || activeSelection.target.file || '';
-      const parentGroup = activeSelection.target.path.split('.').slice(0, -1).join('.');
+      const fullPath = isCreate ? 'New token' : activeSelection.target.path || activeSelection.target.file || '';
+      const parentGroup = isCreate ? activeSelection.target.file : activeSelection.target.path.split('.').slice(0, -1).join('.');
 
       const nextHeaderKey = `${fullPath}:${parentGroup}:${copiedPath === fullPath}`;
       if (nextHeaderKey !== renderedHeaderKey) {
@@ -778,9 +1057,13 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
               parentGroup
                 ? el('p', { class: 'copy-small tone-supporting', title: activeSelection.target.path }, parentGroup)
                 : undefined,
-              el('h2', undefined, activeSelection.target.path.split('.').at(-1) || activeSelection.target.file),
+              el(
+                'h2',
+                undefined,
+                isCreate ? 'New token' : activeSelection.target.path.split('.').at(-1) || activeSelection.target.file,
+              ),
             ),
-            fullPath
+            fullPath && !isCreate
               ? createIconButton({
                   size: 'small',
                   label: copiedPath === fullPath ? 'Copied path' : 'Copy token path',
@@ -796,7 +1079,9 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
       }
 
       let graph: Workspace['graph'] | undefined;
-      if (activeSelection.action !== 'file') {
+      if (activeSelection.action === 'create' || activeSelection.draft.create) {
+        graph = authoredGraph(current);
+      } else if (activeSelection.action !== 'file') {
         try {
           graph = scopedSource(current, activeSelection.target).graph;
         } catch {
@@ -907,6 +1192,46 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
             }),
           );
         } else if (graph && !stale) {
+          if (isCreate) {
+            const tokenFiles = current.files.filter(
+              item => !isProjectFile(item.path) && !isResolverFile(item),
+            );
+            const selectableFiles = tokenFiles.length > 0 ? tokenFiles : current.files;
+            const fileSelect = createSelect({
+              label: 'Target file',
+              value: activeSelection.target.file,
+              disabled: mutationsDisabled,
+              options: selectableFiles.map(file => ({
+                value: file.path,
+                label: file.path,
+              })),
+              onChange: nextFile => {
+                if (!selection) return;
+                const nextTarget = { ...selection.target, file: nextFile };
+                const nextDraft = selection.draft.create ? { ...selection.draft, file: nextFile } : selection.draft;
+                retain({ ...selection, target: nextTarget, draft: nextDraft }, current);
+              },
+            });
+            const pathField = createTextField({
+              label: 'Token path',
+              placeholder: 'e.g. color.brand.accent',
+              value: activeSelection.target.path || activeSelection.draft.path,
+              required: true,
+              spellcheck: false,
+              disabled: mutationsDisabled,
+              supporting: 'Dot-separated path; parent groups are created automatically.',
+              onChange: nextPath => {
+                if (!selection) return;
+                const nextTarget = { ...selection.target, path: nextPath };
+                const nextDraft = { ...selection.draft, path: nextPath, name: nextPath };
+                retain({ ...selection, target: nextTarget, draft: nextDraft }, current);
+              },
+            });
+            editorBodyHost.appendChild(
+              el('div', { class: 'plugin-create-token-fields' }, fileSelect.root, pathField.root),
+            );
+          }
+
           const nextFormKey = `${activeSelection.key}${JSON.stringify(activeSelection.target.before)}`;
           const formProps = { ...buildFormProps(current), footer: formFooterSlot };
           if (!editFormHandle || editFormKey !== nextFormKey) {
@@ -917,7 +1242,110 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
             editFormHandle.update(formProps);
           }
           editorBodyHost.appendChild(editFormHandle.element);
-          if (activeSelection.target.path) {
+
+          const activeType = activeSelection.draft.type ?? selectedEntry?.token.type ?? '';
+          if (!latest.readOnly && !NON_VARIABLE_TOKEN_TYPES.has(activeType)) {
+            const existingFigma = selectedEntry ? parseFigmaExtensions(selectedEntry.token.node) : undefined;
+            const initialExt: FigmaExtensionDraft = activeSelection.figmaExtensions ?? {
+              ...(existingFigma?.scopes ? { scopes: existingFigma.scopes } : {}),
+              ...(existingFigma?.hiddenFromPublishing !== undefined
+                ? { hiddenFromPublishing: existingFigma.hiddenFromPublishing }
+                : {}),
+            };
+            let currentExt: FigmaExtensionDraft = initialExt;
+            const detectedPreset = detectScopePreset(initialExt);
+            const presetOptions = [
+              ...SCOPE_PRESET_OPTIONS.map(item => ({ value: item.id, label: item.label })),
+              ...(detectedPreset === 'custom' ? [{ value: 'custom', label: 'Custom scopes (preserved)' }] : []),
+            ];
+            const syncFooterForm = () => {
+              const footerSlot = editorFooterHost.querySelector('.plugin-actions > .plugin-actions');
+              editFormHandle?.update({
+                ...buildFormProps(current),
+                ...(footerSlot instanceof HTMLElement ? { footer: footerSlot } : {}),
+              });
+            };
+            const publishToggle = createCheckbox({
+              label: 'Publish in Figma team libraries',
+              checked: currentExt.hiddenFromPublishing !== true,
+              disabled: mutationsDisabled,
+              onChange: checked => {
+                currentExt = {
+                  ...currentExt,
+                  hiddenFromPublishing: !checked,
+                };
+                if (selection) {
+                  retain({ ...selection, figmaExtensions: currentExt }, current);
+                  syncFooterForm();
+                }
+              },
+            });
+            const publishInput = publishToggle.querySelector('input[type="checkbox"]');
+            const presetSelect = createSelect({
+              label: 'Show in Figma pickers',
+              value: detectedPreset,
+              disabled: mutationsDisabled,
+              options: presetOptions,
+              onChange: presetId => {
+                if (presetId === 'custom' && existingFigma?.scopes) {
+                  currentExt = {
+                    ...currentExt,
+                    scopes: existingFigma.scopes,
+                  };
+                  if (selection) {
+                    retain({ ...selection, figmaExtensions: currentExt }, current);
+                    syncFooterForm();
+                  }
+                  return;
+                }
+                const found = SCOPE_PRESET_OPTIONS.find(item => item.id === presetId);
+                if (!found) return;
+                currentExt = {
+                  ...(found.scopes !== undefined ? { scopes: found.scopes } : {}),
+                  ...(found.hidden !== undefined
+                    ? { hiddenFromPublishing: found.hidden }
+                    : currentExt.hiddenFromPublishing !== undefined
+                      ? { hiddenFromPublishing: currentExt.hiddenFromPublishing }
+                      : {}),
+                };
+                if (publishInput instanceof HTMLInputElement) {
+                  publishInput.checked = currentExt.hiddenFromPublishing !== true;
+                }
+                if (selection) {
+                  retain({ ...selection, figmaExtensions: currentExt }, current);
+                  syncFooterForm();
+                }
+              },
+            });
+            const extContent: Child[] = [
+              el(
+                'p',
+                { class: 'copy-small tone-supporting' },
+                'Controls how this token appears as a Figma variable after syncing.',
+              ),
+              presetSelect.root,
+              el(
+                'p',
+                { class: 'copy-small tone-supporting' },
+                'Limits which property pickers in Figma offer this variable.',
+              ),
+              publishToggle,
+              el(
+                'p',
+                { class: 'copy-small tone-supporting' },
+                'Uncheck to keep this variable internal to this library file (still usable for aliases).',
+              ),
+            ];
+            editorBodyHost.appendChild(
+              createDisclosure({
+                label: 'Figma variable settings',
+                open: Boolean(activeSelection.figmaExtensions || existingFigma),
+                content: [el('div', { class: 'plugin-create-token-fields' }, ...extContent)],
+              }),
+            );
+          }
+
+          if (activeSelection.target.path && !isCreate) {
             editorBodyHost.appendChild(
               renderReferenceDetails({
                 path: activeSelection.target.path,
@@ -973,6 +1401,7 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
         browseSnapshot.forms === latest.forms &&
         browseSnapshot.selection === latest.selection &&
         browseSnapshot.browseMode === browseMode &&
+        browseSnapshot.includeDescendants === includeDescendants &&
         browseSnapshot.ready === latest.ready &&
         browseSnapshot.busy === latest.busy &&
         browseSnapshot.locked === (latest.locked === true) &&
@@ -989,6 +1418,7 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
         forms: latest.forms,
         selection: latest.selection,
         browseMode,
+        includeDescendants,
         ready: latest.ready,
         busy: latest.busy,
         locked: latest.locked === true,
@@ -998,26 +1428,43 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
 
       const totalBound = latest.selection.reduce((sum, node) => sum + node.tokens.length, 0);
       clear(browseModeHost);
-      browseModeHost.appendChild(
-        createSegmentedGroup({
-          label: 'Token view',
-          value: browseMode,
-          size: 'xsmall',
-          width: 'fill',
-          disabled: false,
-          options: [
-            { value: 'all', label: 'All tokens' },
-            { value: 'selection', label: totalBound > 0 ? `Selection (${totalBound})` : 'Selection' },
-          ],
-          onChange: nextMode => {
-            if (nextMode === 'all' || nextMode === 'selection') {
-              browseMode = nextMode;
-              browseSnapshot = undefined;
-              render();
-            }
-          },
-        }),
-      );
+      const segmented = createSegmentedGroup({
+        label: 'Token view',
+        value: browseMode,
+        size: 'xsmall',
+        width: 'fill',
+        disabled: false,
+        options: [
+          { value: 'all', label: 'All tokens' },
+          { value: 'selection', label: totalBound > 0 ? `Selection (${totalBound})` : 'Selection' },
+        ],
+        onChange: nextMode => {
+          if (nextMode === 'all' || nextMode === 'selection') {
+            browseMode = nextMode;
+            browseSnapshot = undefined;
+            render();
+          }
+        },
+      });
+      if (!latest.readOnly) {
+        browseModeHost.appendChild(
+          el(
+            'div',
+            { class: 'plugin-browse-toolbar' },
+            segmented,
+            createButton({
+              label: 'New token',
+              icon: iconPlus(16),
+              size: 'xsmall',
+              variant: 'outlined',
+              disabled: mutationsDisabled,
+              onClick: () => startCreateToken(current),
+            }),
+          ),
+        );
+      } else {
+        browseModeHost.appendChild(segmented);
+      }
       browserContainer.hidden = browseMode !== 'all';
       selectionHost.hidden = browseMode !== 'selection';
 
@@ -1025,11 +1472,16 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
         selection: latest.selection,
         tokens,
         nativeRows,
+        ...(latest.bundle.styles ? { bundleStyles: latest.bundle.styles } : {}),
         ready: latest.ready,
         busy: latest.busy || latest.locked === true,
+        readOnly: latest.readOnly,
         hidden: browseMode !== 'selection',
         onRefreshSelection: latest.onRefreshSelection,
         onSelectEntry: (entry: SourceToken) => selectToken(entry.target, entry.token.inheritedFrom ? 'override' : 'edit', current),
+        onSwapToken: (request: SwapTokenRequest) => latest.onSwapToken?.(request),
+        onDetachBinding: (request: DetachBindingRequest) => latest.onDetachBinding?.(request),
+        onSelectTokenLayers: (request: SelectTokenLayersRequest) => latest.onSelectTokenLayers?.(request),
       };
       if (selectionInspector) {
         selectionInspector.update(inspectorProps);
@@ -1065,6 +1517,29 @@ export function createSourceTokensView(initial: SourceTokensViewProps): SourceTo
       });
 
       const before: Child[] = [];
+      if (latest.selection.length > 0) {
+        before.push(
+          el(
+            'div',
+            { class: 'plugin-selection-banner' },
+            el(
+              'span',
+              { class: 'copy-small copy-emphasis' },
+              `${latest.selection.length} ${latest.selection.length === 1 ? 'layer' : 'layers'} selected`,
+            ),
+            createCheckbox({
+              label: 'Apply to nested',
+              checked: includeDescendants,
+              disabled: latest.busy || latest.locked === true,
+              onChange: checked => {
+                includeDescendants = checked;
+                browseSnapshot = undefined;
+                render();
+              },
+            }),
+          ),
+        );
+      }
       if (error) {
         before.push(el('output', { class: 'copy-small tone-error', role: 'alert' }, error));
       }

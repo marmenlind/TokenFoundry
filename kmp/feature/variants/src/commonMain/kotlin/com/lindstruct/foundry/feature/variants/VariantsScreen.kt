@@ -1,5 +1,7 @@
 package com.lindstruct.foundry.feature.variants
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,8 +11,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -22,10 +26,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.lindstruct.foundry.designsystem.ActionButton
 import com.lindstruct.foundry.designsystem.ActionIcon
 import com.lindstruct.foundry.designsystem.Choice
+import com.lindstruct.foundry.designsystem.LocalCodeFont
 import com.lindstruct.foundry.designsystem.ManagementPage
 import com.lindstruct.foundry.designsystem.ManagementPageHeader
 import com.lindstruct.foundry.designsystem.MaterialActionList
@@ -37,6 +44,8 @@ import com.lindstruct.foundry.designsystem.SearchField
 import com.lindstruct.foundry.designsystem.SectionCard
 import com.lindstruct.foundry.designsystem.SelectField
 import com.lindstruct.foundry.engine.FoundrySession
+import com.lindstruct.foundry.engine.runtime.ColorMath
+import com.lindstruct.foundry.engine.runtime.formatCompactValue
 import com.lindstruct.foundry.model.DialogState
 import com.lindstruct.foundry.model.ResolverInfo
 import com.lindstruct.foundry.model.WorkspaceRoute
@@ -45,6 +54,7 @@ import com.lindstruct.foundry.model.obj
 import com.lindstruct.foundry.model.string
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -356,23 +366,56 @@ private fun VariantDimensionsSection(
         )
         MaterialActionList("Variant dimensions", rowCount = config.modifiers.size) {
             config.modifiers.forEach { option ->
-                ActionButton(
-                    label = option.name,
-                    icon = "edit",
-                    action = {
-                        val json = loadResolverNodeJson(session, config.file, "modifiers", option.name)
-                        session.showDialog(
-                            DialogState.ResolverEntry,
-                            mapOf(
-                                "file" to config.file,
-                                "kind" to "modifiers",
-                                "name" to option.name,
-                                "original" to option.name,
-                                "json" to json,
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = option.name,
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    ReferenceMenu(
+                        label = "Actions for ${option.name}",
+                        sections = listOf(
+                            listOf(
+                                PortCommand("Edit dimension…", "edit") {
+                                    val json = loadResolverNodeJson(session, config.file, "modifiers", option.name)
+                                    session.showDialog(
+                                        DialogState.ResolverEntry,
+                                        mapOf(
+                                            "file" to config.file,
+                                            "kind" to "modifiers",
+                                            "name" to option.name,
+                                            "original" to option.name,
+                                            "json" to json,
+                                        ),
+                                    )
+                                },
+                                PortCommand("Rename dimension…", "text_fields") {
+                                    session.showDialog(
+                                        DialogState.SetPath,
+                                        mapOf(
+                                            "file" to config.file,
+                                            "entryKind" to "modifiers",
+                                            "from" to option.name,
+                                            "to" to option.name,
+                                        ),
+                                    )
+                                },
+                                PortCommand("Remove dimension…", "delete") {
+                                    session.showDialog(
+                                        DialogState.SetPath,
+                                        mapOf(
+                                            "file" to config.file,
+                                            "entryKind" to "modifiers",
+                                            "from" to option.name,
+                                            "to" to "",
+                                        ),
+                                    )
+                                },
                             ),
-                        )
-                    },
-                )
+                        ),
+                        icon = "more_horiz",
+                    )
+                }
                 option.contexts.forEach { context ->
                     Row {
                         val suffix = if (context == option.defaultContext) " · Default" else ""
@@ -541,15 +584,15 @@ fun Comparison(
                                     )
                                 }
                                 Text(change.kind, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                                Text(
-                                    text = change.beforeProblem ?: change.before.toString(),
+                                ComparisonValueCell(
+                                    problem = change.beforeProblem,
+                                    value = change.before,
                                     modifier = Modifier.weight(2f),
-                                    style = MaterialTheme.typography.bodySmall,
                                 )
-                                Text(
-                                    text = change.afterProblem ?: change.after.toString(),
+                                ComparisonValueCell(
+                                    problem = change.afterProblem,
+                                    value = change.after,
                                     modifier = Modifier.weight(2f),
-                                    style = MaterialTheme.typography.bodySmall,
                                 )
                             }
                             HorizontalDivider()
@@ -558,6 +601,58 @@ fun Comparison(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ComparisonValueCell(
+    problem: String?,
+    value: JsonElement,
+    modifier: Modifier = Modifier,
+) {
+    if (problem != null) {
+        Text(
+            text = problem,
+            modifier = modifier,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+        return
+    }
+    val swatch = remember(value) {
+        if (value is JsonObject && value.containsKey("colorSpace")) ColorMath.swatch(value) else emptyList()
+    }
+    val display = remember(value) {
+        if (value == JsonNull) {
+            "Not set"
+        } else {
+            formatCompactValue(null, value).ifEmpty { value.toString() }
+        }
+    }
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (swatch.size == 3) {
+            val fill = Color(
+                red = swatch[0].toFloat().coerceIn(0f, 1f),
+                green = swatch[1].toFloat().coerceIn(0f, 1f),
+                blue = swatch[2].toFloat().coerceIn(0f, 1f),
+            )
+            Box(
+                Modifier
+                    .size(12.dp)
+                    .clip(CircleShape)
+                    .background(fill)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+            )
+        }
+        Text(
+            text = display,
+            fontFamily = LocalCodeFont.current,
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
 }
 

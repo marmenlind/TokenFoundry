@@ -4,6 +4,7 @@ import {
   sameSourceValue,
   type FigmaBundle,
 } from '../integrations/figma/contract.ts';
+import { isRawCollection, isRawVariable } from '../integrations/figma/import-native.ts';
 import { isMappingReview } from '../integrations/figma/mapping-review.ts';
 import { isLocalValue, isPullConflict, type LocalValue } from '../integrations/figma/merge.ts';
 import { isNativeCollections } from '../integrations/figma/native-mapping.ts';
@@ -114,14 +115,34 @@ export function createMessageHandler({
                     id: node['id'],
                     name: node['name'],
                     type: node['type'],
+                    ...(typeof node['canFill'] === 'boolean' ? { canFill: node['canFill'] } : {}),
+                    ...(typeof node['canStroke'] === 'boolean' ? { canStroke: node['canStroke'] } : {}),
+                    ...(typeof node['canText'] === 'boolean' ? { canText: node['canText'] } : {}),
+                    ...(typeof node['canAutoLayout'] === 'boolean' ? { canAutoLayout: node['canAutoLayout'] } : {}),
+                    ...(typeof node['canCornerRadius'] === 'boolean' ? { canCornerRadius: node['canCornerRadius'] } : {}),
+                    ...(typeof node['canEffects'] === 'boolean' ? { canEffects: node['canEffects'] } : {}),
                     tokens: isUnknownArray(node['tokens'])
                       ? node['tokens'].filter(isRecord).flatMap(token =>
                           typeof token['field'] === 'string' && typeof token['path'] === 'string'
                             ? [
                                 {
+                                  kind: token['kind'] === 'style' ? 'style' : 'variable',
                                   field: token['field'],
                                   path: token['path'],
+                                  id: typeof token['id'] === 'string' ? token['id'] : '',
                                   remote: token['remote'] === true,
+                                  ...(token['styleType'] === 'TEXT' || token['styleType'] === 'EFFECT' || token['styleType'] === 'PAINT'
+                                    ? { styleType: token['styleType'] }
+                                    : {}),
+                                  ...(token['variableType'] === 'COLOR' ||
+                                  token['variableType'] === 'FLOAT' ||
+                                  token['variableType'] === 'STRING' ||
+                                  token['variableType'] === 'BOOLEAN' ||
+                                  token['variableType'] === 'TIMING' ||
+                                  token['variableType'] === 'EASING'
+                                    ? { variableType: token['variableType'] }
+                                    : {}),
+                                  ...(token['broken'] === true ? { broken: true } : {}),
                                 },
                               ]
                             : [],
@@ -181,6 +202,23 @@ export function createMessageHandler({
             : [],
         );
     }
+    state.unmappedVariables = isUnknownArray(data['unmappedVariables'])
+      ? data['unmappedVariables'].filter(isRawVariable)
+      : [];
+    state.unmappedCollections = isUnknownArray(data['unmappedCollections'])
+      ? data['unmappedCollections'].filter(isRawCollection)
+      : [];
+    state.mappedVariablePaths = new Map(
+      isUnknownArray(data['mappedVariablePaths'])
+        ? data['mappedVariablePaths']
+            .filter(isRecord)
+            .flatMap(item =>
+              typeof item['id'] === 'string' && typeof item['path'] === 'string'
+                ? [[item['id'], item['path']] as const]
+                : [],
+            )
+        : [],
+    );
     const nextBundle: FigmaBundle | undefined =
       data['bundleUnchanged'] === true
         ? state.bundle
@@ -577,6 +615,10 @@ export function createMessageHandler({
       state.view = 'changes';
       state.message = 'The same tokens changed in Figma and Foundry. Choose which values to keep.';
       bridge.setBusy(false);
+    } else if (data['type'] === 'canvas-result' && typeof data['message'] === 'string') {
+      state.message = data['message'];
+      if (data['ok'] === true) state.notice = data['message'];
+      else state.alertMessage = data['message'];
     } else if (data['type'] === 'proposal' && 'proposal' in data) {
       if (handleProposal(data)) return;
     }

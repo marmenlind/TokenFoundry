@@ -17,14 +17,42 @@ fun handleAccessKey(
 ): Boolean {
     shortcuts.keyboardNavigation = true
     val letter = key.uppercase()
-    if (command && letter == "S") {
-        val noModal = session.dialog == null && session.reviews.pending == null && session.reviews.conflict == null
-        if (shift) {
-            session.route = WorkspaceRoute.Workspace
-        } else if (noModal && session.finishInline()) {
-            session.reviews.reviewForSave()
+    if (command) {
+        val noModal = session.dialog == null &&
+            session.reviews.pending == null &&
+            session.reviews.conflict == null &&
+            session.sync.incomingReview == null
+        when (letter) {
+            "S" -> {
+                if (shift) {
+                    session.route = WorkspaceRoute.Workspace
+                } else if (noModal && session.finishInline()) {
+                    session.reviews.reviewForSave()
+                }
+                return true
+            }
+            "Z" -> if (noModal && session.inline == null && !session.gridFocused) {
+                if (shift) session.repo.redo() else session.repo.undo()
+                return true
+            }
+            "Y" -> if (noModal && session.inline == null && !session.gridFocused) {
+                session.repo.redo()
+                return true
+            }
+            "F" -> if (noModal && session.inline == null && session.route == WorkspaceRoute.Tokens) {
+                session.focusTarget = "search"
+                return true
+            }
+            "D" -> if (noModal &&
+                session.inline == null &&
+                session.route == WorkspaceRoute.Tokens &&
+                session.selection.isNotEmpty() &&
+                !session.repo.busy
+            ) {
+                openMoveSelectionDialog(session, "duplicate")
+                return true
+            }
         }
-        return true
     }
     if (command || !shortcuts.keyTips || shortcuts.menuTarget != null) return false
     if (key == "Tab") {
@@ -50,7 +78,7 @@ private fun handleTipGroupKey(
         shortcuts.tipGroup = null
         return true
     }
-    val hasSelection = !session.repo.project?.grid?.checked.isNullOrEmpty() && !session.repo.busy
+    val hasSelection = session.selection.isNotEmpty() && !session.repo.busy
     val action: (() -> Unit)? = if (!hasSelection) {
         null
     } else {
@@ -59,9 +87,15 @@ private fun handleTipGroupKey(
             "bulk" to "V" -> ({ session.showBulk("value") })
             "bulk" to "T" -> ({ session.showBulk("type") })
             "bulk" to "D" -> ({ session.showBulk("description") })
+            "bulk" to "X" -> ({ session.showBulk("transform") })
             "structure" to "M" -> ({ openMoveSelectionDialog(session, "move") })
             "structure" to "U" -> ({ openMoveSelectionDialog(session, "duplicate") })
-            "structure" to "D" -> ({ session.showDialog(DialogState.DeleteSelection) })
+            "structure" to "D" -> ({
+                session.showDialog(
+                    DialogState.DeleteSelection,
+                    mapOf("paths" to session.selection.joinToString(",")),
+                )
+            })
             else -> null
         }
     }

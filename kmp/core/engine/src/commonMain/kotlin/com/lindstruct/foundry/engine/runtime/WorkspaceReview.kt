@@ -318,7 +318,23 @@ fun reviewSetPath(
                 val key = sourceNode.parent?.keyNode ?: throw IllegalStateException("Missing set name.")
                 applyEdits(text, listOf(JsoncEdit(key.offset, key.length, JsonPrimitive(to).toString())))
             } else {
-                applyEdits(text, modify(text, listOf("sets", from), null, formattingOptions))
+                var nextText = applyEdits(text, modify(text, listOf("sets", from), null, formattingOptions))
+                if (to.isNullOrEmpty()) {
+                    val oldRef = "#/sets/${escapePointerSegment(from)}"
+                    val orderArr = definition.tree["resolutionOrder"] as? JsonArray
+                    if (orderArr != null) {
+                        val filtered = orderArr.filterNot { item ->
+                            (item as? JsonObject)?.get("\$ref")?.asJsonString() == oldRef
+                        }
+                        if (filtered.size != orderArr.size) {
+                            nextText = applyEdits(
+                                nextText,
+                                modify(nextText, listOf("resolutionOrder"), JsonArray(filtered), formattingOptions),
+                            )
+                        }
+                    }
+                }
+                nextText
             }
         } else if (move && !to.isNullOrEmpty()) {
             text = applyEdits(text, modify(text, listOf("sets", to), JsonNull, formattingOptions))
@@ -351,6 +367,66 @@ fun reviewSetPath(
         else -> "Review set removal"
     }
     return review.copy(structure = ReviewStructure(title = title, paths = paths))
+}
+
+/** Reviews renaming or removing a variant modifier dimension [from] -> [to]. */
+fun reviewModifierPath(
+    workspace: Workspace,
+    resolver: String,
+    from: String,
+    destination: String? = null,
+): EngineReview {
+    val definition = workspace.files.firstOrNull { it.path == resolver && isResolverFile(it) }
+        ?: throw IllegalArgumentException("Missing Resolver document.")
+    val modifiers = definition.tree["modifiers"] as? JsonObject
+        ?: throw IllegalArgumentException("Missing variant dimensions.")
+    if (!modifiers.containsKey(from)) throw IllegalArgumentException("Choose an existing variant dimension.")
+    val to = destination?.trim()
+    if (destination != null && (to.isNullOrEmpty() || (to != from && modifiers.containsKey(to)))) {
+        throw IllegalArgumentException("Enter a unique variant dimension name.")
+    }
+    if (to == from) throw IllegalArgumentException("Enter a different variant dimension name.")
+    val oldRef = "#/modifiers/${escapePointerSegment(from)}"
+    val newRef = to?.let { "#/modifiers/${escapePointerSegment(it)}" }
+    val formattingOptions = formatOptions(definition.text)
+    var text = definition.text
+    val orderArr = definition.tree["resolutionOrder"] as? JsonArray
+    if (orderArr != null) {
+        if (to == null) {
+            val filtered = orderArr.filterNot { item ->
+                (item as? JsonObject)?.get("\$ref")?.asJsonString() == oldRef
+            }
+            if (filtered.size != orderArr.size) {
+                text = applyEdits(text, modify(text, listOf("resolutionOrder"), JsonArray(filtered), formattingOptions))
+            }
+        } else if (newRef != null) {
+            val mapped = orderArr.map { item ->
+                val obj = item as? JsonObject
+                if (obj?.get("\$ref")?.asJsonString() == oldRef) {
+                    JsonObject(obj + ("\$ref" to JsonPrimitive(newRef)))
+                } else {
+                    item
+                }
+            }
+            text = applyEdits(text, modify(text, listOf("resolutionOrder"), JsonArray(mapped), formattingOptions))
+        }
+    }
+    if (to == null) {
+        text = applyEdits(text, modify(text, listOf("modifiers", from), null, formattingOptions))
+    } else {
+        val ast = parseTree(text) ?: throw IllegalStateException("Missing Resolver source.")
+        val modNode = findNodeAtLocation(ast, listOf("modifiers", from))
+            ?: throw IllegalStateException("Missing variant dimension.")
+        val keyNode = modNode.parent?.keyNode ?: throw IllegalStateException("Missing dimension name.")
+        text = applyEdits(text, listOf(JsoncEdit(keyNode.offset, keyNode.length, JsonPrimitive(to).toString())))
+    }
+    val nextFile = requireParsedFile(definition.path, text)
+    val files = workspace.files.map { if (it.path == resolver) nextFile else it }
+    val review = reviewFiles(workspace, files, emptySet(), "", previewValidation = true)
+    val title = if (to == null) "Remove variant dimension" else "Rename variant dimension"
+    return review.copy(
+        structure = ReviewStructure(title = title, paths = listOf(StructurePathChange(from = from, to = to))),
+    )
 }
 
 /** Reviews repository source changes against a given [baseline]. */

@@ -775,19 +775,22 @@ await test('every interrupted snapshot-storage write leaves the previous committ
   }
 });
 
-await test('pull preserves curated hiddenFromPublishing visibility for Sevan tokens', async () => {
+await test('pull keeps variables publishable by default and respects $extensions com.figma hiddenFromPublishing', async () => {
   const app = fixture();
-  const bundle = await figmaBundle(openWorkspace('Sevan', [{
+  const bundle = await figmaBundle(openWorkspace('Visibility', [{
     path: 'tokens/sevan.tokens.json',
     text: JSON.stringify({
       sevan: {
         ref: { palette: { green: { $type: 'color', $value: { colorSpace: 'srgb', components: [0, 0.3, 0.2], hex: '#004D33' } } } },
+        hidden: { $type: 'color', $value: { colorSpace: 'srgb', components: [0.1, 0.1, 0.1] }, $extensions: { 'com.figma': { hiddenFromPublishing: true, scopes: [] } } },
         sys: { color: { primary: { $type: 'color', $value: '{sevan.ref.palette.green}' } } },
       },
     }),
   }]));
   await app.send({ type: 'pull', bundle });
-  assert.equal(app.variable('sevan.ref.palette.green').hiddenFromPublishing, true);
+  assert.equal(app.variable('sevan.ref.palette.green').hiddenFromPublishing, false);
+  assert.equal(app.variable('sevan.hidden').hiddenFromPublishing, true);
+  assert.deepEqual(app.variable('sevan.hidden').scopes, []);
   assert.equal(app.variable('sevan.sys.color.primary').hiddenFromPublishing, false);
 });
 

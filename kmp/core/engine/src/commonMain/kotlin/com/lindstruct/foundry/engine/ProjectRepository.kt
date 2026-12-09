@@ -504,6 +504,10 @@ class ProjectRepository(
             "metadata", "resolverEntry", "resolverOrder", "setPath", "sourcePath",
             "groupMove", "reference", "forget", "forgetCopies", "deleteCloud",
             "cloudAction", "removeIncoming", "removeSavedInput",
+            "bulk", "bulk:rename", "bulk:value", "bulk:type", "bulk:description",
+            "bulk:transform", "bulk:unit", "bulk:math", "bulk:color", "bulk:unlink",
+            "bulk:retarget", "bulk:metadata",
+            "move", "duplicate", "delete",
         )
         if (kind == "pair") {
             homeForms[kind] = homeForms[kind] ?: fields
@@ -511,7 +515,7 @@ class ProjectRepository(
             val identity = listOf(
                 "file", "path", "from", "original", "kind", "index", "owner",
                 "operation", "source", "sourceField", "sources", "id", "ids", "key", "document",
-                "literal",
+                "literal", "selection", "paths", "targetGroup", "entryKind", "targetFile",
             )
             fun key(values: Map<String, String>) =
                 kind + ":target:" + identity.map { values[it].orEmpty() }.j().toString()

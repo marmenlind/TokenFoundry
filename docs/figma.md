@@ -32,16 +32,16 @@ In desktop Figma, choose **Plugins → Development → Import plugin from manife
 
 The plugin shell organizes work across three bottom-navigation views:
 
-- **Tokens:** Live selected-layer token strip, dynamic group filter (plus a **Modified** filter when changes exist), searchable variable list, master-detail token editor (with color picker, unit-aware numeric inputs, easing coordinates, reference picker, and **Revert to source**), and preserved source details.
-- **Changes:** Local diff list (`before → after` with per-token **Revert**), sync status, interrupted pull recovery, native unit reviews, incoming three-way conflict reviews, and proposal downloads.
+- **Tokens:** Searchable and browsable token tree (**All tokens**) alongside a live **Selection** inspector (`All tokens | Selection`). In **All tokens**, select layers in Figma to see the `"N layers selected"` bar with an **Apply to nested** toggle and apply compatible variables (`color`, `dimension`, `number`, `fontFamily`, `fontWeight`), composite styles (`typography`, `shadow`, `gradient`), and stroke properties (`border`, `strokeStyle`) via native Figma bindings. You can also **Select matching layers** across the page from any token row, create new tokens (**New token** in Library files), and edit `$extensions["com.figma"]` publishing & scopes. In **Selection**, inspect variable and style bindings across selected layers (aggregated when multiple layers are selected), see `$deprecated` and broken references, and **Swap…** (across `selection`, `subtree`, or `page`), **Detach**, **Select matching layers**, or inspect token definitions.
+- **Changes:** Local diff list (`before → after` with per-token **Revert**), an opt-in **New Figma variables** card to adopt newly created local variables inside managed collections into your Foundry source, sync status, interrupted pull recovery, native unit reviews, incoming three-way conflict reviews, and proposal downloads.
 - **Project:** One-click project pairing, **Start from Figma variables** local bootstrap, custom Foundry URL override, pairing/connection code input, **Sync foundations** (under **Library maintenance**), and offline snapshot/edit file controls.
 
 ## Workspace workflow
 
 1. **Open a project:** In TokenFoundry, open **Project** to load a GitHub repository (`Choose repository`), create a project, or open a local folder. Name projects so concurrent drafts stay distinct. Or start directly in Figma by selecting **Start from Figma variables** on an unlinked file or pairing into TokenFoundry with **Create project & pair**.
 2. **Connect a Figma file:** Open the plugin in Figma, switch to **Project**, and click **Connect**. TokenFoundry opens in your browser to create a project (**Create project & pair**) or link the shared workspace, select **Library** or **Concept**, and approve the connection (or issue a one-time pairing code under **Manual connection**).
-   - **Library** files import and edit variables in the shared workspace draft.
-   - **Concept** files inspect and bind against the shared library without duplicating editable token definitions locally.
+   - **Library** files import, create, and edit token definitions in the shared workspace draft as well as bind tokens on canvas layers.
+   - **Concept** files bind shared library variables and styles on canvas layers, swap or detach bindings, and select matching layers without modifying shared token definitions locally.
 3. **Edit variables:** In the library plugin's **Tokens** view, change variable values or aliases and click **Apply in Figma**. Unchanged values perform no write. Unfinished edits are stored per token on the device so reopening the plugin resumes your draft input.
 4. **Automatic sync:** Accepted plugin edits sync directly into the workspace draft without manual Send/Share/Pull steps. **Saved to workspace** confirms draft persistence; saving a GitHub commit or pull request happens separately in TokenFoundry.
 5. **Resolve conflicts:** Concurrent edits to the same token appear in **Changes** with **Before**, **Figma**, **Foundry**, and optional **Current Figma** values. Choose a side or enter a custom value or reference, then apply the resolution. Unfinished custom inputs survive reloads and source updates (reselecting a resolution option is required if the underlying values changed).
@@ -55,9 +55,14 @@ The plugin shell organizes work across three bottom-navigation views:
 - Each connected device tracks its own baseline revision, offered snapshot, receipt sequence, and queued conflict reviews independently. Active device grants can be managed or revoked individually from TokenFoundry's **Figma** view.
 - Duplicating a Figma file assigns new native collection/file identities; copied files cannot silently reuse the original file's write capability and must pair explicitly if needed.
 
-## Source fidelity and unit boundaries
+## Source fidelity, scopes, composite styles, and unit boundaries
 
-The Figma bridge currently maps **colors (sRGB + alpha)**, **numbers**, **dimensions (`px`, `dp`, `sp`)**, **durations (`TIMING`, stored natively in seconds while preserving authored `ms`/`s`)**, **cubic Bézier easings (`EASING`, preserving control points and rejecting native presets until repaired)**, **font weights**, and **single font family strings**.
+For the complete architecture and binding specification, see [docs/figma-assignment-spec.md](figma-assignment-spec.md).
+
+The Figma bridge maps:
+- **Variables (publishable by default):** **colors (sRGB + alpha)**, **numbers**, **dimensions (`px`, `dp`, `sp`)**, **durations (`TIMING`, stored natively in seconds while preserving authored `ms`/`s`)**, **cubic Bézier easings (`EASING`, preserving control points and rejecting native presets until repaired)**, **font weights**, and **single font family strings**. All variables default to `hiddenFromPublishing = false` with type/path-appropriate scopes unless overridden explicitly via `$extensions["com.figma"]` (`scopes` and `hiddenFromPublishing`).
+- **Composite Styles:** Valid **`typography`** (`TextStyle`), **`shadow`** (`EffectStyle`), and **`gradient`** (`PaintStyle`) tokens automatically sync to native Figma styles tagged for round-trip updates, with variable aliases bound natively to subfields (`fontFamily`, `fontSize`, `fontWeight`, `letterSpacing`, `lineHeight`, shadow `color`/`radius`/`spread`/`offsetX`/`offsetY`, and gradient stop colors).
+- **Direct layer properties:** **`border`** and **`strokeStyle`** tokens apply natively to layer stroke color/weight variables and `dashPattern` / `strokeCap` properties.
 
 To avoid destroying richer source definitions:
 

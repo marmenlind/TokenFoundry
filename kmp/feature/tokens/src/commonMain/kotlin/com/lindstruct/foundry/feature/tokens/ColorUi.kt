@@ -83,13 +83,25 @@ fun openValueReference(
     parts: List<String> = emptyList(),
     literal: Boolean = false,
 ) {
-    val sources = if (owner.startsWith("bulk:")) {
-        session.selection
-    } else {
-        listOfNotNull(session.selected?.path)
+    val isCreate = owner == "token" || owner == "group"
+    val isBulk = owner.startsWith("bulk:")
+    val sources = when {
+        isCreate -> emptyList()
+        isBulk -> session.selection
+        else -> listOfNotNull(session.selected?.path)
+    }
+    val sourcePath = when {
+        isCreate -> ""
+        isBulk -> session.selection.firstOrNull().orEmpty()
+        else -> session.selected?.path.orEmpty()
     }
     val activeDialogKey = session.dialog?.let(::dialogFormKey).orEmpty()
-    val inferredFile = session.selected?.file ?: session.repo.form(owner)["file"].orEmpty()
+    val inferredFile = when {
+        isCreate -> session.repo.form(owner)["file"].orEmpty()
+        isBulk -> session.repo.form(owner)["file"]?.takeIf { it.isNotEmpty() }
+            ?: session.selected?.file.orEmpty()
+        else -> session.selected?.file ?: session.repo.form(owner)["file"].orEmpty()
+    }
     session.showDialog(
         state = DialogState.ReferencePicker,
         fields = mapOf(
@@ -97,7 +109,7 @@ fun openValueReference(
             "returnDialog" to activeDialogKey,
             "literal" to literal.toString(),
             "type" to type,
-            "source" to session.selected?.path.orEmpty(),
+            "source" to sourcePath,
             "sources" to sources.j().toString(),
             "sourceField" to parts.joinToString("/"),
             "file" to inferredFile,
@@ -111,7 +123,8 @@ fun colorFromHex(session: FoundrySession, hex: String, original: JsonObject): Js
         operation = "inputValue",
         args = obj("text" to hex.j(), "type" to "color".j(), "original" to original),
     ).jsonObject
-    val converted = if (original.string("colorSpace") == "srgb") {
+    val isSrgb = original.string("colorSpace") == "srgb"
+    val converted = if (isSrgb) {
         rgb
     } else {
         session.engine.call(
@@ -119,7 +132,14 @@ fun colorFromHex(session: FoundrySession, hex: String, original: JsonObject): Js
             args = obj("value" to rgb, "space" to original.getValue("colorSpace")),
         ).jsonObject.getValue("value").jsonObject
     }
-    return JsonObject(original + ("components" to converted.getValue("components")))
+    val nextMap = LinkedHashMap(original)
+    nextMap["components"] = converted.getValue("components")
+    if (isSrgb) {
+        rgb["hex"]?.let { nextMap["hex"] = it } ?: nextMap.remove("hex")
+    } else {
+        nextMap.remove("hex")
+    }
+    return JsonObject(nextMap)
 }
 
 /** Structured color editor supporting color spaces, sRGB hex, per-channel inputs, and opacity. */
@@ -217,7 +237,41 @@ fun ColorFields(
             trailing = { ColorPickerButton(session, value) { write(it) } },
         )
     } else {
-        ColorPickerButton(session, value) { write(it) }
+        val fallbackHex = value.string("hex")
+        var fallbackText by remember(fallbackHex, value) {
+            mutableStateOf(session.repo.form(owner)["raw:$path/fallbackHex"] ?: fallbackHex)
+        }
+        LaunchedEffect(fallbackHex) {
+            if (fallbackHex.isEmpty() && fallbackText.isEmpty()) invalid.remove("$path/fallbackHex")
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DenseField(
+                label = "sRGB fallback hex (optional)",
+                value = fallbackText,
+                change = { next ->
+                    fallbackText = next
+                    val trimmed = next.trim()
+                    if (trimmed.isEmpty()) {
+                        invalid.remove("$path/fallbackHex")
+                        session.repo.clearField(owner, "raw:$path/fallbackHex")
+                        write(JsonObject(value - "hex"))
+                    } else {
+                        val valid = Regex("#[0-9a-fA-F]{6}").matches(trimmed)
+                        invalid["$path/fallbackHex"] = !valid
+                        if (valid) {
+                            session.repo.clearField(owner, "raw:$path/fallbackHex")
+                            write(JsonObject(value + ("hex" to JsonPrimitive(trimmed.uppercase()))))
+                        } else {
+                            session.repo.setField(owner, "raw:$path/fallbackHex", next)
+                        }
+                    }
+                },
+                modifier = Modifier.weight(1f),
+                error = invalid["$path/fallbackHex"] == true,
+                trailing = { ActionIcon("link", "Link fallback hex") { link("hex", "hex") } },
+            )
+            ColorPickerButton(session, value) { write(it) }
+        }
     }
 
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -247,8 +301,14 @@ fun ColorFields(
             val active = component != JsonPrimitive("none")
             val componentEditable = component is JsonPrimitive &&
                 !(component.isString && component.content.startsWith("{"))
+            val componentNum = (component as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull
+            val formattedComponent = if (componentNum != null) {
+                formatPickerNumber(componentNum, 4)
+            } else {
+                component.text()
+            }
             var input by remember(component) {
-                mutableStateOf(session.repo.form(owner)["raw:$key"] ?: component.text())
+                mutableStateOf(session.repo.form(owner)["raw:$key"] ?: formattedComponent)
             }
             LaunchedEffect(input, active) {
                 invalid[key] = active && componentEditable && input.toDoubleOrNull()?.isFinite() != true
@@ -270,7 +330,16 @@ fun ColorFields(
                                 else -> "none".j()
                             }
                         }
-                        write(JsonObject(value + ("components" to JsonArray(updated))))
+                        val nextMap = LinkedHashMap(value)
+                        nextMap["components"] = JsonArray(updated)
+                        if (currentSpace == "srgb") {
+                            ColorMath.colorHex(JsonObject(nextMap))
+                                ?.let { nextMap["hex"] = JsonPrimitive(it) }
+                                ?: nextMap.remove("hex")
+                        } else {
+                            nextMap.remove("hex")
+                        }
+                        write(JsonObject(nextMap))
                     },
                     modifier = Modifier
                         .testTag("channel-$index-enabled")
@@ -288,7 +357,16 @@ fun ColorFields(
                             val updated = components.mapIndexed { idx, part ->
                                 if (idx == index) JsonPrimitive(number) else part
                             }
-                            write(JsonObject(value + ("components" to JsonArray(updated))))
+                            val nextMap = LinkedHashMap(value)
+                            nextMap["components"] = JsonArray(updated)
+                            if (currentSpace == "srgb") {
+                                ColorMath.colorHex(JsonObject(nextMap))
+                                    ?.let { nextMap["hex"] = JsonPrimitive(it) }
+                                    ?: nextMap.remove("hex")
+                            } else {
+                                nextMap.remove("hex")
+                            }
+                            write(JsonObject(nextMap))
                             session.repo.clearField(owner, "raw:$key")
                         }
                     },
@@ -482,7 +560,8 @@ private fun formatPickerNumber(value: Double, decimals: Int = 2): String {
         0 -> 1.0
         1 -> 10.0
         2 -> 100.0
-        else -> 1000.0
+        3 -> 1000.0
+        else -> 10000.0
     }
     val rounded = round(value * factor) / factor
     if (rounded == 0.0) return "0"
@@ -490,6 +569,13 @@ private fun formatPickerNumber(value: Double, decimals: Int = 2): String {
     if (asLong.toDouble() == rounded) return asLong.toString()
     val raw = rounded.toString()
     return if ('.' in raw) raw.trimEnd('0').trimEnd('.') else raw
+}
+
+private fun roundChannelValue(value: Double, decimals: Int = 4): Double {
+    if (!value.isFinite()) return 0.0
+    val factor = if (decimals <= 3) 1000.0 else 10000.0
+    val rounded = round(value * factor) / factor
+    return if (rounded == 0.0) 0.0 else rounded
 }
 
 private fun swatchColorForCoords(spaceKey: String, c0: Double, c1: Double, c2: Double): Color {
@@ -517,8 +603,28 @@ private fun buildColorWithComponents(
     c0: Double,
     c1: Double,
     c2: Double,
+    roundChannels: Boolean = false,
 ): JsonObject {
-    val components = JsonArray(listOf(JsonPrimitive(c0), JsonPrimitive(c1), JsonPrimitive(c2)))
+    val hueIndex = when (spaceKey) {
+        "hsl", "hwb" -> 0
+        "lch", "oklch" -> 2
+        else -> -1
+    }
+    fun sanitize(idx: Int, v: Double): Double {
+        var value = if (roundChannels) roundChannelValue(v, 4) else v
+        if (idx == hueIndex) {
+            value = ((value % 360.0) + 360.0) % 360.0
+            if (value >= 360.0) value = 0.0
+        }
+        return if (value == 0.0) 0.0 else value
+    }
+    val components = JsonArray(
+        listOf(
+            JsonPrimitive(sanitize(0, c0)),
+            JsonPrimitive(sanitize(1, c1)),
+            JsonPrimitive(sanitize(2, c2)),
+        ),
+    )
     val nextMap = LinkedHashMap(original)
     nextMap["colorSpace"] = JsonPrimitive(spaceKey)
     nextMap["components"] = components
@@ -540,6 +646,7 @@ private fun convertSrgbIntoOriginalSpace(original: JsonObject, selected: Color):
         c0 = selected.red.toDouble(),
         c1 = selected.green.toDouble(),
         c2 = selected.blue.toDouble(),
+        roundChannels = true,
     )
     if (spaceKey == "srgb") return srgbObj
     val converted = ColorMath.convertColor(srgbObj, spaceKey) ?: return original
@@ -577,7 +684,7 @@ private fun ColorPicker(
         val sliderMax = when {
             isOklab -> 1f
             isLabFamily -> 100f
-            else -> 360f
+            else -> 359.9f
         }
         val initialSlider = when (spaceKey) {
             "hsl", "hwb" -> c0.toFloat()
@@ -612,39 +719,27 @@ private fun ColorPicker(
         }
         val yMin = if (isLabFamily) -yMax else 0f
 
-        val currentX = when (spaceKey) {
-            "hsl", "hwb", "lab", "oklab" -> c1.toFloat()
-            else -> c1.toFloat()
-        }.coerceIn(xMin, xMax)
-        val currentY = when (spaceKey) {
-            "lch", "oklch" -> c0.toFloat()
-            "hsl" -> c2.toFloat()
-            "hwb" -> c2.toFloat()
-            else -> c2.toFloat()
-        }.coerceIn(yMin, yMax)
+        val currentX = c1.toFloat().coerceIn(xMin, xMax)
+        val currentY = (if (spaceKey == "lch" || spaceKey == "oklch") c0 else c2).toFloat().coerceIn(yMin, yMax)
 
         fun emitSpaceCoords(x: Float, y: Float, slider: Float) {
-            val nextObj = when (spaceKey) {
-                "lch", "oklch" -> buildColorWithComponents(
+            val nextObj = if (spaceKey == "lch" || spaceKey == "oklch") {
+                buildColorWithComponents(
                     currentValue,
                     spaceKey,
                     y.toDouble(),
                     x.toDouble(),
                     slider.toDouble(),
+                    roundChannels = true,
                 )
-                "hsl", "hwb" -> buildColorWithComponents(
+            } else {
+                buildColorWithComponents(
                     currentValue,
                     spaceKey,
                     slider.toDouble(),
                     x.toDouble(),
                     y.toDouble(),
-                )
-                else -> buildColorWithComponents(
-                    currentValue,
-                    spaceKey,
-                    slider.toDouble(),
-                    x.toDouble(),
-                    y.toDouble(),
+                    roundChannels = true,
                 )
             }
             currentChange(nextObj)
@@ -693,25 +788,10 @@ private fun ColorPicker(
                     } else {
                         yMax - fy * (yMax - yMin)
                     }
-                    val cellColor = when (spaceKey) {
-                        "lch", "oklch" -> swatchColorForCoords(
-                            spaceKey,
-                            sy.toDouble(),
-                            sx.toDouble(),
-                            sliderVal.toDouble(),
-                        )
-                        "hsl", "hwb" -> swatchColorForCoords(
-                            spaceKey,
-                            sliderVal.toDouble(),
-                            sx.toDouble(),
-                            sy.toDouble(),
-                        )
-                        else -> swatchColorForCoords(
-                            spaceKey,
-                            sliderVal.toDouble(),
-                            sx.toDouble(),
-                            sy.toDouble(),
-                        )
+                    val cellColor = if (spaceKey == "lch" || spaceKey == "oklch") {
+                        swatchColorForCoords(spaceKey, sy.toDouble(), sx.toDouble(), sliderVal.toDouble())
+                    } else {
+                        swatchColorForCoords(spaceKey, sliderVal.toDouble(), sx.toDouble(), sy.toDouble())
                     }
                     drawRect(
                         color = cellColor,
@@ -752,8 +832,14 @@ private fun ColorPicker(
             labels.forEachIndexed { index, label ->
                 val channel = coords[index]
                 val decimals = if (isOklch || isOklab) 3 else 2
-                var text by remember(spaceKey, index, channel) {
+                var text by remember(spaceKey, index) {
                     mutableStateOf(formatPickerNumber(channel, decimals))
+                }
+                LaunchedEffect(channel) {
+                    val parsed = text.toDoubleOrNull()
+                    if (parsed == null || kotlin.math.abs(parsed - channel) > 1e-6) {
+                        text = formatPickerNumber(channel, decimals)
+                    }
                 }
                 OutlinedTextField(
                     value = text,
@@ -780,10 +866,15 @@ private fun ColorPicker(
             }
         }
     } else {
-        val initial = remember(spaceKey) { rgbHsv(preview) }
-        var hue by remember { mutableFloatStateOf(initial[0]) }
-        var saturation by remember { mutableFloatStateOf(initial[1]) }
-        var brightness by remember { mutableFloatStateOf(initial[2]) }
+        var hue by remember(spaceKey) { mutableFloatStateOf(rgbHsv(preview)[0].coerceIn(0f, 359.9f)) }
+        var saturation by remember(spaceKey) { mutableFloatStateOf(rgbHsv(preview)[1]) }
+        var brightness by remember(spaceKey) { mutableFloatStateOf(rgbHsv(preview)[2]) }
+        LaunchedEffect(preview, spaceKey) {
+            val nextHsv = rgbHsv(preview)
+            if (nextHsv[1] > 0.001f) hue = nextHsv[0].coerceIn(0f, 359.9f)
+            saturation = nextHsv[1]
+            brightness = nextHsv[2]
+        }
         val onPoint by rememberUpdatedState<(Offset, Float, Float) -> Unit>({ point, width, height ->
             saturation = (point.x / width).coerceIn(0f, 1f)
             brightness = 1f - (point.y / height).coerceIn(0f, 1f)
@@ -821,10 +912,10 @@ private fun ColorPicker(
         Slider(
             value = hue,
             onValueChange = {
-                hue = it
+                hue = it.coerceIn(0f, 359.9f)
                 currentChange(convertSrgbIntoOriginalSpace(currentValue, Color.hsv(hue, saturation, brightness)))
             },
-            valueRange = 0f..360f,
+            valueRange = 0f..359.9f,
             modifier = Modifier
                 .testTag("color-hue")
                 .semantics { contentDescription = "Hue" },
@@ -861,8 +952,14 @@ private fun ColorPicker(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 labels.forEachIndexed { index, label ->
                     val channel = coords[index]
-                    var text by remember(spaceKey, index, channel) {
+                    var text by remember(spaceKey, index) {
                         mutableStateOf(formatPickerNumber(channel, 3))
+                    }
+                    LaunchedEffect(channel) {
+                        val parsed = text.toDoubleOrNull()
+                        if (parsed == null || kotlin.math.abs(parsed - channel) > 1e-6) {
+                            text = formatPickerNumber(channel, 3)
+                        }
                     }
                     OutlinedTextField(
                         value = text,

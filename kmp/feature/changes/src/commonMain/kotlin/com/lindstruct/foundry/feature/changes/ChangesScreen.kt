@@ -9,12 +9,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -53,10 +51,12 @@ import com.lindstruct.foundry.designsystem.ReferenceMenu
 import com.lindstruct.foundry.designsystem.SectionCard
 import com.lindstruct.foundry.designsystem.Symbol
 import com.lindstruct.foundry.engine.FoundrySession
+import com.lindstruct.foundry.engine.runtime.createTwoFilesPatch
 import com.lindstruct.foundry.model.DialogState
 import com.lindstruct.foundry.model.FileChange
 import com.lindstruct.foundry.model.FormDraft
 import com.lindstruct.foundry.model.TokenChangeSummary
+import com.lindstruct.foundry.model.WorkspaceRoute
 import com.lindstruct.foundry.model.string
 import com.lindstruct.foundry.model.text
 import kotlinx.serialization.json.JsonArray
@@ -223,7 +223,10 @@ fun ChangesScreen(session: FoundrySession, modifier: Modifier = Modifier) {
                         val doc = entry.string("document")
                         val count = ((entry["proposal"] as? JsonObject)?.get("changes") as? JsonArray)?.size ?: 0
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("$doc · $count token changes", Modifier.weight(1f))
+                            Text(
+                                "$doc · $count token ${if (count == 1) "change" else "changes"}",
+                                Modifier.weight(1f),
+                            )
                             ActionButton(
                                 label = "Review changes",
                                 modifier = Modifier.semantics {
@@ -243,6 +246,7 @@ fun ChangesScreen(session: FoundrySession, modifier: Modifier = Modifier) {
                 MaterialLazyActionList(
                     label = "Changed tokens",
                     rowCount = tokens.size,
+                    multiAction = true,
                     modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
                 ) {
                     itemsIndexed(
@@ -254,6 +258,11 @@ fun ChangesScreen(session: FoundrySession, modifier: Modifier = Modifier) {
                                 if (index > 0) HorizontalDivider()
                                 TokenChangeRow(
                                     token = token,
+                                    onInspect = {
+                                        session.route = WorkspaceRoute.Tokens
+                                        session.select(token.path)
+                                        session.showInspector()
+                                    },
                                     onRevert = { session.reviews.revertToken(token.file, token.path) },
                                 )
                             }
@@ -333,13 +342,20 @@ fun ChangesScreen(session: FoundrySession, modifier: Modifier = Modifier) {
 
 @Composable
 private fun FileChangePreview(file: FileChange) {
-    val lines = remember(file.path, file.before, file.after) {
-        (file.after ?: file.before).orEmpty().lines()
+    val diffText = remember(file.path, file.before, file.after) {
+        if (file.before != null && file.after != null) {
+            createTwoFilesPatch("a/${file.path}", "b/${file.path}", file.before.orEmpty(), file.after.orEmpty())
+        } else {
+            ""
+        }
+    }
+    val lines = remember(diffText, file.before, file.after) {
+        diffText.ifEmpty { (file.after ?: file.before).orEmpty() }.lines()
     }
     val header = when {
-        file.before == null -> "New file content (${lines.size} lines)"
-        file.after == null -> "Removed file content (${lines.size} lines)"
-        else -> "Updated file content (${lines.size} lines)"
+        file.before == null -> "Added file (${lines.size} lines)"
+        file.after == null -> "Removed file (${lines.size} lines)"
+        else -> "Unified diff (${lines.size} lines)"
     }
     Column(
         Modifier
@@ -355,11 +371,26 @@ private fun FileChangePreview(file: FileChange) {
                 .background(MaterialTheme.colorScheme.surfaceContainer),
         ) {
             itemsIndexed(lines) { lineIndex, line ->
+                val lineBg = when {
+                    line.startsWith("+") && !line.startsWith("+++") ->
+                        MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.35f)
+                    line.startsWith("-") && !line.startsWith("---") ->
+                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
+                    else -> Color.Transparent
+                }
+                val lineText = if (diffText.isNotEmpty()) {
+                    line.ifEmpty { " " }
+                } else {
+                    "${lineIndex + 1}  ${line.ifEmpty { " " }}"
+                }
                 Text(
-                    text = "${lineIndex + 1}  ${line.ifEmpty { " " }}",
+                    text = lineText,
                     fontFamily = LocalCodeFont.current,
                     style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 1.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(lineBg)
+                        .padding(horizontal = 8.dp, vertical = 1.dp),
                 )
             }
         }
@@ -415,6 +446,7 @@ private fun unfinishedDraftLabel(draft: FormDraft): String = when {
 @Composable
 private fun TokenChangeRow(
     token: TokenChangeSummary,
+    onInspect: () -> Unit,
     onRevert: () -> Unit,
 ) {
     val kind = token.kind.ifBlank {
@@ -493,6 +525,13 @@ private fun TokenChangeRow(
                 }
             }
         }
+        ActionButton(
+            label = "Open",
+            modifier = Modifier.semantics {
+                contentDescription = "Open ${token.path}"
+            },
+            action = onInspect,
+        )
         ActionButton(
             label = "Revert",
             modifier = Modifier.semantics {

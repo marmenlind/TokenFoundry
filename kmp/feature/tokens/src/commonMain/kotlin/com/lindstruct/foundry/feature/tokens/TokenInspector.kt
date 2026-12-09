@@ -46,6 +46,10 @@ import com.lindstruct.foundry.designsystem.LocalCodeFont
 import com.lindstruct.foundry.designsystem.MaterialActionList
 import com.lindstruct.foundry.designsystem.SelectField
 import com.lindstruct.foundry.engine.FoundrySession
+import com.lindstruct.foundry.engine.runtime.firstValidationIssue
+import com.lindstruct.foundry.engine.runtime.fontWeightKeywords
+import com.lindstruct.foundry.engine.runtime.lineCapKeywords
+import com.lindstruct.foundry.engine.runtime.strokeStyleKeywords
 import com.lindstruct.foundry.model.DialogState
 import com.lindstruct.foundry.model.TokenDetails
 import com.lindstruct.foundry.model.defaultValue
@@ -61,7 +65,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 
 /** Side inspector showing token metadata, structured value editor, origins, and relationships. */
@@ -170,7 +173,16 @@ fun TokenInspector(session: FoundrySession, modifier: Modifier = Modifier) {
                 options = listOf("" to "From group or linked token") + tokenTypes.map { it to it },
                 change = { next ->
                     session.repo.setField(kind, "type", next)
-                    if (next != type) session.repo.setField(kind, "value", defaultValue(next))
+                    if (next != type && next.isNotEmpty()) {
+                        val trimmedText = text.trim()
+                        val isAliasInput = trimmedText.startsWith("{") ||
+                            (candidate is JsonObject && candidate?.jsonObject?.containsKey("\$ref") == true)
+                        val compatible = isAliasInput ||
+                            (candidate != null && firstValidationIssue(next, candidate, allowReferences = true) == null)
+                        if (trimmedText.isEmpty() || !compatible) {
+                            session.repo.setField(kind, "value", defaultValue(next))
+                        }
+                    }
                 },
                 outlined = true,
             )
@@ -184,6 +196,7 @@ fun TokenInspector(session: FoundrySession, modifier: Modifier = Modifier) {
                 invalid = invalid,
                 resolvedHint = summary.resolvedInput,
                 resolvedSwatch = summary.swatch,
+                resolvedValue = details?.resolved,
             )
             DenseField(
                 label = "Token description",
@@ -199,8 +212,33 @@ fun TokenInspector(session: FoundrySession, modifier: Modifier = Modifier) {
             }
             if (summary.inherited) {
                 Text("Inherited definition", style = MaterialTheme.typography.bodySmall)
+            }
+            if (summary.overrides) {
                 ActionButton("Revert override") {
                     session.reviews.prepare("removeOverride", obj("path" to summary.path.j()))
+                }
+            }
+            val resolverConfig = view?.resolvers?.find { it.file == project?.resolver }
+            if (resolverConfig != null && project?.editingSet.isNullOrEmpty()) {
+                val contextOverrides = resolverConfig.modifiers.mapNotNull { mod ->
+                    val chosenCtx = project?.contexts?.get(mod.name) ?: mod.defaultContext
+                    val ctxFile = chosenCtx.takeIf { it.isNotEmpty() }
+                        ?.let { mod.sources[it]?.firstOrNull() }
+                        ?.takeIf { it.isNotEmpty() && it != summary.file }
+                    if (ctxFile != null) Triple(mod.name, chosenCtx, ctxFile) else null
+                }
+                contextOverrides.forEach { (modName, chosenCtx, ctxFile) ->
+                    ActionButton("Override in $modName / $chosenCtx", "layers") {
+                        session.reviews.prepare(
+                            "overrideInContext",
+                            obj(
+                                "path" to summary.path.j(),
+                                "modifier" to modName.j(),
+                                "context" to chosenCtx.j(),
+                                "file" to ctxFile.j(),
+                            ),
+                        )
+                    }
                 }
             }
             if (summary.issue.isNotEmpty()) {
@@ -330,6 +368,7 @@ fun ValueEditor(
     invalid: MutableMap<String, Boolean>,
     resolvedHint: String = "",
     resolvedSwatch: List<Double> = emptyList(),
+    resolvedValue: JsonElement? = null,
 ) {
     val fields = session.repo.form(owner)
     val json = fields["valueMode"] == "json"
@@ -514,7 +553,90 @@ fun ValueEditor(
                 openValueReference(session, owner, type, literal = true)
             }
         }
+        !json && type == "strokeStyle" -> {
+            val isDashed = currentParsed is JsonObject
+            ConnectedChoices(
+                label = "Stroke kind",
+                selected = if (isDashed) "dashed" else "keyword",
+                options = listOf("keyword" to "Keyword", "dashed" to "Dash pattern"),
+                change = { mode ->
+                    if (mode == "dashed" && !isDashed) {
+                        write(
+                            prettyJson.encodeToString(
+                                JsonElement.serializer(),
+                                obj(
+                                    "dashArray" to JsonArray(listOf(obj("value" to 4.j(), "unit" to "px".j()))),
+                                    "lineCap" to "round".j(),
+                                ),
+                            ),
+                        )
+                    } else if (mode == "keyword" && isDashed) {
+                        write("solid")
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (isDashed) {
+                StructuredValue(
+                    session = session,
+                    value = currentParsed,
+                    path = "value",
+                    change = { write(prettyJson.encodeToString(JsonElement.serializer(), it)) },
+                    invalid = invalid,
+                    rootType = type,
+                    owner = owner,
+                    resolvedRoot = resolvedValue,
+                )
+            } else {
+                val selectedKeyword = text.takeIf { it in strokeStyleKeywords } ?: "solid"
+                SelectField(
+                    label = "Stroke style",
+                    value = selectedKeyword,
+                    options = strokeStyleKeywords.sorted().map { it to it },
+                    change = write,
+                )
+            }
+        }
+        !json && type == "fontWeight" -> {
+            val presets = listOf(
+                "100" to "100 (Thin)",
+                "200" to "200 (Extra Light)",
+                "300" to "300 (Light)",
+                "400" to "400 (Regular)",
+                "500" to "500 (Medium)",
+                "600" to "600 (Semi Bold)",
+                "700" to "700 (Bold)",
+                "800" to "800 (Extra Bold)",
+                "900" to "900 (Black)",
+            ) + fontWeightKeywords.sorted().map { it to it }
+            Field(
+                label = "Font weight",
+                value = text,
+                change = write,
+                modifier = Modifier.fillMaxWidth().testTag("token-value"),
+            )
+            SelectField(
+                label = "Weight preset",
+                value = presets.firstOrNull { it.first == text.trim() }?.first.orEmpty(),
+                options = listOf("" to "Custom ($text)") + presets,
+                change = { if (it.isNotEmpty()) write(it) },
+            )
+        }
         currentParsed is JsonObject || currentParsed is JsonArray -> {
+            if (type == "fontFamily" && currentParsed is JsonArray) {
+                ActionButton("Use single font name") {
+                    val first = (currentParsed.firstOrNull() as? JsonPrimitive)?.content ?: "sans-serif"
+                    write(first)
+                }
+            } else if (type == "shadow" && currentParsed is JsonObject) {
+                ActionButton("Convert to multi-layer shadow") {
+                    write(prettyJson.encodeToString(JsonElement.serializer(), JsonArray(listOf(currentParsed))))
+                }
+            } else if (type == "shadow" && currentParsed is JsonArray && currentParsed.size == 1) {
+                ActionButton("Use single shadow layer") {
+                    write(prettyJson.encodeToString(JsonElement.serializer(), currentParsed.first()))
+                }
+            }
             StructuredValue(
                 session = session,
                 value = currentParsed,
@@ -523,9 +645,21 @@ fun ValueEditor(
                 invalid = invalid,
                 rootType = type.ifEmpty { session.selected?.type.orEmpty() },
                 owner = owner,
+                resolvedRoot = resolvedValue,
             )
         }
         else -> {
+            if (type == "fontFamily") {
+                ActionButton("Use fallback font list") {
+                    val primary = text.trim().ifEmpty { "sans-serif" }
+                    write(
+                        prettyJson.encodeToString(
+                            JsonElement.serializer(),
+                            JsonArray(listOf(JsonPrimitive(primary), JsonPrimitive("sans-serif"))),
+                        ),
+                    )
+                }
+            }
             Field(
                 label = if (type == "number") "Number" else "Token value",
                 value = text,
@@ -547,6 +681,7 @@ fun StructuredValue(
     depth: Int = 0,
     rootType: String = "",
     owner: String = "",
+    resolvedRoot: JsonElement? = null,
 ) {
     if (value is JsonObject && value.containsKey("colorSpace")) {
         ColorFields(session, owner, value, path, change, invalid)
@@ -597,13 +732,42 @@ fun StructuredValue(
     val alias = value is JsonObject && value.containsKey("\$ref") ||
         value is JsonPrimitive && value.isString && value.content.startsWith("{")
     if (alias) {
+        fun resolvedSubValue(): JsonElement? {
+            var cursor = resolvedRoot ?: return null
+            for (seg in parts) {
+                cursor = when (cursor) {
+                    is JsonObject -> cursor[seg] ?: return null
+                    is JsonArray -> seg.toIntOrNull()?.let { cursor.getOrNull(it) } ?: return null
+                    else -> return null
+                }
+            }
+            return cursor
+        }
         DenseField(
             label = label,
             value = value.text(),
             change = {},
             modifier = Modifier.fillMaxWidth(),
             enabled = false,
-            trailing = trailing,
+            trailing = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val unlinkVal = resolvedSubValue()
+                        ?: resolvedFieldType?.takeIf { it.isNotEmpty() }?.let { t ->
+                            runCatching {
+                                session.engine.call(
+                                    operation = "inputValue",
+                                    args = obj("text" to defaultValue(t).j(), "type" to t.j()),
+                                )
+                            }.getOrNull()
+                        }
+                    if (unlinkVal != null) {
+                        ActionIcon("close", "Unlink $label") {
+                            change(unlinkVal)
+                        }
+                    }
+                    trailing?.invoke()
+                }
+            },
         )
         return
     }
@@ -631,11 +795,18 @@ fun StructuredValue(
                     depth = depth + 1,
                     rootType = effectiveRootType,
                     owner = owner,
+                    resolvedRoot = resolvedRoot,
                 )
             }
-            if (value.containsKey("offsetX") && !value.containsKey("inset")) {
-                TextButton(onClick = { change(JsonObject(value + ("inset" to JsonPrimitive(false)))) }) {
-                    Text("Add inset")
+            if (value.containsKey("offsetX")) {
+                if (!value.containsKey("inset")) {
+                    TextButton(onClick = { change(JsonObject(value + ("inset" to JsonPrimitive(false)))) }) {
+                        Text("Add inset")
+                    }
+                } else {
+                    TextButton(onClick = { change(JsonObject(value - "inset")) }) {
+                        Text("Remove inset")
+                    }
                 }
             }
         }
@@ -654,6 +825,7 @@ fun StructuredValue(
                     depth = depth + 1,
                     rootType = effectiveRootType,
                     owner = owner,
+                    resolvedRoot = resolvedRoot,
                 )
                 if (!fixed && value.size > 1) {
                     Row {
@@ -681,7 +853,10 @@ fun StructuredValue(
         }
         is JsonPrimitive -> {
             if (path.endsWith("/unit") && value.isString) {
-                val unitOptions = if (value.content in listOf("ms", "s")) {
+                val parentParts = parts.dropLast(1)
+                val parentDuration = effectiveRootType == "duration" ||
+                    (effectiveRootType == "transition" && parentParts.lastOrNull() in listOf("duration", "delay"))
+                val unitOptions = if (parentDuration || value.content in listOf("ms", "s")) {
                     listOf("ms", "s")
                 } else {
                     listOf("px", "rem", "dp", "sp")
@@ -691,6 +866,17 @@ fun StructuredValue(
                         label = "Unit",
                         value = value.content,
                         options = unitOptions.map { it to it },
+                        change = { change(JsonPrimitive(it)) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    trailing?.invoke()
+                }
+            } else if (path.endsWith("/lineCap") && value.isString) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SelectField(
+                        label = "Line cap",
+                        value = value.content,
+                        options = lineCapKeywords.sorted().map { it to it },
                         change = { change(JsonPrimitive(it)) },
                         modifier = Modifier.weight(1f),
                     )
@@ -725,7 +911,10 @@ fun StructuredValue(
                             else -> input.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { JsonPrimitive(it) }
                         }
                         invalid[path] = next == null
-                        if (next != null) change(next)
+                        if (next != null) {
+                            change(next)
+                            if (owner.isNotEmpty()) session.repo.clearField(owner, "raw:$path")
+                        }
                     },
                     modifier = Modifier.fillMaxWidth(),
                     error = invalid[path] == true,

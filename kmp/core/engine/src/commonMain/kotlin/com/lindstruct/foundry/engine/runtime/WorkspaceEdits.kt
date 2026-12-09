@@ -11,6 +11,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
+import kotlin.math.pow
+import kotlin.math.round
 
 private val NON_NEG_INT_REGEX = Regex("^(0|[1-9][0-9]*)$")
 private val INVALID_POINTER_ESCAPE_REGEX = Regex("~(?![01])")
@@ -37,12 +39,66 @@ sealed interface BulkEdit {
 
     data class Description(
         val value: String,
+        val mode: String = "set",
+        val find: String = "",
+        val regex: Boolean = false,
     ) : BulkEdit
 
     data class Type(
         val value: String,
         val replacement: JsonElement? = null,
         val referenceFile: String? = null,
+        val updateConsumers: Boolean = false,
+    ) : BulkEdit
+
+    data class ConvertUnit(
+        val targetUnit: String,
+        val convertValue: Boolean = true,
+        val rootPx: Double = 16.0,
+        val decimals: Int = 3,
+        val includeNested: Boolean = true,
+        val replaceLinks: Boolean = false,
+    ) : BulkEdit
+
+    data class MathTransform(
+        val op: String,
+        val operand: Double = 1.0,
+        val min: Double? = null,
+        val max: Double? = null,
+        val decimals: Int = 3,
+        val includeNested: Boolean = false,
+        val replaceLinks: Boolean = false,
+    ) : BulkEdit
+
+    data class ColorTransform(
+        val mode: String,
+        val targetSpace: String? = null,
+        val lightnessDelta: Double = 0.0,
+        val chromaScale: Double = 1.0,
+        val hueDelta: Double = 0.0,
+        val alpha: Double? = null,
+        val alphaMode: String = "keep",
+        val hexMode: String = "keep",
+        val includeNested: Boolean = true,
+        val replaceLinks: Boolean = false,
+    ) : BulkEdit
+
+    data class UnlinkAliases(
+        val includeSubfields: Boolean = true,
+    ) : BulkEdit
+
+    data class RetargetAliases(
+        val find: String,
+        val replace: String,
+        val regex: Boolean = false,
+    ) : BulkEdit
+
+    data class Metadata(
+        val deprecatedMode: String = "keep",
+        val deprecatedReason: String = "",
+        val extensionNamespace: String = "",
+        val extensionMode: String = "keep",
+        val extensionValue: JsonElement? = null,
     ) : BulkEdit
 }
 
@@ -792,6 +848,24 @@ private fun replaceValueField(
         }
     }
     if (value is JsonObject && !value.containsKey("\$ref")) {
+        if (rest.isEmpty() && part == "colorSpace" && value.containsKey("components")) {
+            val nextSpace = replacement.asJsonString()
+                ?: throw IllegalArgumentException("Choose a supported DTCG color space.")
+            val beforeSpace = value["colorSpace"]
+            val currentSpace = beforeSpace.asJsonString()
+            if (currentSpace == nextSpace) return beforeSpace to value
+            val converted = ColorMath.convertColor(value, nextSpace)
+                ?: throw IllegalStateException("Repair the color before converting its color space.")
+            val map = LinkedHashMap(value)
+            map["colorSpace"] = JsonPrimitive(nextSpace)
+            map["components"] = converted.components
+            if (nextSpace != "srgb") {
+                map.remove("hex")
+            } else {
+                ColorMath.colorHex(JsonObject(map))?.let { map["hex"] = JsonPrimitive(it) }
+            }
+            return beforeSpace to JsonObject(map)
+        }
         if (!value.containsKey(part) && rest.isEmpty() && part in optionalValueFields(type)) {
             val map = LinkedHashMap(value)
             map[part] = replacement
@@ -806,7 +880,292 @@ private fun replaceValueField(
     throw IllegalArgumentException("The field is missing or is inside a reference.")
 }
 
-/** Reviews a bulk value, description, or type edit across [selection]. */
+private fun roundDecimals(value: Double, decimals: Int): Double {
+    if (!value.isFinite()) return value
+    val clamped = decimals.coerceIn(0, 8)
+    val factor = 10.0.pow(clamped)
+    val rounded = round(value * factor) / factor
+    return if (rounded == 0.0) 0.0 else rounded
+}
+
+private val durationUnitSet = setOf("ms", "s")
+private val dimensionUnitSet = dtcgDimensionUnits + androidDimensionUnits
+
+private fun convertNumericUnit(
+    num: Double,
+    fromUnit: String,
+    toUnit: String,
+    convertValue: Boolean,
+    rootPx: Double,
+    decimals: Int,
+): Double {
+    if (!convertValue || fromUnit == toUnit) return num
+    val converted = when {
+        fromUnit in durationUnitSet && toUnit in durationUnitSet -> when {
+            fromUnit == "ms" && toUnit == "s" -> num / 1000.0
+            fromUnit == "s" && toUnit == "ms" -> num * 1000.0
+            else -> num
+        }
+        fromUnit in dimensionUnitSet && toUnit in dimensionUnitSet -> {
+            val safeRoot = if (rootPx.isFinite() && rootPx > 0.0) rootPx else 16.0
+            val asPx = if (fromUnit == "rem") num * safeRoot else num
+            if (toUnit == "rem") asPx / safeRoot else asPx
+        }
+        else -> num
+    }
+    return roundDecimals(converted, decimals)
+}
+
+private fun transformQuantityValue(
+    element: JsonElement,
+    type: String?,
+    edit: BulkEdit.ConvertUnit,
+    rootCall: Boolean = true,
+): JsonElement? {
+    if (!rootCall && !edit.includeNested) return element
+    if (isDimension(element)) {
+        val obj = element as JsonObject
+        val num = obj["value"].asFiniteDouble() ?: return element
+        val unit = obj["unit"].asJsonString()?.lowercase() ?: return element
+        val target = edit.targetUnit.trim().lowercase()
+        val isDuration = type == "duration" || unit in durationUnitSet
+        val matchesFamily = if (isDuration) target in durationUnitSet else target in dimensionUnitSet
+        if (!matchesFamily) return element
+        val nextNum = convertNumericUnit(num, unit, target, edit.convertValue, edit.rootPx, edit.decimals)
+        val map = LinkedHashMap(obj)
+        map["value"] = toJsonNumber(nextNum)
+        map["unit"] = JsonPrimitive(target)
+        return JsonObject(map)
+    }
+    if (element is JsonArray && edit.includeNested) {
+        return JsonArray(
+            element.mapIndexed { idx, child ->
+                val childType = tokenFieldType(type, listOf(idx.toString()))
+                transformQuantityValue(child, childType, edit, rootCall = false) ?: child
+            },
+        )
+    }
+    if (element is JsonObject && !element.containsKey("\$ref") && edit.includeNested) {
+        val map = LinkedHashMap<String, JsonElement>(element.size)
+        for ((k, v) in element) {
+            val childType = tokenFieldType(type, listOf(k))
+            map[k] = transformQuantityValue(v, childType, edit, rootCall = false) ?: v
+        }
+        return JsonObject(map)
+    }
+    return element
+}
+
+private fun applyMathScalar(num: Double, edit: BulkEdit.MathTransform): Double {
+    val computed = when (edit.op) {
+        "multiply" -> num * edit.operand
+        "divide" -> {
+            require(edit.operand != 0.0) { "Cannot divide by zero." }
+            num / edit.operand
+        }
+        "add" -> num + edit.operand
+        "subtract" -> num - edit.operand
+        else -> num
+    }
+    val bounded = if (edit.op == "clamp" || edit.min != null || edit.max != null) {
+        val lo = edit.min ?: Double.NEGATIVE_INFINITY
+        val hi = edit.max ?: Double.POSITIVE_INFINITY
+        require(lo <= hi) { "Minimum bound cannot exceed maximum bound." }
+        computed.coerceIn(lo, hi)
+    } else {
+        computed
+    }
+    return roundDecimals(bounded, edit.decimals)
+}
+
+private fun transformMathValue(
+    element: JsonElement,
+    type: String?,
+    edit: BulkEdit.MathTransform,
+    rootCall: Boolean = true,
+): JsonElement {
+    if (!rootCall && !edit.includeNested) return element
+    if ((type == null || type == "number") && element.asFiniteDouble() != null) {
+        return toJsonNumber(applyMathScalar(element.asFiniteDouble()!!, edit))
+    }
+    if ((type == null || type == "dimension" || type == "duration") && isDimension(element)) {
+        val obj = element as JsonObject
+        val num = obj["value"].asFiniteDouble() ?: return element
+        val map = LinkedHashMap(obj)
+        map["value"] = toJsonNumber(applyMathScalar(num, edit))
+        return JsonObject(map)
+    }
+    if (element is JsonArray && edit.includeNested) {
+        return JsonArray(
+            element.mapIndexed { idx, child ->
+                val childType = tokenFieldType(type, listOf(idx.toString()))
+                transformMathValue(child, childType, edit, rootCall = false)
+            },
+        )
+    }
+    if (element is JsonObject && !element.containsKey("\$ref") && edit.includeNested) {
+        val map = LinkedHashMap<String, JsonElement>(element.size)
+        for ((k, v) in element) {
+            val childType = tokenFieldType(type, listOf(k))
+            map[k] = transformMathValue(v, childType, edit, rootCall = false)
+        }
+        return JsonObject(map)
+    }
+    return element
+}
+
+private fun applyColorTransformSingle(colorObj: JsonObject, edit: BulkEdit.ColorTransform): JsonObject {
+    val currentSpace = colorObj["colorSpace"].asJsonString() ?: return colorObj
+    var nextMap = LinkedHashMap(colorObj)
+    when (edit.mode) {
+        "convertSpace" -> {
+            val targetSpace = edit.targetSpace?.takeIf { it.isNotEmpty() } ?: currentSpace
+            if (targetSpace != currentSpace) {
+                val converted = ColorMath.convertColor(colorObj, targetSpace)
+                    ?: throw IllegalStateException("Repair the color before converting its color space.")
+                nextMap["colorSpace"] = JsonPrimitive(targetSpace)
+                nextMap["components"] = converted.components
+                if (targetSpace != "srgb" && edit.hexMode != "generate") nextMap.remove("hex")
+            }
+        }
+        "adjust" -> {
+            val oklch = ColorMath.convertColor(colorObj, "oklch")
+                ?: throw IllegalStateException("Repair the color before adjusting channels.")
+            val comps = oklch.components
+            val lRaw = comps[0].asFiniteDouble() ?: 0.0
+            val cRaw = comps[1].asFiniteDouble() ?: 0.0
+            val hRaw = comps[2].asFiniteDouble()
+            val nextL = (lRaw + edit.lightnessDelta).coerceIn(0.0, 1.0)
+            val nextC = (cRaw * edit.chromaScale).coerceAtLeast(0.0)
+            val nextH = if (hRaw == null) null else (((hRaw + edit.hueDelta) % 360.0) + 360.0) % 360.0
+            val adjustedOklch = JsonObject(
+                mapOf(
+                    "colorSpace" to JsonPrimitive("oklch"),
+                    "components" to JsonArray(
+                        listOf(
+                            toJsonNumber(roundDecimals(nextL, 6)),
+                            toJsonNumber(roundDecimals(nextC, 6)),
+                            if (nextH == null) JsonPrimitive("none") else toJsonNumber(roundDecimals(nextH, 4)),
+                        ),
+                    ),
+                ),
+            )
+            val destSpace = edit.targetSpace?.takeIf { it.isNotEmpty() } ?: currentSpace
+            val converted = if (destSpace == "oklch") {
+                ColorMath.convertColor(adjustedOklch, "oklch")
+            } else {
+                ColorMath.convertColor(adjustedOklch, destSpace)
+            } ?: return colorObj
+            nextMap["colorSpace"] = JsonPrimitive(destSpace)
+            nextMap["components"] = converted.components
+            if (destSpace != "srgb") nextMap.remove("hex")
+        }
+    }
+    when (edit.alphaMode) {
+        "set" -> {
+            val a = edit.alpha?.coerceIn(0.0, 1.0)
+            if (a != null) {
+                if (a >= 1.0) nextMap.remove("alpha") else nextMap["alpha"] = toJsonNumber(roundDecimals(a, 4))
+            }
+        }
+        "multiply" -> {
+            val existing = nextMap["alpha"].asFiniteDouble() ?: 1.0
+            val scaled = (existing * (edit.alpha ?: 1.0)).coerceIn(0.0, 1.0)
+            if (scaled >= 1.0) nextMap.remove("alpha") else nextMap["alpha"] = toJsonNumber(roundDecimals(scaled, 4))
+        }
+        "clear" -> nextMap.remove("alpha")
+    }
+    val finalSpace = nextMap["colorSpace"].asJsonString()
+    when (edit.hexMode) {
+        "remove" -> nextMap.remove("hex")
+        "generate" -> {
+            val srgbObj = if (finalSpace == "srgb") {
+                JsonObject(nextMap)
+            } else {
+                ColorMath.convertColor(JsonObject(nextMap), "srgb")?.let { conv ->
+                    JsonObject(mapOf("colorSpace" to JsonPrimitive("srgb"), "components" to conv.components))
+                }
+            }
+            val hex = srgbObj?.let { ColorMath.colorHex(it) }
+            if (hex != null) nextMap["hex"] = JsonPrimitive(hex)
+        }
+        else -> if (finalSpace == "srgb" && nextMap.containsKey("hex")) {
+            ColorMath.colorHex(JsonObject(nextMap))?.let { nextMap["hex"] = JsonPrimitive(it) }
+        }
+    }
+    return JsonObject(nextMap)
+}
+
+private fun transformColorValue(
+    element: JsonElement,
+    edit: BulkEdit.ColorTransform,
+    rootCall: Boolean = true,
+): JsonElement {
+    if (!rootCall && !edit.includeNested) return element
+    if (element is JsonObject && element.containsKey("colorSpace") && element["components"] is JsonArray) {
+        return applyColorTransformSingle(element, edit)
+    }
+    if (element is JsonArray && edit.includeNested) {
+        return JsonArray(element.map { transformColorValue(it, edit, rootCall = false) })
+    }
+    if (element is JsonObject && !element.containsKey("\$ref") && edit.includeNested) {
+        val map = LinkedHashMap<String, JsonElement>(element.size)
+        for ((k, v) in element) {
+            map[k] = transformColorValue(v, edit, rootCall = false)
+        }
+        return JsonObject(map)
+    }
+    return element
+}
+
+private fun retargetAliasTree(
+    element: JsonElement,
+    find: String,
+    replace: String,
+    regex: Regex?,
+    tokenFile: String,
+): JsonElement {
+    if (element is JsonArray) {
+        return JsonArray(element.map { retargetAliasTree(it, find, replace, regex, tokenFile) })
+    }
+    if (element is JsonObject) {
+        val map = LinkedHashMap<String, JsonElement>(element.size)
+        for ((k, v) in element) {
+            val strVal = v.asJsonString()
+            if (k == "\$ref" && strVal != null && '#' in strVal) {
+                val rewritten = try {
+                    val ptr = tokenPointer(strVal, tokenFile)
+                    val joined = ptr.parts.joinToString(".")
+                    val updatedJoined = if (regex != null) {
+                        regex.replace(joined, replace)
+                    } else {
+                        joined.replace(find, replace)
+                    }
+                    if (updatedJoined == joined) {
+                        strVal
+                    } else {
+                        serializeTokenPointer(tokenFile, ptr.file, updatedJoined.split('.'))
+                    }
+                } catch (_: Throwable) {
+                    strVal
+                }
+                map[k] = JsonPrimitive(rewritten)
+            } else {
+                map[k] = retargetAliasTree(v, find, replace, regex, tokenFile)
+            }
+        }
+        return JsonObject(map)
+    }
+    val strVal = element.asJsonString()
+    if (strVal != null && strVal.startsWith("{") && strVal.endsWith("}")) {
+        val inner = strVal.substring(1, strVal.length - 1)
+        val updated = if (regex != null) regex.replace(inner, replace) else inner.replace(find, replace)
+        return JsonPrimitive("{$updated}")
+    }
+    return element
+}
+
+/** Reviews a bulk value, description, type, unit, math, color, alias, or metadata edit across [selection]. */
 fun reviewBulkEdit(
     workspace: Workspace,
     selection: List<String>,
@@ -815,15 +1174,27 @@ fun reviewBulkEdit(
 ): EngineReview {
     val graph = scope?.resolution?.graph ?: workspace.graph
     val paths = selection.distinct()
+    val selectionSet = paths.toHashSet()
     val pointer = (edit as? BulkEdit.Value)?.pointer
     if (!pointer.isNullOrEmpty() &&
         (!pointer.startsWith('/') || INVALID_POINTER_ESCAPE_REGEX.containsMatchIn(pointer))
     ) {
         throw IllegalArgumentException("Enter a JSON Pointer such as /width/value.")
     }
-    if (edit is BulkEdit.Type && edit.value !in dtcgTypes) {
+    if (edit is BulkEdit.Type && edit.value.isNotEmpty() && edit.value !in dtcgTypes) {
         throw IllegalArgumentException("Choose a DTCG token type.")
     }
+    if (edit is BulkEdit.ConvertUnit && edit.targetUnit.isBlank()) {
+        throw IllegalArgumentException("Choose a target unit.")
+    }
+    if (edit is BulkEdit.MathTransform && edit.op == "divide" && edit.operand == 0.0) {
+        throw IllegalArgumentException("Cannot divide by zero.")
+    }
+    if (edit is BulkEdit.RetargetAliases && edit.find.isEmpty()) {
+        throw IllegalArgumentException("Enter text to find in aliases.")
+    }
+    val retargetRegex = if (edit is BulkEdit.RetargetAliases && edit.regex) Regex(edit.find) else null
+    val descRegex = if (edit is BulkEdit.Description && edit.regex && edit.find.isNotEmpty()) Regex(edit.find) else null
     val parts = if (pointer.isNullOrEmpty()) {
         emptyList()
     } else {
@@ -837,6 +1208,12 @@ fun reviewBulkEdit(
         is BulkEdit.Description -> "Description"
         is BulkEdit.Type -> "Token type"
         is BulkEdit.Value -> if (!pointer.isNullOrEmpty()) pointer else "Token value"
+        is BulkEdit.ConvertUnit -> "Unit (${edit.targetUnit})"
+        is BulkEdit.MathTransform -> "Math (${edit.op})"
+        is BulkEdit.ColorTransform -> "Color transform"
+        is BulkEdit.UnlinkAliases -> "Unlink aliases"
+        is BulkEdit.RetargetAliases -> "Retarget aliases"
+        is BulkEdit.Metadata -> "Token metadata"
     }
 
     for (path in paths) {
@@ -851,24 +1228,41 @@ fun reviewBulkEdit(
             var before: JsonElement?
             val node: LinkedHashMap<String, JsonElement?>
             var after: JsonElement?
+            var inheritType = false
             when (edit) {
                 is BulkEdit.Description -> {
                     before = token.authoredNode["\$description"]
-                    val nextDesc = edit.value.takeIf { it.isNotEmpty() }?.let(::JsonPrimitive)
+                    val prevStr = before?.asJsonString().orEmpty()
+                    val nextStr = when (edit.mode) {
+                        "clear" -> ""
+                        "prefix" -> if (prevStr.isEmpty()) edit.value else edit.value + prevStr
+                        "suffix" -> if (prevStr.isEmpty()) edit.value else prevStr + edit.value
+                        "replace" -> if (edit.find.isEmpty()) prevStr
+                        else if (descRegex != null) descRegex.replace(prevStr, edit.value)
+                        else prevStr.replace(edit.find, edit.value)
+                        else -> edit.value
+                    }
+                    val nextDesc = nextStr.takeIf { it.isNotEmpty() }?.let(::JsonPrimitive)
                     node = linkedMapOf("\$description" to nextDesc)
                     after = nextDesc
                 }
                 is BulkEdit.Type -> {
                     before = token.type?.let(::JsonPrimitive)
-                    after = JsonPrimitive(edit.value)
-                    node = linkedMapOf("\$type" to JsonPrimitive(edit.value))
-                    if (edit.replacement != null && needsBulkReplacement(graph, path, edit.value)) {
-                        before = token.value
-                        val rebased = edit.referenceFile?.let {
-                            rebaseReferences(edit.replacement, it, token.file)
-                        } ?: edit.replacement
-                        after = rebased
-                        node["\$value"] = rebased
+                    if (edit.value.isEmpty()) {
+                        inheritType = true
+                        after = null
+                        node = linkedMapOf("\$type" to null)
+                    } else {
+                        after = JsonPrimitive(edit.value)
+                        node = linkedMapOf("\$type" to JsonPrimitive(edit.value))
+                        if (edit.replacement != null && needsBulkReplacement(graph, path, edit.value)) {
+                            before = token.value
+                            val rebased = edit.referenceFile?.let {
+                                rebaseReferences(edit.replacement, it, token.file)
+                            } ?: edit.replacement
+                            after = rebased
+                            node["\$value"] = rebased
+                        }
                     }
                 }
                 is BulkEdit.Value -> {
@@ -890,12 +1284,14 @@ fun reviewBulkEdit(
                         val rebased = edit.referenceFile?.let {
                             rebaseReferences(edit.value, it, token.file)
                         } ?: edit.value
-                        after = rebased
                         val updated = replaceValueField(usable, parts, rebased, token.type)
+                        after = if (parts.lastOrNull() == "colorSpace") updated.second else rebased
                         before = if (linked) {
                             token.value
+                        } else if (parts.lastOrNull() == "colorSpace") {
+                            usable
                         } else {
-                            replaceValueField(literal, parts, rebased, token.type).first
+                            updated.first
                         }
                         node = linkedMapOf("\$value" to updated.second)
                     } else {
@@ -907,8 +1303,118 @@ fun reviewBulkEdit(
                         node = linkedMapOf("\$value" to rebased)
                     }
                 }
+                is BulkEdit.ConvertUnit -> {
+                    val linked = isReferenceValue(token.value) || !token.authoredNode.containsKey("\$value")
+                    if (linked && !edit.replaceLinks) continue
+                    val baseVal = if (linked) graph.resolved[path] else token.authoredNode["\$value"]
+                    if (baseVal == null) continue
+                    val rebased = if (token.inheritedSource != null && !linked) {
+                        rebaseReferences(baseVal, token.inheritedSource.file, token.file)
+                    } else {
+                        baseVal
+                    }
+                    val updated = transformQuantityValue(rebased, token.type, edit) ?: continue
+                    before = token.value
+                    after = updated
+                    node = linkedMapOf("\$value" to updated)
+                }
+                is BulkEdit.MathTransform -> {
+                    val linked = isReferenceValue(token.value) || !token.authoredNode.containsKey("\$value")
+                    if (linked && !edit.replaceLinks) continue
+                    val baseVal = if (linked) graph.resolved[path] else token.authoredNode["\$value"]
+                    if (baseVal == null) continue
+                    val rebased = if (token.inheritedSource != null && !linked) {
+                        rebaseReferences(baseVal, token.inheritedSource.file, token.file)
+                    } else {
+                        baseVal
+                    }
+                    val updated = transformMathValue(rebased, token.type, edit)
+                    before = token.value
+                    after = updated
+                    node = linkedMapOf("\$value" to updated)
+                }
+                is BulkEdit.ColorTransform -> {
+                    val linked = isReferenceValue(token.value) || !token.authoredNode.containsKey("\$value")
+                    if (linked && !edit.replaceLinks) continue
+                    val baseVal = if (linked) graph.resolved[path] else token.authoredNode["\$value"]
+                    if (baseVal == null) continue
+                    val rebased = if (token.inheritedSource != null && !linked) {
+                        rebaseReferences(baseVal, token.inheritedSource.file, token.file)
+                    } else {
+                        baseVal
+                    }
+                    val updated = transformColorValue(rebased, edit)
+                    before = token.value
+                    after = updated
+                    node = linkedMapOf("\$value" to updated)
+                }
+                is BulkEdit.UnlinkAliases -> {
+                    val resolved = graph.resolved[path] ?: continue
+                    val authored = token.authoredNode["\$value"]
+                    val hasWholeAlias = isReferenceValue(token.value) || authored == null
+                    val nextVal = when {
+                        hasWholeAlias -> resolved
+                        edit.includeSubfields -> {
+                            // Materialize resolved subfields only if value differs from authored
+                            resolved
+                        }
+                        else -> token.value
+                    }
+                    before = token.value
+                    after = nextVal
+                    node = linkedMapOf("\$value" to nextVal)
+                }
+                is BulkEdit.RetargetAliases -> {
+                    val authored = token.authoredNode["\$value"] ?: token.value
+                    val baseVal = if (token.inheritedSource != null) {
+                        rebaseReferences(authored, token.inheritedSource.file, token.file)
+                    } else {
+                        authored
+                    }
+                    val updated = retargetAliasTree(baseVal, edit.find, edit.replace, retargetRegex, token.file)
+                    before = token.value
+                    after = updated
+                    node = linkedMapOf("\$value" to updated)
+                }
+                is BulkEdit.Metadata -> {
+                    node = linkedMapOf()
+                    when (edit.deprecatedMode) {
+                        "clear" -> node["\$deprecated"] = null
+                        "false" -> node["\$deprecated"] = JsonPrimitive(false)
+                        "true" -> node["\$deprecated"] = JsonPrimitive(true)
+                        "reason" -> node["\$deprecated"] = JsonPrimitive(edit.deprecatedReason)
+                    }
+                    val ns = edit.extensionNamespace.trim()
+                    if (ns.isNotEmpty() && edit.extensionMode != "keep") {
+                        val existingExt = (token.authoredNode["\$extensions"] as? JsonObject) ?: JsonObject(emptyMap())
+                        val nextExt = LinkedHashMap(existingExt)
+                        when (edit.extensionMode) {
+                            "remove" -> nextExt.remove(ns)
+                            "set" -> if (edit.extensionValue != null) nextExt[ns] = edit.extensionValue
+                            "merge" -> {
+                                val prevEntry = existingExt[ns] as? JsonObject
+                                val addEntry = edit.extensionValue as? JsonObject
+                                if (prevEntry != null && addEntry != null) {
+                                    nextExt[ns] = JsonObject(prevEntry + addEntry)
+                                } else if (edit.extensionValue != null) {
+                                    nextExt[ns] = edit.extensionValue
+                                }
+                            }
+                        }
+                        node["\$extensions"] = if (nextExt.isEmpty()) null else JsonObject(nextExt)
+                    }
+                    if (node.isEmpty()) continue
+                    before = token.authoredNode
+                    val previewMap = LinkedHashMap(token.authoredNode)
+                    for ((k, v) in node) if (v == null) previewMap.remove(k) else previewMap[k] = v
+                    after = JsonObject(previewMap)
+                }
             }
-            if (valueKey(before) == valueKey(after) && (edit !is BulkEdit.Type || token.type == edit.value)) continue
+            val typeMatches = edit !is BulkEdit.Type ||
+                (if (inheritType) !token.authoredNode.containsKey("\$type") else token.type == edit.value)
+            if (valueKey(before) == valueKey(after) && typeMatches) {
+                continue
+            }
             val authoredVal = node["\$value"]
             if (scope != null && origin != null && authoredVal != null) {
                 val original = resolverValueAt(sources[file]?.tree, location)
@@ -935,17 +1441,46 @@ fun reviewBulkEdit(
                     )
                 }
                 if (existing == null) {
-                    group[key] = PendingBulkEdit(TokenChange(path, local, create = false), location)
+                    val tokenChange = TokenChange(path, local, create = false, inheritType = inheritType)
+                    group[key] = PendingBulkEdit(tokenChange, location)
                 }
             }
             records.add(BulkRecord(path = path, before = before, after = after))
+
+            if (edit is BulkEdit.Type && edit.updateConsumers && edit.value.isNotEmpty()) {
+                val oldType = token.type
+                for ((consumerPath, links) in graph.links) {
+                    if (consumerPath in selectionSet) continue
+                    val consumer = graph.tokens[consumerPath] ?: continue
+                    val consumerLinksTarget = links.any { it.kind == "alias" && it.target == path }
+                    if (!consumerLinksTarget) continue
+                    if (consumer.authoredNode["\$type"]?.asJsonString() != oldType) continue
+                    if (scope != null && consumer.inheritedSource != null) continue
+                    val cNode = linkedMapOf<String, JsonElement?>("\$type" to JsonPrimitive(edit.value))
+                    val cOrigin = scope?.let { winningOrigins(it.resolution, consumerPath).lastOrNull() }
+                    val cDest = cOrigin?.file ?: consumer.file
+                    val cLoc = cOrigin?.parts ?: consumerPath.split('.')
+                    val cKey = if (scope != null) JsonArray(cLoc.map(::JsonPrimitive)).toString() else consumerPath
+                    val cGroup = changes.getOrPut(cDest) { linkedMapOf() }
+                    if (!cGroup.containsKey(cKey)) {
+                        cGroup[cKey] = PendingBulkEdit(TokenChange(consumerPath, cNode, create = false), cLoc)
+                        records.add(
+                            BulkRecord(
+                                path = consumerPath,
+                                before = oldType?.let(::JsonPrimitive),
+                                after = JsonPrimitive(edit.value),
+                            ),
+                        )
+                    }
+                }
+            }
         } catch (failure: Throwable) {
             errors.add("$path · ${errorMessage(failure)}")
         }
     }
     if (records.isEmpty()) {
         throw IllegalStateException(
-            if (errors.isNotEmpty()) errors.joinToString("\n") else "The selected tokens already have that value.",
+            if (errors.isNotEmpty()) errors.joinToString("\n") else "No matching tokens were changed.",
         )
     }
 
@@ -996,7 +1531,12 @@ fun reviewBulkEdit(
         source
     }
 
-    val strictValues = if (edit is BulkEdit.Description || !pointer.isNullOrEmpty()) {
+    val strictValues = if (scope != null ||
+        edit is BulkEdit.Description ||
+        edit is BulkEdit.Metadata ||
+        edit is BulkEdit.RetargetAliases ||
+        !pointer.isNullOrEmpty()
+    ) {
         emptySet()
     } else {
         records.mapTo(hashSetOf()) { it.path }

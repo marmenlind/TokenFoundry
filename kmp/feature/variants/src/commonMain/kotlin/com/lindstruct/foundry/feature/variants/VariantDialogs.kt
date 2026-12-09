@@ -16,7 +16,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -278,7 +277,12 @@ fun ResolverEntryDialog(
                     label = "Remove option ${index + 1}",
                     icon = "delete",
                     action = {
-                        writeNode(JsonObject(node + ("contexts" to JsonObject(contexts - optionName))))
+                        val updatedMap = LinkedHashMap(node)
+                        updatedMap["contexts"] = JsonObject(contexts - optionName)
+                        if (node.string("default") == optionName) {
+                            updatedMap.remove("default")
+                        }
+                        writeNode(JsonObject(updatedMap))
                     },
                 )
             }
@@ -486,7 +490,7 @@ fun ResolverOrderDialog(
     }
 }
 
-/** Dialog for renaming, moving, or removing a token set (`DialogState.SetPath`). */
+/** Dialog for renaming, moving, or removing a token set or variant dimension (`DialogState.SetPath`). */
 @Composable
 fun SetPathDialog(
     session: FoundrySession,
@@ -496,39 +500,59 @@ fun SetPathDialog(
     val fields = session.repo.form(kind)
     fun value(key: String, default: String = ""): String = fields[key] ?: default
     fun set(key: String, text: String) = session.repo.setField(kind, key, text)
+    val isModifier = value("entryKind") == "modifiers"
+    val title = when {
+        isModifier && value("to").isEmpty() -> "Remove variant dimension"
+        isModifier -> "Rename variant dimension"
+        value("to").isEmpty() -> "Remove set"
+        else -> "Rename or move set"
+    }
 
     Modal(
-        title = "Rename or move set",
+        title = title,
         close = onDismiss,
         confirmLabel = "Review changes",
         enabled = !session.repo.busy,
         onConfirm = {
             session.repo.safe {
-                session.reviews.prepare(
-                    operation = "setPath",
-                    args = obj(
-                        "resolver" to value("file").j(),
-                        "from" to value("from").j(),
-                        "to" to value("to").takeIf(String::isNotBlank)?.j(),
-                        "targetFile" to value("targetFile", value("file")).j(),
-                    ),
-                )
+                if (isModifier) {
+                    session.reviews.prepare(
+                        operation = "modifierPath",
+                        args = obj(
+                            "resolver" to value("file").j(),
+                            "from" to value("from").j(),
+                            "to" to value("to").takeIf(String::isNotBlank)?.j(),
+                        ),
+                    )
+                } else {
+                    session.reviews.prepare(
+                        operation = "setPath",
+                        args = obj(
+                            "resolver" to value("file").j(),
+                            "from" to value("from").j(),
+                            "to" to value("to").takeIf(String::isNotBlank)?.j(),
+                            "targetFile" to value("targetFile", value("file")).j(),
+                        ),
+                    )
+                }
             }
         },
     ) {
         Text(value("from"))
         Field(
-            label = "New set name (empty to remove)",
+            label = if (isModifier) "New dimension name (empty to remove)" else "New set name (empty to remove)",
             value = value("to"),
             change = { set("to", it) },
             modifier = Modifier.fillMaxWidth().testTag("form-to"),
         )
-        Field(
-            label = "Destination configuration",
-            value = value("targetFile", value("file")),
-            change = { set("targetFile", it) },
-            modifier = Modifier.fillMaxWidth().testTag("form-targetFile"),
-        )
+        if (!isModifier) {
+            Field(
+                label = "Destination configuration",
+                value = value("targetFile", value("file")),
+                change = { set("targetFile", it) },
+                modifier = Modifier.fillMaxWidth().testTag("form-targetFile"),
+            )
+        }
     }
 }
 

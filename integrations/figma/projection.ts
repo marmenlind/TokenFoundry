@@ -7,8 +7,9 @@ import type { JsonValue } from '../../lib/json.ts';
 import { compileResolver, isResolverFile, resolveResolver, winningOrigins } from '../../lib/resolver.ts';
 import { sourceRevision } from './source-revision.ts';
 export { sourceDigest, sourceRevision } from './source-revision.ts';
-import { maximumBytes, sameSourceValue, sourceSnapshot } from './contract.ts';
-import type { FigmaBundle, FigmaValue, TokenProposal, VariableRow } from './contract.ts';
+import { sameSourceValue, sourceSnapshot, maximumBytes } from './contract.ts';
+import type { FigmaBundle, FigmaValue, StyleRow, TokenProposal, VariableRow } from './contract.ts';
+import { parseFigmaExtensions } from './scopes.ts';
 import { cubicFromPoints } from './easing.ts';
 import { hasSourceChanges, reviewSourceChanges } from './source-changes.ts';
 import { convertColor } from '../../lib/color-preview.ts';
@@ -47,6 +48,56 @@ function project(type: string, value: JsonValue, rootFontSize?: number): { type:
   return undefined;
 }
 
+function aliasRef(val: unknown): string | undefined {
+  return typeof val === 'string' ? /^\{([^{}]+)\}$/u.exec(val)?.[1] : undefined;
+}
+
+function extractStyleBindings(
+  type: 'typography' | 'shadow' | 'gradient',
+  authored: JsonValue | undefined,
+  mapPath: (refPath: string) => string,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (type === 'typography' && isJsonObject(authored)) {
+    for (const key of ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing']) {
+      const ref = aliasRef(authored[key]);
+      if (ref) out[key] = mapPath(ref);
+    }
+  } else if (type === 'shadow') {
+    const layers = Array.isArray(authored) ? authored : isJsonObject(authored) ? [authored] : [];
+    layers.forEach((layer, idx) => {
+      if (!isJsonObject(layer)) return;
+      for (const key of ['color', 'offsetX', 'offsetY', 'blur', 'spread']) {
+        const ref = aliasRef(layer[key]);
+        if (ref) out[`${idx}.${key}`] = mapPath(ref);
+      }
+    });
+  } else if (type === 'gradient' && Array.isArray(authored)) {
+    authored.forEach((stop, idx) => {
+      if (!isJsonObject(stop)) return;
+      const ref = aliasRef(stop['color']);
+      if (ref) out[`stop.${idx}.color`] = mapPath(ref);
+    });
+  }
+  return out;
+}
+
+function projectStyle(
+  type: string,
+  value: JsonValue,
+): { sourceType: 'typography' | 'shadow' | 'gradient'; styleType: 'TEXT' | 'EFFECT' | 'PAINT' } | undefined {
+  if (type === 'typography' && isJsonObject(value)) {
+    return { sourceType: 'typography', styleType: 'TEXT' };
+  }
+  if (type === 'shadow' && (isJsonObject(value) || (Array.isArray(value) && value.length > 0 && value.every(isJsonObject)))) {
+    return { sourceType: 'shadow', styleType: 'EFFECT' };
+  }
+  if (type === 'gradient' && Array.isArray(value) && value.length > 0 && value.every(isJsonObject)) {
+    return { sourceType: 'gradient', styleType: 'PAINT' };
+  }
+  return undefined;
+}
+
 export interface FigmaProjectionRuntime {
   yieldSlice?: (() => Promise<void>) | undefined;
   onProgress?: ((done: number, total: number) => void) | undefined;
@@ -65,6 +116,8 @@ export async function figmaBundle(workspace: Workspace, options?: FigmaBundle['n
   const files = workspace.files.map(({ path, text }) => ({ path, text }));
   if (utf8Bytes(JSON.stringify(files)).length > maximumBytes) throw new Error('The token workspace exceeds the Figma sync size limit.');
   const variables: VariableRow[] = [];
+  const styles: StyleRow[] = [];
+  const seenStyles = new Set<string>();
   const unsupported: FigmaBundle['unsupported'] = [];
   for (const file of workspace.files) if (file.parseIssue) unsupported.push({ path: file.path, reason: file.parseIssue.message });
   type GraphToken = Workspace['graph']['tokens'] extends Map<string, infer T> ? T : never;
@@ -73,7 +126,38 @@ export async function figmaBundle(workspace: Workspace, options?: FigmaBundle['n
     const resolved = graph.resolved.get(logicalPath);
     const reason = contextual && !mapping ? 'Choose a source context in the native mapping configuration.' : graph.issues.get(logicalPath) ?? graph.validation.get(logicalPath)?.join('; ');
     const projected = token.type && resolved !== undefined && !reason ? project(token.type, resolved, mapping?.rootFontSize ?? options?.rootFontSize) : undefined;
-    if (!projected) { unsupported.push({ path, reason: reason || 'Source only. No native Figma mapping for ' + (token.type ?? 'this type') + '.' }); return; }
+    if (!projected) {
+      const styleInfo = token.type && resolved !== undefined && !reason ? projectStyle(token.type, resolved) : undefined;
+      if (styleInfo && resolved !== undefined) {
+        if (!seenStyles.has(logicalPath)) {
+          seenStyles.add(logicalPath);
+          const styleName = logicalPath.split('.').map(part => part === '$root' ? 'root-value' : part).join('/');
+          const source = origin?.(logicalPath) ?? (!mapping?.resolver ? { file: token.inheritedFrom?.file ?? token.file, parts: (token.inheritedFrom?.path ?? logicalPath).split('.') } : undefined);
+          const figmaExt = parseFigmaExtensions(token.node);
+          const bindings = extractStyleBindings(
+            styleInfo.sourceType,
+            token.value,
+            refPath => mapping ? nativeCellPath(mapping.id, refPath) : refPath,
+          );
+          const rootFontSize = mapping?.rootFontSize ?? options?.rootFontSize;
+          styles.push({
+            path: logicalPath,
+            name: styleName,
+            file: source?.file ?? token.file,
+            description: token.node.$description ?? '',
+            sourceType: styleInfo.sourceType,
+            styleType: styleInfo.styleType,
+            ...(figmaExt?.hiddenFromPublishing !== undefined ? { hiddenFromPublishing: figmaExt.hiddenFromPublishing } : {}),
+            value: resolved,
+            ...(Object.keys(bindings).length ? { bindings } : {}),
+            ...(rootFontSize !== undefined ? { rootFontSize } : {}),
+          });
+        }
+        return;
+      }
+      unsupported.push({ path, reason: reason || 'Source only. No native Figma mapping for ' + (token.type ?? 'this type') + '.' });
+      return;
+    }
     const name = logicalPath.split('.').map(part => part === '$root' ? 'root-value' : part).join('/');
     if (names.has(name)) throw new Error('Figma variable name collision: ' + name);
     names.add(name);
@@ -82,9 +166,12 @@ export async function figmaBundle(workspace: Workspace, options?: FigmaBundle['n
     const direct = token.node.$ref === undefined && !token.inheritedFrom && !token.overrides;
     const origins = (graph.definitions.get(logicalPath) ?? [token]).map(definition => definition.file);
     const source = origin?.(logicalPath) ?? (!mapping?.resolver ? { file: token.inheritedFrom?.file ?? token.file, parts: (token.inheritedFrom?.path ?? logicalPath).split('.') } : undefined);
+    const figmaExt = parseFigmaExtensions(token.node);
     variables.push({ path, name, file: source?.file ?? token.file, ...(origins.length > 1 ? { files: origins } : {}),
       description: token.node.$description ?? '', sourceType: token.type ?? '', before: token.value, ...(resolved !== undefined && !sameSourceValue(token.value, resolved) ? { resolvedSource: resolved } : {}), ...projected, ...(alias ? { alias } : {}),
       editable: !mapping && direct && projected.projection !== 'approximate',
+      ...(figmaExt?.scopes !== undefined ? { scopes: figmaExt.scopes } : {}),
+      ...(figmaExt?.hiddenFromPublishing !== undefined ? { hiddenFromPublishing: figmaExt.hiddenFromPublishing } : {}),
       ...(mapping ? { target: { mapping: mapping.id, token: logicalPath, collection: mapping.collection, mode: mapping.mode, ...(source ? { origin: source } : {}) } } : {}) });
   };
   const yieldSlice = runtime?.yieldSlice;
@@ -186,8 +273,17 @@ export async function figmaBundle(workspace: Workspace, options?: FigmaBundle['n
     if (row.alias && byPath.get(row.alias)?.type !== row.type) throw new Error('Figma cannot preserve the alias ' + row.path + ' → ' + row.alias + '.');
     if (typeof row.before === 'object' && row.before !== null && '$ref' in row.before) row.editable = false;
   }
+  for (const style of styles) {
+    if (!style.bindings) continue;
+    const filtered: Record<string, string> = {};
+    for (const [k, varPath] of Object.entries(style.bindings)) {
+      if (byPath.has(varPath)) filtered[k] = varPath;
+    }
+    if (Object.keys(filtered).length) style.bindings = filtered;
+    else delete style.bindings;
+  }
   onProgress?.(done, done);
-  return { format: 'token-foundry/figma', version: 1, name: workspace.name, ...(nativeOptions ? { nativeOptions } : {}), revision: await sourceRevision(files), files, variables, unsupported };
+  return { format: 'token-foundry/figma', version: 1, name: workspace.name, ...(nativeOptions ? { nativeOptions } : {}), revision: await sourceRevision(files), files, variables, ...(styles.length ? { styles } : {}), unsupported };
 }
 
 export async function readBundleObject(value: unknown, options?: FigmaBundle['nativeOptions'], runtime?: FigmaProjectionRuntime): Promise<FigmaBundle> {

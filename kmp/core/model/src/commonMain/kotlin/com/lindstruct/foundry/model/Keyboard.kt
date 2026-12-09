@@ -38,6 +38,8 @@ enum class GridAction {
     Cut,
     Paste,
     Delete,
+    Duplicate,
+    Search,
     Undo,
     Redo,
 }
@@ -73,12 +75,15 @@ fun gridKey(state: GridState, rows: List<String>, stroke: KeyStroke): GridResult
         when (key) {
             "a" -> return result(state.copy(checked = state.checked + rows, anchor = null))
             "c" -> return result(action = GridAction.Copy)
+            "d" -> return result(action = GridAction.Duplicate)
+            "f" -> return result(action = GridAction.Search)
             "x" -> return result(action = GridAction.Cut)
             "v" -> return result(action = GridAction.Paste)
             "z" -> return result(action = if (stroke.shift) GridAction.Redo else GridAction.Undo)
             "y" -> return result(action = GridAction.Redo)
         }
     }
+    if (!stroke.command && !stroke.shift && key == "/") return result(action = GridAction.Search)
     if (key == "escape") return result(state.copy(path = "", checked = emptySet(), anchor = null))
     if (rows.isEmpty()) return GridResult(state, false)
     val index = rows.indexOf(state.path).coerceAtLeast(0)

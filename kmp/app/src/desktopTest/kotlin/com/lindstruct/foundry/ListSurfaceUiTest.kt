@@ -112,7 +112,7 @@ class ListSurfaceUiTest {
         key(Key.DirectionLeft)
         key(Key.Enter)
         ui.runOnIdle { assertEquals(DialogState.GitHubOpen, session.dialog) }
-        ui.onNodeWithText("Repository (owner/name)").assertExists()
+        ui.onNodeWithText("Sign in to GitHub to see the repositories you can access.").assertExists()
     }
 
     @Test
@@ -366,9 +366,11 @@ class ListSurfaceUiTest {
         session.reviews.acceptReview()
         session.route = WorkspaceRoute.Changes
         ui.setContent { FoundryApp(session) }
-        focus(ui.onNodeWithContentDescription("Revert a"))
+        focus(ui.onNodeWithContentDescription("Open a"))
         key(Key.DirectionDown)
         ui.onNodeWithContentDescription("Revert a").assertIsFocused()
+        key(Key.DirectionDown)
+        ui.onNodeWithContentDescription("Open a").assertIsFocused()
         key(Key.Tab)
         ui.onNodeWithContentDescription("Discard changes to tokens.json").assertIsFocused()
         key(Key.DirectionRight)

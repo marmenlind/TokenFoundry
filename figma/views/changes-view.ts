@@ -1,3 +1,4 @@
+import { createCheckbox, createSelect, createTextField } from './fields.ts';
 import { iconPencil } from './icons.ts';
 import {
   clear,
@@ -14,6 +15,7 @@ import { renderPreviewValue } from './preview-value.ts';
 import { createSourceChangesView, type SourceChangesViewHandle } from './source-changes-view.ts';
 import { createSourceSwitchView, type SourceSwitchViewHandle } from './source-switch-view.ts';
 import type { FigmaBundle, TokenProposal } from '../../integrations/figma/contract.ts';
+import type { RawFigmaCollection, RawFigmaVariable } from '../../integrations/figma/import-native.ts';
 import type { LocalValue, PullChoice, PullConflict } from '../../integrations/figma/merge.ts';
 import type { ConflictDraft } from '../../integrations/figma/recovery.ts';
 import type { FileChange } from '../../lib/workspace.ts';
@@ -79,6 +81,11 @@ export interface ChangesViewProps {
   onRevertSource: (change: SourceChange | FileChange) => void;
   onOpenToken: (path: string) => void;
   onRevertToken: (path: string) => void;
+  unmappedVariables?: readonly RawFigmaVariable[] | undefined;
+  unmappedCollections?: readonly RawFigmaCollection[] | undefined;
+  targetFiles?: readonly string[] | undefined;
+  readOnly?: boolean | undefined;
+  onAdoptVariables?: ((selectedIds: string[], targetFile: string, groupPrefix?: string) => void) | undefined;
 }
 
 export interface ChangesViewHandle {
@@ -100,6 +107,10 @@ function appendNodes(slot: HTMLElement, nodes: readonly Child[]) {
 export function createChangesView(initial: ChangesViewProps): ChangesViewHandle {
   let latest = initial;
   let selectedChange: SourceChange | FileChange | undefined;
+  const seenAdoptIds = new Set<string>();
+  const selectedAdoptIds = new Set<string>();
+  let selectedAdoptFile = '';
+  let adoptGroupPrefix = '';
 
   const host = el('div', { class: 'plugin-stack' });
   const alertsSlot = el('div', { class: 'plugin-stack', hidden: true });
@@ -153,7 +164,7 @@ export function createChangesView(initial: ChangesViewProps): ChangesViewHandle 
         selected: currentSelection,
         select: selectChange,
         busy: props.busy || props.recovery,
-        readOnly: props.workspace?.role === 'concept',
+        readOnly: props.readOnly === true || props.workspace?.role === 'concept',
         edit: props.onEditSource,
         revert: props.onRevertSource,
       };
@@ -433,7 +444,7 @@ export function createChangesView(initial: ChangesViewProps): ChangesViewHandle 
         selected: currentSelection,
         select: selectChange,
         busy: props.busy || props.recovery,
-        readOnly: props.workspace?.role === 'concept',
+        readOnly: props.readOnly === true || props.workspace?.role === 'concept',
         edit: props.onEditSource,
         revert: props.onRevertSource,
       };
@@ -453,6 +464,114 @@ export function createChangesView(initial: ChangesViewProps): ChangesViewHandle 
     }
 
     const localChangeNodes: Child[] = [];
+    const isReadOnlyConcept = props.readOnly === true || props.workspace?.role === 'concept';
+    const unmapped = props.unmappedVariables ?? [];
+    if (
+      !isReadOnlyConcept &&
+      !props.serverReview &&
+      !props.pullReview &&
+      unmapped.length > 0 &&
+      props.onAdoptVariables
+    ) {
+      const files = props.targetFiles ?? [];
+      if (!selectedAdoptFile || !files.includes(selectedAdoptFile)) {
+        selectedAdoptFile = files[0] ?? '';
+      }
+      const collectionNames = new Map((props.unmappedCollections ?? []).map(col => [col.id, col.name] as const));
+      const activeIds = new Set(unmapped.map(item => item.id));
+      for (const existing of seenAdoptIds) {
+        if (!activeIds.has(existing)) {
+          seenAdoptIds.delete(existing);
+          selectedAdoptIds.delete(existing);
+        }
+      }
+      for (const item of unmapped) {
+        if (!seenAdoptIds.has(item.id)) {
+          seenAdoptIds.add(item.id);
+          selectedAdoptIds.add(item.id);
+        }
+      }
+      const selectedCount = selectedAdoptIds.size;
+      const adoptControls: Child[] = [];
+      if (files.length > 1) {
+        adoptControls.push(
+          createSelect({
+            label: 'Destination file',
+            value: selectedAdoptFile,
+            disabled: props.busy,
+            options: files.map(file => ({ value: file, label: file })),
+            onChange: nextFile => {
+              selectedAdoptFile = nextFile;
+            },
+          }).root,
+        );
+      }
+      adoptControls.push(
+        createTextField({
+          label: 'Group prefix (optional)',
+          placeholder: 'e.g. color.adopted',
+          value: adoptGroupPrefix,
+          spellcheck: false,
+          disabled: props.busy,
+          onChange: nextPrefix => {
+            adoptGroupPrefix = nextPrefix;
+          },
+        }).root,
+      );
+      adoptControls.push(
+        el(
+          'div',
+          { class: 'plugin-adopt-list' },
+          ...unmapped.slice(0, 30).map(item => {
+            const colName = collectionNames.get(item.variableCollectionId);
+            const label = `${item.name.replaceAll('/', '.')} (${item.resolvedType.toLowerCase()}${colName ? ` · ${colName}` : ''})`;
+            return createCheckbox({
+              label,
+              checked: selectedAdoptIds.has(item.id),
+              disabled: props.busy,
+              onChange: checked => {
+                if (checked) selectedAdoptIds.add(item.id);
+                else selectedAdoptIds.delete(item.id);
+                render();
+              },
+            });
+          }),
+        ),
+      );
+      if (unmapped.length > 30) {
+        adoptControls.push(
+          el('p', { class: 'copy-small tone-supporting' }, `Showing 30 of ${unmapped.length} new Figma variables.`),
+        );
+      }
+      localChangeNodes.push(
+        createCard({
+          as: 'section',
+          variant: 'outlined',
+          ariaLabel: 'New Figma variables',
+          headline: `New Figma variables (${unmapped.length})`,
+          supporting: 'Adopt local variables created inside managed Figma collections into your Foundry source.',
+          content: adoptControls,
+          actions: [
+            createButton({
+              variant: 'tonal',
+              label: selectedCount > 0 ? `Adopt selected (${selectedCount})` : 'Adopt selected',
+              disabled: props.busy || props.recovery || selectedCount === 0 || !selectedAdoptFile,
+              onClick: () => {
+                if (selectedAdoptFile && selectedAdoptIds.size > 0) {
+                  const trimmedPrefix = adoptGroupPrefix.trim();
+                  props.onAdoptVariables?.(
+                    [...selectedAdoptIds],
+                    selectedAdoptFile,
+                    trimmedPrefix || undefined,
+                  );
+                }
+              },
+            }),
+          ],
+        }),
+      );
+    }
+
     if (!props.serverReview && !props.pullReview && props.localChanges.length > 0) {
       localChangeNodes.push(
         createCard({

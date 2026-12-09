@@ -54,19 +54,6 @@ private val EASING_KINDS = setOf(
     "HOLD",
 )
 
-private val CORE_SHAPES_REGEX = Regex(
-    "^sys\\.shape\\.corner\\.(?:none|extra-small|small|medium|large|extra-large|full)" +
-        "\\.(?:topLeft|topRight|bottomLeft|bottomRight)$",
-)
-private val ROOT_SHAPE_REGEX = Regex("^sys\\.shape\\.corner\\.(?:none|full)(?:\\.\\${'$'}root)?$")
-private val REF_PREFIX_REGEX = Regex("^(?:[^.]+\\.)?ref\\.")
-private val SYS_COLOR_EXCLUDED_REGEX = Regex(
-    "(?:-fixed(?:-dim|-variant)?|^sys\\.color\\.surface-tint(?:-color)?)$",
-)
-private val COMP_EXCLUDED_REGEX = Regex(
-    "(?:\\.dragged\\.|\\.motion\\.|\\.spring\\.|\\.pressed\\.(?:shape|container\\.corner))",
-)
-private val COMP_BUTTON_EXCLUDED_REGEX = Regex("(?:\\.toggle\\.|\\.(?:un)?selected\\.)")
 private val OPACITY_SCOPE_REGEX = Regex("(?:^|[.-])opacity(?:\\.\\${'$'}root)?$")
 private val FONT_SIZE_SCOPE_REGEX = Regex(
     "font-size|typescale\\..+\\.size(?:\\.\\${'$'}root)?$|" +
@@ -78,47 +65,30 @@ private val CORNER_RADIUS_SCOPE_REGEX = Regex("corner|radius")
 private val STROKE_SCOPE_REGEX = Regex("outline\\.width|border\\.width|thickness|stroke")
 private val GAP_SCOPE_REGEX = Regex("spacing|space|gap|padding|margin|inset")
 
-private val V1_COMP_PREFIXES = listOf(
-    "comp.plain-tooltip.",
-    "comp.rich-tooltip.",
-    "comp.button.small.",
-    "comp.button.filled.",
-    "comp.button.tonal.",
-    "comp.button.outlined.",
-    "comp.button.text.",
-    "comp.button.elevated.",
-    "comp.outlined-text-field.",
-    "comp.filled-card.",
-    "comp.outlined-card.",
-    "comp.elevated-card.",
-    "comp.dialog.",
-    "comp.menu.",
-    "comp.list.",
-    "comp.snackbar.",
-    "comp.badge.",
-    "comp.primary-navigation-tab.",
-    "comp.secondary-navigation-tab.",
-    "comp.filter-chip.",
-    "comp.input-chip.",
-    "comp.checkbox.",
-    "comp.radio-button.",
-    "comp.switch.",
-    "comp.divider.",
-)
-
 enum class TokenVariableScope {
-    ALL_FILLS,
-    STROKE_COLOR,
-    FONT_FAMILY,
-    FONT_WEIGHT,
-    OPACITY,
-    LINE_HEIGHT,
-    FONT_SIZE,
-    LETTER_SPACING,
+    ALL_SCOPES,
+    TEXT_CONTENT,
     CORNER_RADIUS,
-    GAP,
     WIDTH_HEIGHT,
+    GAP,
+    ALL_FILLS,
+    FRAME_FILL,
+    SHAPE_FILL,
+    TEXT_FILL,
+    STROKE_COLOR,
     STROKE_FLOAT,
+    EFFECT_FLOAT,
+    EFFECT_COLOR,
+    OPACITY,
+    COLOR_OPACITY,
+    FONT_FAMILY,
+    FONT_STYLE,
+    FONT_WEIGHT,
+    FONT_SIZE,
+    LINE_HEIGHT,
+    LETTER_SPACING,
+    PARAGRAPH_SPACING,
+    PARAGRAPH_INDENT,
 }
 
 data class BezierPoints(
@@ -210,7 +180,42 @@ private data class VariableRowEntry(
     val projection: String?,
     val projectionReason: String?,
     val scale: Double?,
+    val scopes: List<TokenVariableScope>? = null,
+    val hiddenFromPublishing: Boolean? = null,
 )
+
+private data class StyleRowEntry(
+    val path: String,
+    val name: String,
+    val file: String,
+    val description: String,
+    val sourceType: String,
+    val styleType: String,
+    val hiddenFromPublishing: Boolean? = null,
+    val value: JsonElement,
+    var bindings: Map<String, String>? = null,
+    val rootFontSize: Double? = null,
+)
+
+private data class FigmaExtensionConfig(
+    val scopes: List<TokenVariableScope>? = null,
+    val hiddenFromPublishing: Boolean? = null,
+)
+
+private val validScopeByName: Map<String, TokenVariableScope> =
+    TokenVariableScope.entries.associateBy { it.name }
+
+private fun parseFigmaExtensions(node: JsonObject?): FigmaExtensionConfig? {
+    val extensions = node?.get("\$extensions") as? JsonObject ?: return null
+    val figmaExt = extensions["com.figma"] as? JsonObject ?: return null
+    val rawScopes = figmaExt["scopes"] as? JsonArray
+    val scopes = rawScopes?.mapNotNull { item ->
+        primitiveString(item)?.let(validScopeByName::get)
+    }
+    val hidden = (figmaExt["hiddenFromPublishing"] as? JsonPrimitive)?.booleanOrNull
+    if (scopes == null && hidden == null) return null
+    return FigmaExtensionConfig(scopes = scopes, hiddenFromPublishing = hidden)
+}
 
 fun sameSourceValue(a: JsonElement?, b: JsonElement?): Boolean =
     compareJsonValues(a, b, nativeFloats = false)
@@ -609,34 +614,19 @@ private fun parseNativeTarget(value: JsonElement?): NativeTarget? {
     )
 }
 
-fun isCuratedFigmaVariable(path: String): Boolean {
-    if (REF_PREFIX_REGEX.containsMatchIn(path)) return false
-    if (!path.startsWith("sevan.")) return true
-    val rel = path.removePrefix("sevan.")
-    if (rel.startsWith("sys.color.")) {
-        return !rel.endsWith('\n') && !SYS_COLOR_EXCLUDED_REGEX.containsMatchIn(rel)
-    }
-    if (rel.startsWith("sys.shape.")) {
-        return !rel.endsWith('\n') && (CORE_SHAPES_REGEX.matches(rel) || ROOT_SHAPE_REGEX.matches(rel))
-    }
-    if (rel.startsWith("sys.typescale.")) {
-        return !rel.contains("emphasized")
-    }
-    if (rel.startsWith("comp.")) {
-        if (V1_COMP_PREFIXES.none { rel.startsWith(it) }) return false
-        if (COMP_EXCLUDED_REGEX.containsMatchIn(rel)) return false
-        if (rel.startsWith("comp.button.") && COMP_BUTTON_EXCLUDED_REGEX.containsMatchIn(rel)) return false
-        return true
-    }
-    return true
-}
+fun isCuratedFigmaVariable(path: String, hiddenFromPublishing: Boolean? = null): Boolean =
+    hiddenFromPublishing != true && path.isNotEmpty()
 
-fun variableScopes(path: String, type: String, sourceType: String): List<TokenVariableScope> {
-    if (!isCuratedFigmaVariable(path)) return emptyList()
+fun variableScopes(
+    path: String,
+    type: String,
+    sourceType: String,
+    explicitScopes: List<TokenVariableScope>? = null,
+): List<TokenVariableScope> {
+    if (explicitScopes != null) return explicitScopes
     if (type == "COLOR") return listOf(TokenVariableScope.ALL_FILLS, TokenVariableScope.STROKE_COLOR)
     if (type == "STRING") return listOf(TokenVariableScope.FONT_FAMILY)
-    if (type == "BOOLEAN") return emptyList()
-    if (type == "TIMING") return emptyList()
+    if (type == "BOOLEAN" || type == "TIMING" || type == "EASING") return emptyList()
     if (sourceType == "fontWeight") return listOf(TokenVariableScope.FONT_WEIGHT)
     if (!path.endsWith('\n') && OPACITY_SCOPE_REGEX.containsMatchIn(path)) {
         return listOf(TokenVariableScope.OPACITY)
@@ -657,11 +647,17 @@ fun variableScopes(path: String, type: String, sourceType: String): List<TokenVa
     return listOf(TokenVariableScope.WIDTH_HEIGHT)
 }
 
-fun variableScopes(row: JsonObject): List<TokenVariableScope> = variableScopes(
-    path = primitiveString(row["path"]).orEmpty(),
-    type = primitiveString(row["type"]).orEmpty(),
-    sourceType = primitiveString(row["sourceType"]).orEmpty(),
-)
+fun variableScopes(row: JsonObject): List<TokenVariableScope> {
+    val explicit = (row["scopes"] as? JsonArray)?.mapNotNull { item ->
+        primitiveString(item)?.let(validScopeByName::get)
+    }
+    return variableScopes(
+        path = primitiveString(row["path"]).orEmpty(),
+        type = primitiveString(row["type"]).orEmpty(),
+        sourceType = primitiveString(row["sourceType"]).orEmpty(),
+        explicitScopes = explicit,
+    )
+}
 
 fun parseVariableValue(row: JsonObject, text: String): JsonElement {
     val type = primitiveString(row["type"]).orEmpty()
@@ -737,6 +733,8 @@ fun figmaBundle(
     }
 
     val variables = mutableListOf<VariableRowEntry>()
+    val styles = mutableListOf<StyleRowEntry>()
+    val seenStyles = hashSetOf<String>()
     val unsupported = mutableListOf<Pair<String, String>>()
     for (file in files) {
         val issue = file.parseIssue
@@ -785,6 +783,64 @@ fun figmaBundle(
                 null
             }
             if (projected == null) {
+                val styleTypes = when (token.type) {
+                    "typography" -> if (resolved is JsonObject) "typography" to "TEXT" else null
+                    "shadow" -> if (
+                        resolved is JsonObject ||
+                        (resolved is JsonArray && resolved.isNotEmpty() && resolved.all { it is JsonObject })
+                    ) {
+                        "shadow" to "EFFECT"
+                    } else {
+                        null
+                    }
+                    "gradient" -> if (
+                        resolved is JsonArray && resolved.isNotEmpty() && resolved.all { it is JsonObject }
+                    ) {
+                        "gradient" to "PAINT"
+                    } else {
+                        null
+                    }
+                    else -> null
+                }
+                if (styleTypes != null && resolved != null && reason == null) {
+                    if (seenStyles.add(logicalPath)) {
+                        val styleName = logicalPath.split('.').joinToString("/") { part ->
+                            if (part == "\$root") "root-value" else part
+                        }
+                        val source = originLookup?.invoke(logicalPath) ?: if (mapping?.resolver == null) {
+                            val inherited = token.inheritedSource
+                            NativeOrigin(
+                                file = inherited?.file ?: token.file,
+                                parts = (inherited?.path ?: logicalPath).split('.'),
+                            )
+                        } else {
+                            null
+                        }
+                        val figmaExt = parseFigmaExtensions(token.node)
+                        val rawBindings = extractStyleBindings(
+                            styleType = styleTypes.first,
+                            authored = token.value,
+                            mapPath = { refPath ->
+                                if (mapping != null) nativeCellPath(mapping.id, refPath) else refPath
+                            },
+                        )
+                        styles.add(
+                            StyleRowEntry(
+                                path = logicalPath,
+                                name = styleName,
+                                file = source?.file ?: token.file,
+                                description = primitiveString(token.node["\$description"]).orEmpty(),
+                                sourceType = styleTypes.first,
+                                styleType = styleTypes.second,
+                                hiddenFromPublishing = figmaExt?.hiddenFromPublishing,
+                                value = resolved,
+                                bindings = rawBindings.takeIf { it.isNotEmpty() },
+                                rootFontSize = fontSize,
+                            ),
+                        )
+                    }
+                    continue
+                }
                 val fallback = "Source only. No native Figma mapping for ${token.type ?: "this type"}."
                 unsupported.add(path to (reason ?: fallback))
                 continue
@@ -822,6 +878,7 @@ fun figmaBundle(
                 null
             }
             val description = primitiveString(token.node["\$description"]).orEmpty()
+            val figmaExt = parseFigmaExtensions(token.node)
             val resolvedSource = if (!sameSourceValue(tokenValue, resolved)) resolved else null
             val target = mapping?.let {
                 NativeTarget(
@@ -851,6 +908,8 @@ fun figmaBundle(
                     projection = projected.projection,
                     projectionReason = projected.projectionReason,
                     scale = projected.scale,
+                    scopes = figmaExt?.scopes,
+                    hiddenFromPublishing = figmaExt?.hiddenFromPublishing,
                 ),
             )
         }
@@ -919,6 +978,11 @@ fun figmaBundle(
             row.editable = false
         }
     }
+    for (style in styles) {
+        val raw = style.bindings ?: continue
+        val filtered = raw.filterValues { byPath.containsKey(it) }
+        style.bindings = filtered.takeIf { it.isNotEmpty() }
+    }
 
     val bundle = linkedMapOf<String, JsonElement>(
         "format" to JsonPrimitive("token-foundry/figma"),
@@ -940,6 +1004,9 @@ fun figmaBundle(
         },
     )
     bundle["variables"] = JsonArray(variables.map(::variableRowToJson))
+    if (styles.isNotEmpty()) {
+        bundle["styles"] = JsonArray(styles.map(::styleRowToJson))
+    }
     bundle["unsupported"] = JsonArray(
         unsupported.map { (path, reason) ->
             JsonObject(
@@ -1099,6 +1166,60 @@ private fun rgbaObject(r: Double, g: Double, b: Double, a: Double): JsonObject =
     ),
 )
 
+private fun extractStyleBindings(
+    styleType: String,
+    authored: JsonElement?,
+    mapPath: (String) -> String,
+): Map<String, String> {
+    val out = linkedMapOf<String, String>()
+    fun aliasRef(el: JsonElement?): String? =
+        primitiveString(el)?.let { ALIAS_REGEX.matchEntire(it)?.groupValues?.get(1) }
+    if (styleType == "typography" && authored is JsonObject) {
+        for (key in listOf("fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing")) {
+            val ref = aliasRef(authored[key])
+            if (ref != null) out[key] = mapPath(ref)
+        }
+    } else if (styleType == "shadow") {
+        val layers = when (authored) {
+            is JsonArray -> authored
+            is JsonObject -> listOf(authored)
+            else -> emptyList()
+        }
+        layers.forEachIndexed { idx, layer ->
+            val layerObj = layer as? JsonObject ?: return@forEachIndexed
+            for (key in listOf("color", "offsetX", "offsetY", "blur", "spread")) {
+                val ref = aliasRef(layerObj[key])
+                if (ref != null) out["$idx.$key"] = mapPath(ref)
+            }
+        }
+    } else if (styleType == "gradient" && authored is JsonArray) {
+        authored.forEachIndexed { idx, stop ->
+            val stopObj = stop as? JsonObject ?: return@forEachIndexed
+            val ref = aliasRef(stopObj["color"])
+            if (ref != null) out["stop.$idx.color"] = mapPath(ref)
+        }
+    }
+    return out
+}
+
+private fun styleRowToJson(row: StyleRowEntry): JsonObject {
+    val map = linkedMapOf<String, JsonElement>(
+        "path" to JsonPrimitive(row.path),
+        "name" to JsonPrimitive(row.name),
+        "file" to JsonPrimitive(row.file),
+        "description" to JsonPrimitive(row.description),
+        "sourceType" to JsonPrimitive(row.sourceType),
+        "styleType" to JsonPrimitive(row.styleType),
+    )
+    row.hiddenFromPublishing?.let { map["hiddenFromPublishing"] = JsonPrimitive(it) }
+    map["value"] = row.value
+    row.bindings?.let { bindings ->
+        map["bindings"] = JsonObject(bindings.mapValues { JsonPrimitive(it.value) })
+    }
+    row.rootFontSize?.let { map["rootFontSize"] = toJsonNumber(it) }
+    return JsonObject(map)
+}
+
 private fun variableRowToJson(row: VariableRowEntry): JsonObject {
     val map = linkedMapOf<String, JsonElement>(
         "path" to JsonPrimitive(row.path),
@@ -1121,6 +1242,10 @@ private fun variableRowToJson(row: VariableRowEntry): JsonObject {
     row.projection?.let { map["projection"] = JsonPrimitive(it) }
     row.projectionReason?.let { map["projectionReason"] = JsonPrimitive(it) }
     row.scale?.let { map["scale"] = toJsonNumber(it) }
+    row.scopes?.let { scopes ->
+        map["scopes"] = JsonArray(scopes.map { JsonPrimitive(it.name) })
+    }
+    row.hiddenFromPublishing?.let { map["hiddenFromPublishing"] = JsonPrimitive(it) }
     return JsonObject(map)
 }
 

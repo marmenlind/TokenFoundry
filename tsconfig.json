@@ -49,6 +49,8 @@
     "tmp",
     "figma/code.ts",
     "figma/mapped-variables.ts",
+    "figma/styles-sync.ts",
+    "figma/canvas-binding.ts",
     "figma/library-adapter.ts",
     "figma/dist",
     "test-results",

@@ -1,7 +1,9 @@
 import type { FigmaBundle, SourceFile } from './contract.ts';
 import { nativeGroup, type NativeMapping } from './native-mapping.ts';
-import { isJsonObject, type JsonObject, type JsonValue } from '../../lib/json.ts';
+import { figmaExtensionsForNative, isValidVariableScope } from './scopes.ts';
+import { isJsonObject, isRecord, isUnknownArray, requireValue, type JsonObject, type JsonValue } from '../../lib/json.ts';
 import { resolverSchema, resolverVersion } from '../../lib/resolver.ts';
+import { reviewSource, type Review, type Workspace } from '../../lib/workspace.ts';
 
 function insertPath(tree: JsonObject, segments: readonly string[], node: JsonObject) {
   let cursor = tree;
@@ -39,7 +41,36 @@ export interface RawFigmaVariable {
   resolvedType: string;
   variableCollectionId: string;
   scopes?: readonly string[];
+  hiddenFromPublishing?: boolean;
   valuesByMode: Readonly<Record<string, unknown>>;
+}
+
+export function isRawCollection(value: unknown): value is RawFigmaCollection {
+  return (
+    isRecord(value) &&
+    typeof value['id'] === 'string' &&
+    typeof value['name'] === 'string' &&
+    typeof value['defaultModeId'] === 'string' &&
+    isUnknownArray(value['modes']) &&
+    value['modes'].every(
+      mode => isRecord(mode) && typeof mode['modeId'] === 'string' && typeof mode['name'] === 'string',
+    )
+  );
+}
+
+export function isRawVariable(value: unknown): value is RawFigmaVariable {
+  return (
+    isRecord(value) &&
+    typeof value['id'] === 'string' &&
+    typeof value['name'] === 'string' &&
+    typeof value['resolvedType'] === 'string' &&
+    typeof value['variableCollectionId'] === 'string' &&
+    isRecord(value['valuesByMode']) &&
+    (value['description'] === undefined || typeof value['description'] === 'string') &&
+    (value['hiddenFromPublishing'] === undefined || typeof value['hiddenFromPublishing'] === 'boolean') &&
+    (value['scopes'] === undefined ||
+      (isUnknownArray(value['scopes']) && value['scopes'].every(scope => typeof scope === 'string')))
+  );
 }
 
 export interface ImportedNativeResult {
@@ -317,10 +348,26 @@ export function importNativeVariables(
         skippedCount++;
         continue;
       }
+      const figmaExt = figmaExtensionsForNative(
+        {
+          path: entry.path,
+          type: entry.variable.resolvedType === 'COLOR'
+            ? 'COLOR'
+            : entry.variable.resolvedType === 'STRING'
+              ? 'STRING'
+              : entry.variable.resolvedType === 'BOOLEAN'
+                ? 'BOOLEAN'
+                : 'FLOAT',
+          sourceType: entry.dtcgType,
+        },
+        entry.variable.scopes,
+        entry.variable.hiddenFromPublishing,
+      );
       const tokenNode: JsonObject = {
         $type: entry.dtcgType,
         $value: value,
         ...(entry.description ? { $description: entry.description } : {}),
+        ...(figmaExt ? { $extensions: { 'com.figma': { ...figmaExt } } } : {}),
       };
       insertPath(tree, entry.segments, tokenNode);
       count++;
@@ -484,4 +531,114 @@ export function importNativeVariables(
     skippedCount,
     variableByGroup,
   };
+}
+
+function insertPathSafe(tree: JsonObject, segments: readonly string[], node: JsonObject) {
+  let cursor = tree;
+  for (let idx = 0; idx < segments.length - 1; idx++) {
+    const seg = segments[idx] ?? 'token';
+    const existing = cursor[seg];
+    if (existing !== undefined && !isJsonObject(existing)) {
+      throw new Error(`Cannot place token under non-group "${segments.slice(0, idx + 1).join('.')}".`);
+    }
+    const branch: JsonObject = isJsonObject(existing) ? { ...existing } : {};
+    cursor[seg] = branch;
+    cursor = branch;
+  }
+  const leaf = segments.at(-1) ?? 'token';
+  if (Object.hasOwn(cursor, leaf)) {
+    throw new Error(`Token "${segments.join('.')}" already exists in the destination file.`);
+  }
+  cursor[leaf] = node;
+}
+
+/**
+ * Append user-selected unmapped Figma variables into an existing workspace file (opt-in adoption).
+ */
+export function appendNativeVariablesToWorkspace(
+  work: Workspace,
+  targetFile: string,
+  collections: readonly RawFigmaCollection[],
+  variables: readonly RawFigmaVariable[],
+  selectedIds: readonly string[],
+  existingPathByVarId?: ReadonlyMap<string, string>,
+  groupPrefix?: string,
+): Review {
+  const source = requireValue(work.files.find(item => item.path === targetFile), 'destination file');
+  if (!isJsonObject(source.tree)) {
+    throw new Error('Destination file must contain a JSON token object.');
+  }
+  const selectedSet = new Set(selectedIds);
+  const collectionById = new Map(collections.map(col => [col.id, col]));
+  const chosen = variables.flatMap(item => {
+    if (!selectedSet.has(item.id)) return [];
+    const dtcgType = baseDtcgType(item);
+    return dtcgType ? [{ variable: item, dtcgType }] : [];
+  });
+  if (chosen.length === 0) {
+    throw new Error('Select at least one supported variable (color, dimension, number, fontWeight, or fontFamily).');
+  }
+
+  const prefixSegments = (groupPrefix ?? '')
+    .split('.')
+    .map(sanitizeSegment)
+    .filter(seg => seg && seg !== 'token');
+
+  const nextTree: JsonObject = { ...source.tree };
+  const adoptedPathById = new Map<string, string>();
+  const planned = chosen.map(({ variable, dtcgType }) => {
+    const rawSegments = [...prefixSegments, ...splitName(variable.name)];
+    let candidate = rawSegments.join('.');
+    let suffix = 2;
+    while (work.graph.tokens.has(candidate) || work.graph.groups.has(candidate) || [...adoptedPathById.values()].includes(candidate)) {
+      const baseLeaf = rawSegments.at(-1) ?? 'token';
+      const renamed = [...rawSegments.slice(0, -1), `${baseLeaf}-${suffix++}`];
+      candidate = renamed.join('.');
+    }
+    adoptedPathById.set(variable.id, candidate);
+    return {
+      variable,
+      path: candidate,
+      segments: candidate.split('.'),
+      dtcgType,
+      collection: collectionById.get(variable.variableCollectionId),
+    };
+  });
+
+  for (const item of planned) {
+    const modeId = item.collection?.defaultModeId ?? Object.keys(item.variable.valuesByMode)[0] ?? '';
+    const rawVal = item.variable.valuesByMode[modeId];
+    let dtcgVal: JsonValue | undefined;
+    if (isAliasValue(rawVal)) {
+      const targetPath = adoptedPathById.get(rawVal.id) ?? existingPathByVarId?.get(rawVal.id);
+      dtcgVal = targetPath ? `{${targetPath}}` : undefined;
+    } else {
+      dtcgVal = convertNativeLiteral(item.dtcgType, rawVal);
+    }
+    if (dtcgVal === undefined) continue;
+
+    const desc = cleanDescription(item.variable.description);
+    const validScopes = item.variable.scopes?.filter(isValidVariableScope);
+    const rowMeta = {
+      path: item.path,
+      type: item.dtcgType === 'color' ? ('COLOR' as const) : item.dtcgType === 'fontFamily' ? ('STRING' as const) : ('FLOAT' as const),
+      sourceType: item.dtcgType,
+    };
+    const figmaExt = figmaExtensionsForNative(rowMeta, validScopes, item.variable.hiddenFromPublishing);
+    const extJson: JsonObject | undefined = figmaExt
+      ? {
+          ...(figmaExt.scopes !== undefined ? { scopes: [...figmaExt.scopes] } : {}),
+          ...(figmaExt.hiddenFromPublishing !== undefined ? { hiddenFromPublishing: figmaExt.hiddenFromPublishing } : {}),
+        }
+      : undefined;
+    const node: JsonObject = {
+      $type: item.dtcgType,
+      $value: dtcgVal,
+      ...(desc ? { $description: desc } : {}),
+      ...(extJson ? { $extensions: { 'com.figma': extJson } } : {}),
+    };
+    insertPathSafe(nextTree, item.segments, node);
+  }
+
+  return reviewSource(work, targetFile, `${JSON.stringify(nextTree, null, 2)}\n`, true);
 }

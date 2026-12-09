@@ -1,4 +1,5 @@
 import type { FigmaBundle, TokenProposal } from '../integrations/figma/contract.ts';
+import type { RawFigmaCollection, RawFigmaVariable } from '../integrations/figma/import-native.ts';
 import { changedValues, isLocalValue, type LocalValue, type PullConflict } from '../integrations/figma/merge.ts';
 import type { MappingReview } from '../integrations/figma/mapping-review.ts';
 import type { NativeCollectionInfo } from '../integrations/figma/native-mapping.ts';
@@ -100,6 +101,9 @@ export interface PluginState {
   changed: number;
   nativeIssue: string;
   unmappedNative: { collection: string; modes: string[] }[];
+  unmappedVariables: RawFigmaVariable[];
+  unmappedCollections: RawFigmaCollection[];
+  mappedVariablePaths: ReadonlyMap<string, string>;
   message: string;
   alertMessage: string;
   notice: string;
@@ -194,6 +198,9 @@ export function createPluginState(): PluginState {
     changed: 0,
     nativeIssue: '',
     unmappedNative: [],
+    unmappedVariables: [],
+    unmappedCollections: [],
+    mappedVariablePaths: new Map(),
     message: 'Connect to Foundry or open a snapshot to begin.',
     alertMessage: '',
     notice: '',

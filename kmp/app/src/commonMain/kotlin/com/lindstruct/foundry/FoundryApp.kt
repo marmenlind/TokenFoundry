@@ -557,7 +557,12 @@ private fun Header(session: FoundrySession, shortcuts: ShortcutUiState) {
                     command("Edit token", "edit", onTokens) { session.showInspector() },
                     command("Move…", "swap_horiz", selected) { openMoveSelectionDialog(session, "move") },
                     command("Duplicate…", "content_copy", selected) { openMoveSelectionDialog(session, "duplicate") },
-                    command("Delete…", "delete", selected) { session.showDialog(DialogState.DeleteSelection) },
+                    command("Delete…", "delete", selected) {
+                        session.showDialog(
+                            DialogState.DeleteSelection,
+                            mapOf("paths" to session.selection.joinToString(",")),
+                        )
+                    },
                 ),
                 listOf(
                     command(
@@ -759,6 +764,8 @@ private fun ShortcutsDialog(close: () -> Unit) {
         "Space" to "Toggle row selection checkbox",
         "Delete" to "Delete selected tokens",
         "Ctrl/Cmd + C / X / V" to "Copy, cut, or paste tokens",
+        "Ctrl/Cmd + D" to "Duplicate selected tokens",
+        "Ctrl/Cmd + F or /" to "Search tokens",
         "Ctrl/Cmd + Z / Shift + Z" to "Undo or redo changes",
         "Ctrl/Cmd + S" to "Review and save changes",
     )
